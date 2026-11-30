@@ -30,7 +30,7 @@
 {% endmacro %}
 services:
   glitchtip:
-    image: glitchtip/glitchtip:6.2.6@sha256:a3d8eb1b36c1e1603d55ab32711ea3dd8115874742a781a57391a62a16e0dff6
+    image: glitchtip/glitchtip:7.0.0@sha256:c245745b4179667da3aebd73fb8d4f1fd918f7d68ba07d1fd73ea688933b6e01
 {% set auth = modules.get("auth") %}
 {% set google = auth and auth.provider == "google" %}
     command: ["sh", "-c", "python manage.py migrate --no-input --skip-checks && python manage.py maintain_partitions && python manage.py createcachetable{{ ' && python manage.py shell --no-imports < /code/google_app.py' if google }} && exec ./bin/run-web.sh"]
@@ -61,7 +61,7 @@ services:
       retries: 5
       start_period: 300s
   glitchtip-worker:
-    image: glitchtip/glitchtip:6.2.6@sha256:a3d8eb1b36c1e1603d55ab32711ea3dd8115874742a781a57391a62a16e0dff6
+    image: glitchtip/glitchtip:7.0.0@sha256:c245745b4179667da3aebd73fb8d4f1fd918f7d68ba07d1fd73ea688933b6e01
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
