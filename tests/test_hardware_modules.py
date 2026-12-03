@@ -88,6 +88,69 @@ def test_smart_exporter_runs_privileged_and_takes_explicit_devices(
     ]
 
 
+def smart_alert(modules: dict[str, Module], name: str) -> dict[str, Any]:
+    (alert,) = [alert for alert in modules["smart"].alerts if alert["name"] == name]
+    return alert
+
+
+def test_smart_failing_leaves_out_a_critical_warning_that_carries_only_the_temperature_bit(
+    modules: dict[str, Module],
+) -> None:
+    alert = smart_alert(modules, "smart-failing")
+    assert alert["expr"] == (
+        "(smartctl_device_smart_status == bool 0)"
+        " unless on (host, device) (smartctl_device_critical_warning == 2)"
+        " or 0 * smartctl_device_smart_status"
+    )
+    assert alert["severity"] == "critical"
+
+
+def test_an_nvme_temperature_warning_is_its_own_info_alert_after_an_hour(
+    modules: dict[str, Module],
+) -> None:
+    alert = smart_alert(modules, "nvme-temperature-warning")
+    assert alert["expr"] == (
+        'floor(smartctl_device_critical_warning{temperature_sensor!="ignored"} / 2) % 2 == bool 1'
+    )
+    assert (alert["severity"], alert["for"]) == ("info", "1h")
+
+
+def test_temperature_alerts_skip_a_drive_whose_sensor_is_ignored_and_smart_failing_does_not(
+    modules: dict[str, Module],
+) -> None:
+    for name in ("disk-temperature-high", "nvme-temperature-warning"):
+        assert 'temperature_sensor!="ignored"' in smart_alert(modules, name)["expr"]
+    assert "temperature_sensor" not in smart_alert(modules, "smart-failing")["expr"]
+
+
+def test_a_drive_with_an_ignored_temperature_sensor_is_labelled_at_scrape(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    edge(data)["smart"] = {"ignore_temperature": ["nvme0", "nvme1"]}
+    assert scrape_job(data, modules, "smartctl")["metric_relabel_configs"] == [
+        {
+            "source_labels": ["__name__", "device"],
+            "regex": "smartctl_device_(temperature|critical_warning);(nvme0|nvme1)",
+            "target_label": "temperature_sensor",
+            "replacement": "ignored",
+        }
+    ]
+
+
+def test_without_ignored_temperature_sensors_the_smart_scrape_relabels_nothing(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    edge(data)["smart"] = {}
+    assert "metric_relabel_configs" not in scrape_job(data, modules, "smartctl")
+
+
+def test_an_ignored_temperature_sensor_is_named_by_the_device_label_not_the_path(
+    data: dict[str, Any],
+) -> None:
+    edge(data)["smart"] = {"ignore_temperature": ["/dev/nvme0"]}
+    assert rules_hit(data) == {"module-settings"}
+
+
 def test_gpu_exporter_reserves_nvidia_gpus_with_the_utility_capability(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
@@ -130,6 +193,7 @@ def test_hardware_alerts_cover_the_required_conditions(modules: dict[str, Module
         "smart-sectors-growing",
         "nvme-wear",
         "disk-temperature-high",
+        "nvme-temperature-warning",
         "gpu-temperature-high",
         "gpu-memory-full",
         "gpu-collect-failing",
