@@ -112,7 +112,7 @@ services:
       - -c
       - "exec 3<>/dev/tcp/127.0.0.1/12345 && printf 'GET /-/ready HTTP/1.0\r\n\r\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"
       timeout: 5s
-    image: grafana/alloy:v1.21.3@sha256:8ab871206bd2d8f89277f53abffee5f452a293980788d52f85fa183a87a505a4
+    image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
     labels:
       io.ayeops.config-hash: d041dfcfc980c77e
       io.ayeops.module: logs
@@ -832,7 +832,7 @@ services:
       - /dev/null
       - http://127.0.0.1:9090/healthz
       timeout: 5s
-    image: grafana/mcp-grafana:2.1.1@sha256:71a3f4e6f412d253611314233df709ec2571fb50e39742d23fa2940f670646dc
+    image: grafana/mcp-grafana:2.3.0@sha256:c27248b5919d09d64ea273ca1b128b32902c6796f6e2dfcd11849d4f1363f9ed
     labels:
       io.ayeops.module: mcp
       io.ayeops.service: mcp-grafana
@@ -907,7 +907,7 @@ services:
       - /out/busybox
       - 'true'
       timeout: 10s
-    image: busybox:1.37.0-musl@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478
+    image: busybox:1.38.0-musl@sha256:80e38f9a1b39188b8bdb28879178edb322a4402b081a9aedda1924609decd6f6
     init: true
     labels:
       io.ayeops.module: mcp
@@ -981,7 +981,7 @@ services:
       - /dev/null
       - http://127.0.0.1:9100/
       timeout: 5s
-    image: prom/node-exporter:v1.12.1@sha256:1b4e4438faca4dd7e001dd445d161a4a2091b0fededa84093b3a8dfeae1f1be0
+    image: prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
     labels:
       io.ayeops.module: node
       io.ayeops.service: node-exporter
