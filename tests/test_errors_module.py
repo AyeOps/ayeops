@@ -18,8 +18,7 @@ from ayeops.rules import parse_size
 from tests.conftest import WAIT, manifest_from, pinned, render_once, rules_hit, tag_of
 
 URL = "https://errors.ops.acme.example"
-APPS = ("glitchtip", "glitchtip-worker")
-SERVICES = {"glitchtip", "glitchtip-worker", "glitchtip-db", "glitchtip-cache", "glitchtip-backup"}
+SERVICES = {"glitchtip", "glitchtip-db", "glitchtip-cache", "glitchtip-backup"}
 BACKUP = MODULES_DIR / "errors" / "files" / "backup.sh"
 SECRETS_BACKUP = MODULES_DIR / "secrets" / "files" / "backup.sh"
 RUN = MODULES_DIR / "backups" / "files" / "backup_run.sh"
@@ -101,7 +100,6 @@ def test_every_service_runs_a_pinned_image_with_a_healthcheck(
     images = {name: tag_of(rendered[name]["image"]) for name in SERVICES}
     assert images == {
         "glitchtip": pinned("errors", "glitchtip/glitchtip"),
-        "glitchtip-worker": pinned("errors", "glitchtip/glitchtip"),
         "glitchtip-db": pinned("errors", "postgres"),
         "glitchtip-cache": pinned("errors", "valkey/valkey"),
         "glitchtip-backup": pinned("errors", "postgres"),
@@ -109,15 +107,13 @@ def test_every_service_runs_a_pinned_image_with_a_healthcheck(
     assert all(rendered[name]["healthcheck"]["test"] for name in SERVICES)
 
 
-def test_sign_ups_and_new_organizations_are_closed_in_web_and_worker(
+def test_sign_ups_and_new_organizations_are_closed(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
-    rendered = services(with_errors(data), modules)
-    for name in APPS:
-        environment = rendered[name]["environment"]
-        assert all(environment[key] == "false" for key in CLOSED)
-        assert environment["ENABLE_ORGANIZATION_CREATION"] == "false"
-        assert "ENABLE_OPEN_USER_REGISTRATION" not in environment
+    environment = services(with_errors(data), modules)["glitchtip"]["environment"]
+    assert all(environment[key] == "false" for key in CLOSED)
+    assert environment["ENABLE_ORGANIZATION_CREATION"] == "false"
+    assert "ENABLE_OPEN_USER_REGISTRATION" not in environment
 
 
 def test_the_ui_route_is_behind_the_sign_in_and_the_ingest_port_is_not(
@@ -145,13 +141,12 @@ def test_every_secret_comes_from_a_required_variable(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
     rendered = services(with_errors(data), modules)
-    for name in APPS:
-        environment = rendered[name]["environment"]
-        assert environment["SECRET_KEY"].startswith("${AYE_ERRORS_SECRET_KEY:?")
-        assert "${AYE_ERRORS_DB_PASSWORD:?" in environment["DATABASE_URL"]
-        assert environment["DATABASE_URL"].endswith("@glitchtip-db:5432/glitchtip")
-        assert "${AYE_ERRORS_CACHE_PASSWORD:?" in environment["VALKEY_URL"]
-        assert environment["VALKEY_URL"].endswith("@glitchtip-cache:6379/0")
+    environment = rendered["glitchtip"]["environment"]
+    assert environment["SECRET_KEY"].startswith("${AYE_ERRORS_SECRET_KEY:?")
+    assert "${AYE_ERRORS_DB_PASSWORD:?" in environment["DATABASE_URL"]
+    assert environment["DATABASE_URL"].endswith("@glitchtip-db:5432/glitchtip")
+    assert "${AYE_ERRORS_CACHE_PASSWORD:?" in environment["VALKEY_URL"]
+    assert environment["VALKEY_URL"].endswith("@glitchtip-cache:6379/0")
     db = rendered["glitchtip-db"]["environment"]["POSTGRES_PASSWORD"]
     assert db.startswith("${AYE_ERRORS_DB_PASSWORD:?")
     assert rendered["glitchtip-backup"]["environment"]["PGPASSWORD"] == db
@@ -162,20 +157,32 @@ def test_every_secret_comes_from_a_required_variable(
         assert f"AYE_ERRORS_{name}=" in env
 
 
-def test_the_web_container_migrates_before_it_serves_and_the_worker_waits_for_it(
+def test_one_container_initializes_the_database_then_serves_and_runs_the_tasks(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
     rendered = services(with_errors(data), modules)
     web = rendered["glitchtip"]
     script = web["command"][-1]
     assert web["command"][:2] == ["sh", "-c"]
-    assert script.index("manage.py migrate") < script.index("exec ./bin/run-web.sh")
-    assert "maintain_partitions" in script
-    assert web["environment"]["SERVER_ROLE"] == "web"
-    worker = rendered["glitchtip-worker"]
-    assert worker["environment"]["SERVER_ROLE"] == "worker"
-    assert "command" not in worker
-    assert worker["depends_on"] == {"glitchtip": {"condition": "service_healthy"}}
+    assert script.startswith("python manage.py init_database && ")
+    assert script.endswith(" && exec ./bin/start.sh")
+    assert web["environment"]["SKIP_INIT"] == "true"
+    assert "SERVER_ROLE" not in web["environment"]
+    glitchtip_image = rendered["glitchtip"]["image"]
+    assert [name for name, spec in rendered.items() if spec["image"] == glitchtip_image] == [
+        "glitchtip"
+    ]
+    assert not [name for name in rendered if "worker" in name]
+    assert web["depends_on"] == {
+        "glitchtip-db": {"condition": "service_healthy"},
+        "glitchtip-cache": {"condition": "service_healthy"},
+    }
+
+
+def test_a_recreated_container_keeps_the_hostname_its_unfinished_tasks_are_filed_under(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    assert services(with_errors(data), modules)["glitchtip"]["hostname"] == "glitchtip"
 
 
 def test_site_retention_and_scope_come_from_the_settings(
@@ -211,7 +218,7 @@ def test_the_application_containers_drop_every_capability(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
     rendered = services(with_errors(data), modules)
-    for name in (*APPS, "glitchtip-backup"):
+    for name in ("glitchtip", "glitchtip-backup"):
         assert rendered[name]["cap_drop"] == ["ALL"]
         assert rendered[name]["security_opt"] == ["no-new-privileges:true"]
     assert rendered["glitchtip-backup"]["read_only"] is True
@@ -312,19 +319,11 @@ def test_the_dump_and_its_metrics_carry_the_names_the_module_sets(tmp_path: Path
     assert [p.name for p in (tmp_path / "textfile").iterdir()] == ["ayeops_backup_job_errors.prom"]
 
 
-def test_web_and_worker_load_the_settings_that_trust_the_ingress_https_header(
+def test_glitchtip_loads_the_settings_that_trust_the_ingress_https_header(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
     rendered = services(with_errors(data), modules)
-    for name in APPS:
-        assert rendered[name]["environment"]["DJANGO_SETTINGS_MODULE"] == "ayeops_settings"
-        assert (
-            rendered[name]["volumes"][0]
-            == "./errors/ayeops_settings.py:/code/ayeops_settings.py:ro"
-        )
-    assert rendered["glitchtip-worker"]["volumes"] == [
-        "./errors/ayeops_settings.py:/code/ayeops_settings.py:ro"
-    ]
+    assert rendered["glitchtip"]["environment"]["DJANGO_SETTINGS_MODULE"] == "ayeops_settings"
     assert rendered["glitchtip"]["volumes"] == [
         "./errors/ayeops_settings.py:/code/ayeops_settings.py:ro",
         "./errors/google_app.py:/code/google_app.py:ro",
@@ -357,15 +356,12 @@ def test_the_google_app_step_runs_after_the_migrations_and_only_with_google_auth
 ) -> None:
     web = services(with_errors(data), modules)["glitchtip"]
     script = web["command"][-1]
-    assert script.index("manage.py migrate") < script.index(GOOGLE_STEP)
-    assert script.index(GOOGLE_STEP) < script.index("exec ./bin/run-web.sh")
-    assert f"createcachetable && python {GOOGLE_STEP} && exec ./bin/run-web.sh" in script
+    assert (
+        script == f"python manage.py init_database && python {GOOGLE_STEP} && exec ./bin/start.sh"
+    )
     assert web["environment"]["AYE_AUTH_CLIENT_ID"].startswith("${AYE_AUTH_CLIENT_ID:?")
     assert web["environment"]["AYE_AUTH_CLIENT_SECRET"].startswith("${AYE_AUTH_CLIENT_SECRET:?")
     assert "./errors/google_app.py:/code/google_app.py:ro" in web["volumes"]
-    worker = services(with_errors(data), modules)["glitchtip-worker"]
-    assert "AYE_AUTH_CLIENT_ID" not in worker["environment"]
-    assert all("google_app" not in volume for volume in worker["volumes"])
     tree = render_once(manifest_from(with_errors(data)), modules)
     assert tree["central/errors/google_app.py"] == GOOGLE_APP.read_text(encoding="utf-8")
 
@@ -377,7 +373,7 @@ def test_without_google_auth_the_web_container_has_no_google_step(
     del central(data)["auth"]
     del central(data)["ingress"]["routes"]["grafana"]
     web = services(data, modules)["glitchtip"]
-    assert "google_app" not in web["command"][-1]
+    assert web["command"][-1] == "python manage.py init_database && exec ./bin/start.sh"
     assert "AYE_AUTH_CLIENT_ID" not in web["environment"]
     assert all("google_app" not in volume for volume in web["volumes"])
 

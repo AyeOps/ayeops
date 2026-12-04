@@ -1,8 +1,8 @@
 # Error tracker (GlitchTip)
 
 Operating the [errors](../modules.md#errors) module: first run, the DSN for services, restore
-and upgrades. Alerts that lead here: `target-down` on `glitchtip` and `container-restarting` on
-its worker, database and cache; the dump reports as the backup job `errors`, see
+and upgrades. Alerts that lead here: `target-down` and `container-restarting` on `glitchtip`,
+`container-restarting` on its database and cache; the dump reports as the backup job `errors`, see
 [backup-failed](backup-failed.md#built-in-dumps) and [backup-missing](backup-missing.md).
 
 ## First run
@@ -17,9 +17,9 @@ its worker, database and cache; the dump reports as the backup job `errors`, see
    ```
 
 2. Route `errors: glitchtip:8000` in ingress, `aye dns <manifest> --apply` for the record if
-   the domain has no wildcard, render, copy, `docker compose up -d`. The first start runs about
-   120 migrations before the web server listens; `docker compose ps glitchtip` turns healthy
-   after that, and the worker starts only then.
+   the domain has no wildcard, render, copy, `docker compose up -d`. The first start runs the
+   migrations before the server listens; `docker compose ps glitchtip` turns healthy after that.
+   The background tasks run in the same process, so there is no worker container to wait for.
 3. Create the owner account from the host, so nobody can take it through the web form first:
 
    ```sh
@@ -55,15 +55,45 @@ curl -s -o /dev/null -w '%{http_code}\n' http://<public_bind>:8095/_health/
 
 ## Restore
 
-1. `docker compose stop glitchtip glitchtip-worker`.
+1. `docker compose stop glitchtip`.
 2. Copy the dump out of the `errors-backups` volume, or take one from the off-site copy.
 3. `docker compose exec -T glitchtip-db pg_restore --clean --if-exists -U glitchtip -d glitchtip < glitchtip-<stamp>.dump`
-4. `docker compose up -d`: the web container runs the migrations of its version over the
-   restored schema before it serves.
+4. `docker compose up -d`: `glitchtip` runs the migrations of its version over the restored
+   schema before it serves.
 
 ## Upgrades
 
-Bump the pinned image in the module and render. The web container migrates on start; read the
+Bump the pinned image in the module and render. `glitchtip` migrates on start; read the
 GlitchTip changelog for a major version first and take a fresh dump
 (`docker compose exec -e AYE_BACKUP_ONCE=1 -e AYE_BACKUP_HOUR=0 glitchtip-backup sh /backup.sh`
+<<<<<<< HEAD
 after deleting today's file).
+
+### From 6.2.6 to 7.0.0
+
+GlitchTip supports this step directly (an install older than 6.0.9 goes to 6.2.6 first). What
+changes and what to do:
+
+1. Take the fresh dump above.
+2. Deploy with `aye deploy`, or by hand with `docker compose up -d --remove-orphans`. The
+   render has no `glitchtip-worker` any more; `--remove-orphans` removes its container. A plain
+   `docker compose up -d` leaves the 6.2.6 worker running against the 7.0 schema: remove it
+   with `docker compose rm -sf glitchtip-worker`.
+3. `glitchtip` migrates and turns healthy, then serves and runs the background tasks. Tasks
+   that waited in Valkey carry over (the same queue keys in both versions, and the cache
+   container is not recreated). The tasks the old worker held when it stopped are not: a few
+   events or an alert mail at most.
+4. Organizations whose slug is all digits are renamed to the first free `<slug>-N`
+   (`2024` becomes `2024-1`), and nothing redirects from the old slug: fix bookmarks, links and
+   the `sentry-cli` or CI settings that name it. DSNs name the project id, not the slug, so
+   SDKs keep sending.
+5. API tokens whose scopes go beyond the role of their owner stop working; mint them again
+   from an account with the role. Some actions (deleting an organization, changing projects,
+   creating client keys) now need the Admin or Owner role.
+6. The process reports more memory than before, since GlitchTip 7 no longer restarts it when
+   it grows; `container-restarting` with `OOMKilled` true means the 1280 MiB limit is too low
+   for the load, raise it in `resources`.
+=======
+after deleting today's file). A new PostgreSQL major for `glitchtip-db` is not a bump of the
+image but a [major upgrade](postgres-major-upgrade.md).
+>>>>>>> task/postgres-majors

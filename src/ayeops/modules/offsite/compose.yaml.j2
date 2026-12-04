@@ -1,7 +1,7 @@
 services:
 {% if settings.provider == "restic" %}
   offsite-restic:
-    image: restic/restic:0.19.1@sha256:136600b6ff6843d61d355f7f71f460a166429f35de6fd11b568fece3c9a4d510
+    image: restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
     init: true
     entrypoint: ["sh", "-c", "cp /usr/bin/restic /out/.restic.tmp && mv -f /out/.restic.tmp /out/restic && exec sleep 2147483647"]
     network_mode: none
@@ -73,7 +73,7 @@ services:
       offsite-restic:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/textfile/ayeops_offsite.prom') > 25200)"]
+      test: ["CMD-SHELL", "find /textfile/ayeops_offsite.prom -mmin -420 | grep -q ."]
       interval: 5m
       timeout: 10s
       retries: 3

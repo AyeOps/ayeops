@@ -94,7 +94,7 @@ settings_schema:
         engine:
           enum: [postgres]
         version:
-          enum: [14, 15, 16, 17, 18]
+          enum: [14, 15, 16, 17, 18, 19]
         every_days:
           type: integer
           minimum: 1

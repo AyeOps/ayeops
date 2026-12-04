@@ -117,4 +117,5 @@ folder to check the values decrypt.
 Bump the image in `src/ayeops/modules/secrets/compose.yaml.j2`, take a dump first
 ([backup-failed](backup-failed.md#built-in-dumps), step 3), then `docker compose up -d
 infisical`. Migrations run on start and go only forward: going back means the dump from before
-the upgrade.
+the upgrade. A new PostgreSQL major for `infisical-db` is not a bump of the image but a
+[major upgrade](postgres-major-upgrade.md).

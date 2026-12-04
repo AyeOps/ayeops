@@ -50,13 +50,13 @@ services:
       image-updates-proxy:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/image-updates.alive') > {{ settings.interval * 3 + 30 }})"]
+      test: ["CMD-SHELL", "find /tmp/image-updates.alive -mmin -{{ ((settings.interval * 3 + 30) / 60) | round(0, "ceil") | int }} | grep -q ."]
       interval: 60s
       timeout: 10s
       retries: 3
       start_period: 30s
   diun:
-    image: crazymax/diun:4.33.1@sha256:8cc638b4c54e8a0c47898a51b20dae73037ad43310168b5da543a311dc668f77
+    image: crazymax/diun:4.34.0@sha256:f350e8e7cc0e3b33d500e2fc462ac9273d8954327f32e2501b34b6bef5a0de3e
     read_only: true
     tmpfs: ["/tmp:size=16m"]
     cap_drop: [ALL]

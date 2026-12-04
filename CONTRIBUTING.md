@@ -180,8 +180,11 @@ mutmut cannot switch its mutants on.
 
 ### What else CI runs
 
-CI also scans the whole git history for secrets: the `secrets` job of `ci.yml` runs gitleaks,
-the release binary checked against its pinned SHA-256, so the runner needs no Docker access.
+CI also scans the git history for secrets: the `secrets` job of `ci.yml` runs gitleaks, the
+release binary checked against its pinned SHA-256, so the runner needs no Docker access. It
+reads the whole history of the commit it checked out, `main` and the pull request's own
+commits, and not the other branches of the repository: a finding on one branch does not fail
+the pull requests of the others.
 The `compose` job runs `docker compose config` on every rendered host and checks that every
 image of `examples/rendered` is published for `linux/amd64` and `linux/arm64`. The
 `image-tags` workflow runs `ci/image_digest.py --check`: on a pull request or a push to `main`
@@ -340,10 +343,16 @@ because the render lists every image in more places than the `image:` lines; the
 runs Renovate must allow that command ([updates](docs/modules.md#post-upgrade-commands)), or the
 render is left to whoever takes the pull request. Tests compare rendered images with the pin of
 the template (`pinned` in `tests/conftest.py`) rather than naming a tag, so a bump needs no test
-change; the versions named in `docs/modules.md` are still updated by hand.
+change. The versions named in the docs, `docs/modules.md` first, are still updated by hand; a
+test fails when a command in an `sh` block of the docs names a pinned image under another tag
+than its template's.
 Official images (`postgres`, `python`, `busybox`, `traefik`)
 are rebuilt under their tag when their base image gets a fix, so a moved tag is usually that;
 check the image's release notes or build history before you take the new digest.
+Renovate proposes no `postgres` major in any file: a module's database moves to a new major
+by hand, together with its backup service and a note in the changelog, since the volume of
+one major does not start under the next
+([major upgrade](docs/runbooks/postgres-major-upgrade.md)).
 
 ### Ports on 127.0.0.1
 
@@ -362,6 +371,18 @@ keeps the host's environment and the working directory out of the import path. T
 copies the file and the [config hash](docs/deploy.md#config-hash) covers it, so a changed
 script recreates exactly its container. A script that may also run without Docker (the
 `sentinel`) needs nothing but the interpreter.
+
+The healthcheck of such a container does not start a second interpreter. It runs in the
+service's own CPU limit, and `python -c "import urllib.request; ..."` costs about 0.46
+CPU-seconds on arm64: 9 to 11 s at `cpus: 0.05` against Docker's 10 s timeout, 4 to 6 s at 0.1
+([#25](https://github.com/AyeOps/ayeops/issues/25)). Use the image's BusyBox instead: `wget -q
+-T 5 -O /dev/null http://127.0.0.1:<port>/health` for a script that serves `/health` (any
+answer but 2xx fails it), and `find <file> -mmin -<minutes> | grep -q .` for one that touches a
+heartbeat file (BusyBox's `-mmin -N` holds while the file is younger than N times 60 seconds,
+and a missing file fails it). `tests/test_render.py` fails when a rendered healthcheck starts
+Python on less than 0.25 CPU (about 2 s for the import); the two left are the autopilot's
+`claude-code` runner on `python:*-slim`, which has no BusyBox, and GlitchTip's own
+`healthcheck.py` at 1 CPU.
 
 ### Docs in the same change
 

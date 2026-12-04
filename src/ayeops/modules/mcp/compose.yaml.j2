@@ -2,7 +2,7 @@
 services:
 {% if hub %}
   mcp-tools:
-    image: busybox:1.37.0-musl@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478
+    image: busybox:1.38.0-musl@sha256:80e38f9a1b39188b8bdb28879178edb322a4402b081a9aedda1924609decd6f6
     init: true
     entrypoint: ["sh", "-c", "cp /bin/busybox /out/.busybox.tmp && mv -f /out/.busybox.tmp /out/busybox && exec sleep 2147483647"]
     network_mode: none
@@ -70,7 +70,7 @@ services:
       start_period: 30s
 {% if mcp.grafana %}
   mcp-grafana:
-    image: grafana/mcp-grafana:2.1.1@sha256:71a3f4e6f412d253611314233df709ec2571fb50e39742d23fa2940f670646dc
+    image: grafana/mcp-grafana:2.3.0@sha256:c27248b5919d09d64ea273ca1b128b32902c6796f6e2dfcd11849d4f1363f9ed
     entrypoint: ["/app/mcp-grafana"]
     command:
       - "--transport"
