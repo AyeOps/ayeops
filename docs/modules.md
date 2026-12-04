@@ -382,7 +382,9 @@ USB enclosures often hide SMART behind their bridge chip; add them to `devices` 
 `smartctl -d <type>` works for them, or accept that they are not watched.
 
 SMART health, drive temperature, NVMe wear and power-on time fill the drives row of
-`AyeOps / Hosts`.
+`AyeOps / Hosts`. Its SMART health panel, which both `smart-failing` and
+`nvme-temperature-warning` link to, reads «Passed», «Failing» or, for a drive whose health check
+fails only on the NVMe temperature bit, «Temperature warning» in orange.
 
 ## gpu
 
@@ -2798,9 +2800,13 @@ under `/api/` answers 403. So the portal needs a metrics server on its host (rul
   the module catalog, 80 % and 90 % today), used of total and a 30-day sparkline (one point per
   6 hours); with `disk-forecast` on the host, «full in ~N d» from the same `predict_linear`
   window as its alert (the tile above shows the same number for `/`), yellow under 14 days and
-  red under 3; with `smart`, one row per drive: SMART health, reallocated and pending sectors
+  red under 3; with `smart`, one row per drive: SMART health read through the expressions of
+  the `smart-failing` and `nvme-temperature-warning` alerts (red «failing» exactly when the
+  first one fires, yellow «temperature warning» for the NVMe temperature bit alone, so a drive
+  that only reads too cold is not shown as failing), reallocated and pending sectors
   (yellow at the first one, red when they grew within the `smart-sectors-growing` window), NVMe
-  wear and temperature (yellow past the `nvme-wear` and `disk-temperature-high` thresholds).
+  wear and temperature (yellow past the `nvme-wear` and `disk-temperature-high` thresholds or
+  while the drive raises its temperature warning).
   Without data the block says so;
 - a strip under the summary: down first, then live, no data and the red (coverage) count.
 

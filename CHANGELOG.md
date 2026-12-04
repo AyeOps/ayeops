@@ -25,6 +25,11 @@ tagged.
 - `smart-failing` no longer pages on an NVMe drive whose only critical warning is the
   temperature bit (`smartctl_device_critical_warning == 2`); a sensor reading below 0 °C raised
   it 18 times in 7 days on a healthy drive (#23). The other bits still page critical.
+- The portal's Disks block and the SMART health panel of `AyeOps / Hosts` agree with that
+  alert: a drive whose health check fails only on the temperature bit shows a yellow
+  «temperature warning» (orange on the panel) instead of a red «failing». The portal now reads
+  a drive's health through the `smart-failing` and `nvme-temperature-warning` expressions of
+  the catalog, and both alerts link to the SMART health panel.
 
 ### Fixed
 
