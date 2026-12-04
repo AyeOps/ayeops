@@ -274,7 +274,9 @@ because the render lists every image in more places than the `image:` lines; the
 runs Renovate must allow that command ([updates](docs/modules.md#post-upgrade-commands)), or the
 render is left to whoever takes the pull request. Tests compare rendered images with the pin of
 the template (`pinned` in `tests/conftest.py`) rather than naming a tag, so a bump needs no test
-change; the versions named in `docs/modules.md` are still updated by hand.
+change. The versions named in the docs, `docs/modules.md` first, are still updated by hand; a
+test fails when a command in an `sh` block of the docs names a pinned image under another tag
+than its template's.
 Official images (`postgres`, `python`, `busybox`, `traefik`)
 are rebuilt under their tag when their base image gets a fix, so a moved tag is usually that;
 check the image's release notes or build history before you take the new digest.

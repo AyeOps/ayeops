@@ -247,7 +247,7 @@ healthcheck watches. Its variables: `AYE_BACKUP_DIR`, `AYE_STORAGE_DIR`, `AYE_TE
 
 ## logs
 
-Loki `3.7.8` single binary on local disk and Alloy `v1.21.3`. Needs `metrics` on the same host,
+Loki `3.7.8` single binary on local disk and Alloy `v1.22.0`. Needs `metrics` on the same host,
 which scrapes both.
 
 | Setting | Default | Meaning |
@@ -283,7 +283,7 @@ Alerts: `target-down` for both, `logs-ingestion-errors` when Loki discards lines
 
 ## node
 
-node-exporter `v1.12.1` with the host root mounted read-only and `pid: host`. It runs on the
+node-exporter `v1.13.1` with the host root mounted read-only and `pid: host`. It runs on the
 compose network, so its network interface metrics describe the container, not the host; the
 [network](#network) module reads the host's.
 
@@ -383,7 +383,7 @@ SMART health, drive temperature, NVMe wear and power-on time fill the drives row
 
 ## gpu
 
-[nvidia_gpu_exporter](https://github.com/utkuozdemir/nvidia_gpu_exporter) `1.16.0` from
+[nvidia_gpu_exporter](https://github.com/utkuozdemir/nvidia_gpu_exporter) `1.19.0` from
 `utkuozdemir/nvidia_gpu_exporter`. It runs `nvidia-smi`, which the NVIDIA Container Toolkit
 injects into the container through a device reservation with the `utility` capability; the host
 needs the NVIDIA driver and the toolkit (`nvidia-ctk runtime configure --runtime=docker`). The
@@ -395,8 +395,8 @@ healthcheck runs `nvidia-smi -L` in the container, so it fails when the driver i
 
 Why not `dcgm-exporter`: DCGM supports data-center GPUs; on GeForce cards most of its fields are
 unsupported, and consumer GPUs are the common case in a small fleet. `nvidia-smi` answers the
-same way on every card. The exporter's NVML backend also counts XID errors; since `1.16.0` its
-image (`1.16.0-nvml`) is no longer experimental and is published for `linux/amd64` and
+same way on every card. The exporter's NVML backend also counts XID errors; since `1.16.0` the
+`-nvml` variant of its image is no longer experimental and is published for `linux/amd64` and
 `linux/arm64`, but the module still runs the `nvidia-smi` backend, so XIDs are not collected
 yet; `gpu-collect-failing` covers the worst of them (XID 79 makes `nvidia-smi` fail).
 AMD GPUs are planned; `aye discover` lists them as suggested, not enabled.
@@ -406,7 +406,7 @@ Alerts: `gpu-temperature-high` (above 85 °C for 10m), `gpu-memory-full` (above 
 
 ## network
 
-A second node-exporter `v1.12.1`, `net-exporter`, with only the `netdev`, `netclass` and
+A second node-exporter `v1.13.1`, `net-exporter`, with only the `netdev`, `netclass` and
 `textfile` collectors, and a Wi-Fi collector (the same node-exporter image).
 
 | Setting | Default | Meaning |
@@ -854,7 +854,7 @@ Three containers, none with a published port:
   internal) lists the running containers every `interval` seconds, keeps those whose image floats,
   writes them for Diun to `/data/images.json` with the platform each one runs, receives Diun's
   webhook with the digest each tag points to now and Diun's run reports, and writes the textfile.
-- `diun` (`crazymax/diun` `4.33.1`) reads that list at `schedule` in `timezone`, and once at start,
+- `diun` (`crazymax/diun` `4.34.0`) reads that list at `schedule` in `timezone`, and once at start,
   asks each registry for the current digest of every tag with HEAD requests (`compareDigest`) and
   reports new and changed digests and each finished run to the agent. It has no docker access.
 
@@ -1047,7 +1047,7 @@ Three containers, none with a published port:
   and answers only `GET` for image inspect and export (`IMAGES=1`, `PING=1`, `VERSION=1`; the
   container list, every other endpoint and every `POST` refused). It sits alone with Trivy on
   the internal network `vulns-docker`.
-- `vulns` (`aquasec/trivy` `0.76.1`, pinned by the digest of its multi-arch index since the
+- `vulns` (`aquasec/trivy` `0.76.2`, pinned by the digest of its multi-arch index since the
   tags of Trivy were pushed again with malicious images in March 2026, CVE-2026-33634; amd64
   and arm64, read-only) runs `vulns_loop.sh`: it waits
   for a request file, refreshes the vulnerability database once (`--download-db-only`), then
@@ -2875,7 +2875,7 @@ A self-hosted secrets manager that the `.env` of every project moves into: each 
 with its own machine identity and fetches its folder at deploy time with
 [`aye secrets pull`](#aye-secrets). The default provider is [Infisical](https://infisical.com)
 `v0.166.3` (`infisical/infisical`), with its own PostgreSQL `18.6-alpine3.24` and Valkey
-`9.1.3-alpine3.24`. Requires `metrics`, `node` and [`backups`](#backups) on the same host.
+`9.2.0-alpine3.24`. Requires `metrics`, `node` and [`backups`](#backups) on the same host.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -3097,7 +3097,7 @@ docker compose up -d
 Self-hosted error tracking that the Sentry SDKs report to: each exception arrives with its stack
 trace, the request and the release, grouped into issues. The default provider is
 [GlitchTip](https://glitchtip.com) `6.2.6` (`glitchtip/glitchtip`, MIT, amd64 and arm64), with
-its own PostgreSQL `18.6-alpine3.24` and Valkey `9.1.3-alpine3.24`. Requires `metrics`, `node`
+its own PostgreSQL `18.6-alpine3.24` and Valkey `9.2.0-alpine3.24`. Requires `metrics`, `node`
 and [`backups`](#backups) on the same host.
 
 | Setting | Default | Meaning |
@@ -3209,9 +3209,9 @@ the sources are not passed on.
 | Service | Limit | Role |
 |---|---|---|
 | `agentgateway` | 256 MiB, 0.5 CPU | agentgateway `v1.7.0` (`ghcr.io/agentgateway/agentgateway`, Apache-2.0): the hub on `3000` (host port `3010` on `127.0.0.1`), `/mcp` for streamable HTTP and `/sse`; metrics on `15020`, readiness on `15021`, the admin UI off; runs the S3 sources as stdio servers |
-| `mcp-grafana` | 128 MiB | Grafana's MCP server `2.1.1`, streamable HTTP on `8000` for the hub only (`--allowed-hosts`, a bearer token), metrics and `/healthz` on `9090`; reads `http://grafana:3000` with the Viewer token of `grafana-reader` (`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, read again on every request, so a rotation needs no restart) |
+| `mcp-grafana` | 128 MiB | Grafana's MCP server `2.3.0`, streamable HTTP on `8000` for the hub only (`--allowed-hosts`, a bearer token), metrics and `/healthz` on `9090`; reads `http://grafana:3000` with the Viewer token of `grafana-reader` (`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, read again on every request, so a rotation needs no restart) |
 | `mcp-victoriametrics` | 128 MiB | VictoriaMetrics' MCP server `v1.20.2` on `8080`, which has no tools that write |
-| `mcp-tools` | 16 MiB | copies the static busybox `1.37.0-musl` into a volume: the wget of the healthchecks, since the hub and mcp-grafana images have no wget (the hub's has no shell either) |
+| `mcp-tools` | 16 MiB | copies the static busybox `1.38.0-musl` into a volume: the wget of the healthchecks, since the hub and mcp-grafana images have no wget (the hub's has no shell either) |
 | `mcp-s3-bin` | 16 MiB | with an `s3` source: copies the static `mcp-s3` `v1.5.1` binary and a CA bundle from `ghcr.io/txn2/mcp-s3` into a volume the hub mounts read-only |
 | `mcp-catalog` | 64 MiB, 0.1 CPU | with a `catalog` source: `catalog_server.py`, one standard-library Python file on `python:3.13.16-alpine3.23` as user 65534 with a read-only root, streamable HTTP on `8000` for the hub, `/metrics` and `/health` on the same port, no host port |
 
@@ -3360,7 +3360,7 @@ and usage not reconciled for an hour). Operating it: [runbook](runbooks/offsite.
 |---|---|---|
 | `rest-server` | 128 MiB, 1 CPU | restic REST API on `8000`, `--append-only --private-repos --prometheus`, read-only root, no capabilities |
 | `reststore-admin` | 512 MiB, 1 CPU | daily `forget` and `prune` of every client's repository with that client's policy, sizes against the quota, metrics on `9133` (loopback) |
-| `reststore-restic` | 64 MiB | copies the static restic `0.19.1` binary into a volume `reststore-admin` mounts read-only |
+| `reststore-restic` | 64 MiB | copies the static restic `0.20.0` binary into a volume `reststore-admin` mounts read-only |
 | `offsite-drill` | 1 GiB, 2 CPUs | only with a client's `restore_drill`: restores its newest snapshot into a throwaway PostgreSQL, no network, repository read-only; see [restore drill](#restore-drill) |
 
 **Users.** Every host whose `offsite` target is this host gets a user of its own name and a
@@ -3584,7 +3584,7 @@ a service declares one for.
 ## offsite
 
 Encrypted, deduplicated copies of a host's newest backup file in another place, with
-[restic](https://restic.net) `0.19.1`. The target is the [objectstore](#objectstore) of another
+[restic](https://restic.net) `0.20.0`. The target is the [objectstore](#objectstore) of another
 host or any restic repository URL (Backblaze B2, Cloudflare R2, MinIO, a REST server), so moving
 to a provider is a change of `target`. Requires `metrics` and `node` on the same host.
 
