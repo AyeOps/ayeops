@@ -369,9 +369,53 @@ def test_main_write_leaves_the_file_alone_when_one_image_fails(tmp_path: Path) -
     assert template.read_text(encoding="utf-8") == text
 
 
+def test_main_list_prints_each_pin_once_sorted_without_asking_a_registry(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    template = tmp_path / "compose.yaml.j2"
+    template.write_text(
+        "services:\n"
+        "  vulns:\n"
+        f"    image: aquasec/trivy:0.76.1@{TRIVY}\n"
+        "  oauth2-proxy:\n"
+        "    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.5-alpine\n"
+        "  again:\n"
+        f"    image: aquasec/trivy:0.76.1@{TRIVY}\n"
+        "  app:\n"
+        "    image: {{ settings.image }}\n",
+        encoding="utf-8",
+    )
+    registry = Registry({})
+    assert digest.main(["--list", "--file", str(template)], registry, no_sleep) == 0
+    assert registry.requests == []
+    assert capsys.readouterr().out == (
+        f"aquasec/trivy:0.76.1@{TRIVY}\nquay.io/oauth2-proxy/oauth2-proxy:v7.15.5-alpine\n"
+    )
+    assert digest.main(["--list", "python"], registry, no_sleep) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and "python: no tag" in captured.err
+
+
+def test_the_list_of_the_module_templates_has_every_pinned_image(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    templates = sorted((ROOT / "src" / "ayeops" / "modules").glob("*/compose.yaml.j2"))
+    argv = ["--list", *(arg for path in templates for arg in ("--file", str(path)))]
+    assert digest.main(argv, Registry({}), no_sleep) == 0
+    listed = capsys.readouterr().out.splitlines()
+    assert len(listed) >= 30
+    assert listed == sorted(set(listed))
+    assert all("@sha256:" in reference for reference in listed)
+
+
 @pytest.mark.parametrize(
     "argv",
-    [[], ["--write", "python:3.13.16"], ["--check", "--write", "--file", "x"]],
+    [
+        [],
+        ["--write", "python:3.13.16"],
+        ["--check", "--write", "--file", "x"],
+        ["--list", "--check", "python:3.13.16"],
+    ],
 )
 def test_main_refuses_arguments_that_do_nothing_or_contradict(argv: list[str]) -> None:
     with pytest.raises(SystemExit):
