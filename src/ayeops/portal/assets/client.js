@@ -223,8 +223,9 @@
   ]);
   const words = () => (query ? query.value.toLowerCase().split(' ').filter(Boolean) : []);
   const holds = (card, group, value) => {
-    if (group === 'filter') return (STATES.get(value) || STATES.get('all'))(card);
-    return !value || card.dataset[group] === value;
+    if (group !== 'filter') return !value || card.dataset[group] === value;
+    const state = STATES.get(value);
+    return typeof state === 'function' ? state(card) : true;
   };
   const fits = (card, terms, group, value) => terms.every((word) => card.dataset.search.includes(word))
     && GROUPS.every((name) => holds(card, name, name === group ? value : chosen[name]));

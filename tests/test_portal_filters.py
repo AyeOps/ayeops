@@ -73,5 +73,6 @@ def test_a_hash_naming_a_filter_applies_it(value: str, shown: bool) -> None:
 def test_the_filters_are_a_map_looked_up_by_name() -> None:
     script = asset("client.js")
     assert "const STATES = new Map([" in script
-    assert "(STATES.get(value) || STATES.get('all'))(card)" in script
+    assert "const state = STATES.get(value);" in script
+    assert "return typeof state === 'function' ? state(card) : true;" in script
     assert "if (!STATES.has(chosen.filter)) chosen.filter = 'all';" in script
