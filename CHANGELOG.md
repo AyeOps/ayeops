@@ -48,18 +48,6 @@ tagged.
   major refuses a volume with the cluster of the old one. The
   [major upgrade](docs/runbooks/postgres-major-upgrade.md) runbook describes the dump and
   restore such a change needs, and what PostgreSQL 19 changes for the modules.
-- Images moved for the critical findings with a fix that the first scan of the pinned images
-  found (81 in 15 images): Grafana 13.2.3 -> 13.2.7 (brotli), Infisical v0.166.3 -> v0.167.14
-  (handlebars, proxy-addr, brotli), mcp-victoriametrics v1.20.2 -> v1.22.0 (OpenSSL), Python
-  3.13.16 -> 3.13.18 on both its alpine3.23 and slim images (the certifi that pip carries),
-  Renovate 44.149.0 -> 44.264.1 (56 kernel CVEs on the `linux-libc-dev` headers), rest-server
-  0.14.0 -> 0.15.0 (Go, OpenSSL and `htpasswd`), each pinned by the digest of its multi-arch
-  index. rest-server 0.15.0 answers a rejected request with a `WWW-Authenticate` header; its
-  healthcheck still waits for the 401. The findings no release fixes yet are waived in
-  `ci/image_vulns_waivers.json`, each with the reason it cannot move and an expiry: the Go of
-  gosu in every PostgreSQL image, brotli in nginx-unprivileged, certifi in GlitchTip 7.0.0,
-  the Windows-only cross-spawn advisory in Renovate and Infisical, websocket-driver in
-  Infisical and the Go of the docker CLI in Renovate.
 - `errors`: GlitchTip 7.0.0 (from 6.2.6). GlitchTip 7 runs as one process that serves HTTP and
   runs the background tasks and their scheduler, and refuses a worker role, so the render has no
   `glitchtip-worker` any more. `glitchtip` runs `manage.py init_database`, the Google app step
@@ -73,6 +61,18 @@ tagged.
   renames all-digit organization slugs to `<slug>-N` without a redirect and stops API tokens
   whose scopes go beyond their owner's role: the
   [runbook](docs/runbooks/glitchtip.md#from-626-to-700) lists what to fix.
+- Images moved for the critical findings with a fix that the first scan of the pinned images
+  found (81 in 15 images): Grafana 13.2.3 -> 13.2.7 (brotli), Infisical v0.166.3 -> v0.167.14
+  (handlebars, proxy-addr, brotli), mcp-victoriametrics v1.20.2 -> v1.22.0 (OpenSSL), Python
+  3.13.16 -> 3.13.18 on both its alpine3.23 and slim images (the certifi that pip carries),
+  Renovate 44.149.0 -> 44.264.1 (56 kernel CVEs on the `linux-libc-dev` headers), rest-server
+  0.14.0 -> 0.15.0 (Go, OpenSSL and `htpasswd`), each pinned by the digest of its multi-arch
+  index. rest-server 0.15.0 answers a rejected request with a `WWW-Authenticate` header; its
+  healthcheck still waits for the 401. The findings no release fixes yet are waived in
+  `ci/image_vulns_waivers.json`, each with the reason it cannot move and an expiry: the Go of
+  gosu in every PostgreSQL image, brotli in nginx-unprivileged, certifi in GlitchTip 7.0.0,
+  the Windows-only cross-spawn advisory in Renovate and Infisical, websocket-driver in
+  Infisical and the Go of the docker CLI in Renovate.
 - Renovate opens a vulnerability fix, from a GitHub alert or OSV, at once with the label
   `security`, outside the weekly schedule and without the 14-day `minimumReleaseAge`.
 
