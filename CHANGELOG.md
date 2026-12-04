@@ -13,6 +13,13 @@ tagged.
 
 ## [Unreleased]
 
+### Changed
+
+- Images: Alloy v1.21.3 -> v1.22.0, busybox 1.37.0-musl -> 1.38.0-musl, diun 4.33.1 -> 4.34.0,
+  mcp-grafana 2.1.1 -> 2.3.0, node-exporter v1.12.1 -> v1.13.1, nvidia_gpu_exporter 1.16.0 ->
+  1.19.0, restic 0.19.1 -> 0.20.0, Trivy 0.76.1 -> 0.76.2, valkey 9.1.3 -> 9.2.0, each pinned by
+  the digest of its multi-arch index.
+
 ## [0.4.0] - 2026-11-26
 
 ### Added
