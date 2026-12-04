@@ -23,7 +23,8 @@ import yaml
 
 from ayeops.cli import main as cli_main
 from ayeops.manifest import Manifest
-from ayeops.registry import load_modules
+from ayeops.portal.disks import disk_queries
+from ayeops.registry import MODULES_DIR, load_modules
 from ayeops.render import HOSTS_DOWN, NODE_UP, render_tree
 from tests.e2e.stack import (
     BACKUP_FILE,
@@ -717,5 +718,22 @@ def test_smart_rules_page_a_real_failure_and_not_a_temperature_only_warning() ->
         "nvme-reliability": 0.0,
         "nvme-temperature-and-spare": 1.0,
         "nvme-healthy": 0.0,
+        "sata-failing": 0.0,
+    }
+    portal = disk_queries(load_modules(), [], [], [host])
+    assert vm_devices_at(portal["smart_failing"], host, at) == vm_devices_at(
+        alerts["smart-failing"], host, at
+    )
+    assert vm_devices_at(portal["smart_heat"], host, at) == vm_devices_at(
+        alerts["nvme-temperature-warning"], host, at
+    )
+    board = json.loads((MODULES_DIR / "node" / "dashboards" / "host.json").read_text("utf-8"))
+    (panel,) = [panel for panel in board["panels"] if panel["id"] == 29]
+    health = panel["targets"][0]["expr"].replace("$host", host)
+    assert vm_devices_at(health, host, at) == {
+        "nvme-temperature-only": 2.0,
+        "nvme-reliability": 0.0,
+        "nvme-temperature-and-spare": 0.0,
+        "nvme-healthy": 1.0,
         "sata-failing": 0.0,
     }
