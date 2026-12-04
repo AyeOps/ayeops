@@ -314,6 +314,73 @@ def test_ci_audits_the_workflows_with_a_pinned_zizmor_that_fails_on_high_finding
     assert audit.rstrip().endswith(" ."), audit
 
 
+ALLOWED_OWNERS = ("actions/", "github/", "astral-sh/setup-uv@")
+
+
+def uses() -> list[tuple[str, str]]:
+    found = []
+    for path in [*WORKFLOWS, *ACTIONS]:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            match = re.match(r"\s*(?:-\s*)?uses:\s*(\S+)", line)
+            if match:
+                found.append((path.name, match.group(1)))
+    return found
+
+
+def test_every_action_comes_from_github_or_is_setup_uv() -> None:
+    assert uses()
+    for where, action in uses():
+        assert action.startswith(ALLOWED_OWNERS) or action.startswith("./"), (where, action)
+
+
+def test_every_workflow_reads_the_repository_only_unless_a_job_says_more() -> None:
+    for path in WORKFLOWS:
+        assert load(path)["permissions"] == {"contents": "read"}, path.name
+
+
+CODEQL = ROOT / ".github" / "workflows" / "codeql.yml"
+CODEQL_ACTION = re.compile(r"uses: github/codeql-action/(init|analyze)@([0-9a-f]{40}) # (v\d+\S*)")
+
+
+def test_codeql_scans_python_typescript_and_the_workflows_on_main_pulls_and_weekly() -> None:
+    workflow = load(CODEQL)
+    on = workflow[True]
+    assert on["push"] == {"branches": ["main"]}
+    assert "pull_request" in on
+    assert re.fullmatch(r"\d+ \d+ \* \* [0-6]", on["schedule"][0]["cron"])
+    job = workflow["jobs"]["analyze"]
+    assert job["strategy"]["matrix"]["language"] == ["python", "javascript-typescript", "actions"]
+    assert job["strategy"]["fail-fast"] is False
+    steps = [str(step.get("uses", "")) for step in job["steps"]]
+    assert [s.split("@")[0] for s in steps] == [
+        "actions/checkout",
+        "github/codeql-action/init",
+        "github/codeql-action/analyze",
+    ]
+    assert job["steps"][1]["with"] == {"languages": "${{ matrix.language }}", "build-mode": "none"}
+    pins = CODEQL_ACTION.findall(CODEQL.read_text(encoding="utf-8"))
+    assert len(pins) == 2 and len({(sha, tag) for _, sha, tag in pins}) == 1
+
+
+def test_only_the_codeql_job_may_upload_security_events() -> None:
+    for workflow, name, job in jobs():
+        granted = job.get("permissions") or {}
+        if (workflow, name) == ("codeql.yml", "analyze"):
+            assert granted == {"contents": "read", "security-events": "write"}
+        else:
+            assert "security-events" not in granted, (workflow, name)
+
+
+def test_dependency_review_fails_a_pull_request_on_a_high_vulnerability() -> None:
+    workflow = load(ROOT / ".github" / "workflows" / "dependency-review.yml")
+    assert workflow[True] == {"pull_request": None}
+    (job,) = workflow["jobs"].values()
+    (step,) = job["steps"]
+    assert step["uses"].startswith("actions/dependency-review-action@")
+    assert step["with"] == {"fail-on-severity": "high"}
+    assert "permissions" not in job
+
+
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 ATTEST = re.compile(
     r"^\s*uses: actions/attest-build-provenance@[0-9a-f]{40} # v\d+\.\d+\.\d+$", re.M

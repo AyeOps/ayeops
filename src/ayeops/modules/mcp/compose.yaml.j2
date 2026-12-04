@@ -2,7 +2,7 @@
 services:
 {% if hub %}
   mcp-tools:
-    image: busybox:1.37.0-musl@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478
+    image: busybox:1.38.0-musl@sha256:80e38f9a1b39188b8bdb28879178edb322a4402b081a9aedda1924609decd6f6
     init: true
     entrypoint: ["sh", "-c", "cp /bin/busybox /out/.busybox.tmp && mv -f /out/.busybox.tmp /out/busybox && exec sleep 2147483647"]
     network_mode: none
@@ -70,7 +70,7 @@ services:
       start_period: 30s
 {% if mcp.grafana %}
   mcp-grafana:
-    image: grafana/mcp-grafana:2.1.1@sha256:71a3f4e6f412d253611314233df709ec2571fb50e39742d23fa2940f670646dc
+    image: grafana/mcp-grafana:2.3.0@sha256:c27248b5919d09d64ea273ca1b128b32902c6796f6e2dfcd11849d4f1363f9ed
     entrypoint: ["/app/mcp-grafana"]
     command:
       - "--transport"
@@ -118,7 +118,7 @@ services:
 {% endif %}
 {% if mcp.victoriametrics %}
   mcp-victoriametrics:
-    image: ghcr.io/victoriametrics/mcp-victoriametrics:v1.20.2@sha256:bcbf84f945d6efb03fb8b2d2ccc3294420dccdc0b445752dce96f02619416dfe
+    image: ghcr.io/victoriametrics/mcp-victoriametrics:v1.22.0@sha256:d304060eaf2e104e6c90e6b68c71a0cac668b7c6aa9fedaa5b35023eaabbaa99
     read_only: true
     tmpfs: ["/tmp:size=16m"]
     cap_drop: [ALL]
@@ -138,7 +138,7 @@ services:
 {% endif %}
 {% if mcp.catalog %}
   mcp-catalog:
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     command: ["python", "-I", "/app/catalog_server.py"]
     user: "65534:65534"
     read_only: true

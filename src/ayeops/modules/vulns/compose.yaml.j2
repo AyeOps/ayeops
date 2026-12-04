@@ -23,7 +23,7 @@ services:
       timeout: 5s
       retries: 3
   vulns:
-    image: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+    image: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
     entrypoint: ["sh", "/app/vulns_loop.sh"]
     init: true
     read_only: true
@@ -64,7 +64,7 @@ services:
       retries: 3
       start_period: 1m
   vulns-agent:
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     command: ["python", "-I", "/app/vulns_agent.py"]
     init: true
     network_mode: none
@@ -85,7 +85,7 @@ services:
       - "vulns-cache:/cache:ro"
       - {{ (textfile ~ ":/textfile") | tojson }}
     healthcheck:
-      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/vulns.alive') > 300)"]
+      test: ["CMD-SHELL", "find /tmp/vulns.alive -mmin -5 | grep -q ."]
       interval: 60s
       timeout: 10s
       retries: 3

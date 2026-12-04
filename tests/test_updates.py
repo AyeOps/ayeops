@@ -650,6 +650,18 @@ def test_renovate_waits_two_weeks_and_never_merges_on_its_own() -> None:
     assert not any(rule.get("automerge") for rule in config["packageRules"])
 
 
+def test_a_vulnerability_fix_skips_the_schedule_and_the_wait_but_still_needs_a_review() -> None:
+    config = renovate_config()
+    assert config["osvVulnerabilityAlerts"] is True
+    alerts = config["vulnerabilityAlerts"]
+    assert alerts.get("enabled", True) is True
+    assert alerts["schedule"] == ["at any time"]
+    assert alerts["minimumReleaseAge"] == "0 days"
+    assert "security" in alerts["labels"]
+    assert set(config["labels"]) <= set(alerts["labels"])
+    assert "automerge" not in alerts and "groupName" not in alerts
+
+
 def test_renovate_groups_minor_and_patch_and_leaves_majors_alone() -> None:
     rules = [r for r in renovate_config()["packageRules"] if "groupName" in r]
     assert {r["groupName"] for r in rules} == {
@@ -659,6 +671,19 @@ def test_renovate_groups_minor_and_patch_and_leaves_majors_alone() -> None:
         "npm packages",
     }
     assert all("major" not in r["matchUpdateTypes"] for r in rules)
+
+
+def test_renovate_never_bumps_a_postgres_major_in_any_file() -> None:
+    rules = renovate_config()["packageRules"]
+    [at] = [i for i, r in enumerate(rules) if "postgres" in r.get("matchPackageNames", [])]
+    rule = rules[at]
+    assert set(rule) == {"description", "matchPackageNames", "matchUpdateTypes", "enabled"}
+    assert (rule["matchUpdateTypes"], rule["enabled"]) == (["major"], False)
+    assert not any(r.get("enabled") is True for r in rules[at + 1 :])
+    runbook = "docs/runbooks/postgres-major-upgrade.md"
+    assert runbook in rule["description"] and (ROOT / runbook).is_file()
+    pinned = [p for p in files_the_manager_reads() if "image: postgres:" in p.read_text("utf-8")]
+    assert {p.relative_to(ROOT).parts[0] for p in pinned} == {"src", "examples"}
 
 
 def documented_render_pattern() -> str:

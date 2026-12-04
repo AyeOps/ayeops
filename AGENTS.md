@@ -93,7 +93,9 @@ in `.github/workflows/e2e.yml`.
   its multi-arch index, `name:tag@sha256:<digest>`, and published for `linux/amd64` and
   `linux/arm64`; the `compose` job of CI checks both architectures and the `image-tags`
   workflow that each tag still points to its digest. `uv run python -I ci/image_digest.py
-  name:tag` prints the pin; `--write --file <template>` repins a file.
+  name:tag` prints the pin; `--write --file <template>` repins a file. The `vulns` workflow
+  scans every pin with Trivy each day and fails on a critical finding with a fix unless
+  `ci/image_vulns_waivers.json` waives it with a reason, for at most 90 days.
 - **Ports.** Ports bind to `127.0.0.1` unless the manifest exposes them on an explicit address.
 - **A new service ships complete**: a description, a metric, an alert with a severity and a
   runbook, a log source and a status mark (`docs/rules.md`). Built-in modules are held to the

@@ -43,6 +43,7 @@ hosts:
           grafana: grafana:3000
           metrics: victoriametrics:8428
           portal: portal:8080
+          errors: glitchtip:8000
       auth:
         emails: [ops@e2e.test]
         open: [portal]
@@ -54,6 +55,8 @@ hosts:
       secrets:
         url: http://127.0.0.1:8090
       backups: {}
+      errors:
+        url: https://errors.ops.e2e.test
   edge:
     arch: amd64
     modules:

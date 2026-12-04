@@ -1,6 +1,6 @@
 services:
   incidents-agent:
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     command: ["python", "-I", "/app/incidents_agent.py"]
     user: "65534:65534"
     group_add: [{{ grafana_reader.group | tojson }}]
@@ -39,7 +39,7 @@ services:
         condition: service_healthy
     ports: [9136]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9136/health', timeout=5)"]
+      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:9136/health"]
       interval: 60s
       timeout: 10s
       retries: 3

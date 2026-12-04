@@ -558,12 +558,17 @@ def test_every_image_of_the_module_is_pinned_to_an_exact_version(
         assert agent.is_floating(rendered[name]["image"]) is False
 
 
-def test_the_agent_healthcheck_follows_the_scan_interval(
-    data: dict[str, Any], modules: dict[str, Module]
+@pytest.mark.parametrize(("interval", "minutes"), [(10, 1), (20, 2), (60, 4), (3600, 181)])
+def test_the_agent_healthcheck_allows_three_intervals_and_half_a_minute_rounded_up(
+    data: dict[str, Any], modules: dict[str, Module], interval: int, minutes: int
 ) -> None:
-    rendered = services(with_module(data, interval=20), modules)
-    assert rendered["image-updates-agent"]["environment"]["AYE_IMAGES_INTERVAL"] == "20"
-    assert "> 90)" in rendered["image-updates-agent"]["healthcheck"]["test"][-1]
+    rendered = services(with_module(data, interval=interval), modules)
+    agent_service = rendered["image-updates-agent"]
+    assert agent_service["environment"]["AYE_IMAGES_INTERVAL"] == str(interval)
+    assert agent_service["healthcheck"]["test"] == [
+        "CMD-SHELL",
+        f"find /tmp/image-updates.alive -mmin -{minutes} | grep -q .",
+    ]
 
 
 @pytest.mark.parametrize(

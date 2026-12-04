@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import warnings
 from collections.abc import Callable, Iterator
 from functools import cache
@@ -445,6 +446,49 @@ def test_loki_receives_container_logs_from_every_host() -> None:
         assert not missing, f"no log lines from {missing}"
 
     eventually(shipped, timeout=120)
+
+
+GLITCHTIP_PROJECT = """
+from apps.organizations_ext.models import Organization
+from apps.projects.models import Project, ProjectKey
+organization, _ = Organization.objects.get_or_create(name="AyeOps e2e")
+project, _ = Project.objects.get_or_create(organization=organization, name="e2e")
+print(project.id, ProjectKey.objects.filter(project=project).first().public_key.hex)
+"""
+GLITCHTIP_ISSUES = """
+from apps.issue_events.models import Issue
+print(Issue.objects.filter(project_id={project}).count())
+"""
+
+
+def glitchtip_shell(code: str) -> str:
+    args = [*compose_args(RENDER, central(), state()), "exec", "-T", "glitchtip"]
+    args += ["python", "manage.py", "shell", "--no-imports", "-c", code]
+    output = subprocess.run(args, check=True, capture_output=True, text=True, timeout=120)
+    return output.stdout.strip().splitlines()[-1]
+
+
+def test_glitchtip_turns_an_event_into_an_issue_with_its_embedded_worker() -> None:
+    project, key = glitchtip_shell(GLITCHTIP_PROJECT).split()
+    event_id = uuid.uuid4().hex
+    event = {
+        "event_id": event_id,
+        "platform": "python",
+        "level": "error",
+        "exception": {"values": [{"type": "AyeE2E", "value": "sent by the e2e run"}]},
+    }
+    base = published(central(), "glitchtip", 8000)
+    answer = fetch(
+        f"http://{base}/api/{project}/store/?sentry_key={key}",
+        {"Content-Type": "application/json"},
+        json.dumps(event).encode(),
+    )
+    assert answer["event_id"] == event_id
+
+    def issued() -> None:
+        assert int(glitchtip_shell(GLITCHTIP_ISSUES.format(project=int(project)))) >= 1
+
+    eventually(issued, timeout=120)
 
 
 def offsite_host() -> str:

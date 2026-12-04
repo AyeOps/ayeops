@@ -396,8 +396,8 @@ central  disk docker  warn    12 % free (5 GiB) on /var/lib/docker
 central  clock        ok      0 s off the local clock
 central  memory       ok      11938 MiB, the manifest says 12g
 central  env          fail    missing AYE_SMTP_USER; empty AYE_GITHUB_TOKEN
-central  image        ok      busybox:1.37.0-musl: on the host, linux/arm64
-central  image        ok      grafana/grafana:13.2.3: linux/arm64 in the registry
+central  image        ok      busybox:1.38.0-musl: on the host, linux/arm64
+central  image        ok      grafana/grafana:13.2.7: linux/arm64 in the registry
 central  image        fail    ghcr.io/acme/tool:1.4.2: no linux/arm64 manifest, only linux/amd64
 central  image        fail    grafana/loki:3.9.9: the registry has no such image or tag
 ```

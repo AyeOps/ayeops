@@ -1,6 +1,6 @@
 services:
   grafana:
-    image: grafana/grafana:13.2.3@sha256:b28bae15e219c998fb0e0424ed724930cc61b1f61fb404d47c862f9a23f9e572
+    image: grafana/grafana:13.2.7@sha256:9fd7619deb8923fc422f2183c3f82fc8dc2f668fd2b54b087336f597cfd92b0d
     environment:
       GF_SECURITY_ADMIN_USER: "${AYE_GRAFANA_ADMIN_USER:?set AYE_GRAFANA_ADMIN_USER}"
       GF_SECURITY_ADMIN_PASSWORD: "${AYE_GRAFANA_ADMIN_PASSWORD:?set AYE_GRAFANA_ADMIN_PASSWORD}"
@@ -82,7 +82,7 @@ services:
       retries: 3
 {% if grafana_reader.enabled %}
   grafana-reader:
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     command: ["python", "-I", "/app/grafana_reader.py"]
     user: {{ (grafana_reader.group ~ ":" ~ grafana_reader.group) | tojson }}
     read_only: true

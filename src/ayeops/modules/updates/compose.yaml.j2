@@ -1,6 +1,6 @@
 services:
   updates:
-    image: ghcr.io/renovatebot/renovate:44.149.0@sha256:33e1ce773404122fd3bcf1dca6ce9b5638a080da68a8972ad942d4d991cec464
+    image: ghcr.io/renovatebot/renovate:44.264.1@sha256:35777dd4aa87beee05ba64c7728a2c5e3c70687fdb654909710bac93c697efd1
     command: ["sh", "/app/updates_loop.sh"]
     init: true
     cap_drop: [ALL]
@@ -46,7 +46,7 @@ services:
       retries: 3
       start_period: 1m
   updates-agent:
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     command: ["python", "-I", "/app/updates_agent.py"]
     init: true
     network_mode: none
@@ -66,7 +66,7 @@ services:
       - "updates-state:/state"
       - {{ (textfile ~ ":/textfile") | tojson }}
     healthcheck:
-      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/updates.alive') > 300)"]
+      test: ["CMD-SHELL", "find /tmp/updates.alive -mmin -5 | grep -q ."]
       interval: 60s
       timeout: 10s
       retries: 3

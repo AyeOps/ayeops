@@ -19,7 +19,7 @@ from ayeops.promql import may_be_empty
 from ayeops.registry import Module
 from ayeops.render import SCOPE, escape_provisioning
 from ayeops.rules import check_nodata
-from tests.conftest import ROOT, WAIT, manifest_from, render_once, rules_hit
+from tests.conftest import ROOT, WAIT, manifest_from, pinned, render_once, rules_hit, tag_of
 
 FILES = ROOT / "src" / "ayeops" / "modules" / "checks" / "files"
 QUERY = "select count(*) as value from orders where stuck"
@@ -78,7 +78,7 @@ def test_the_sql_check_runs_in_a_sandboxed_postgres_runner_with_the_password_by_
 ) -> None:
     tree = render_once(manifest_from(with_sql(data)), modules)
     service = yaml.safe_load(tree["central/compose.yaml"])["services"]["check-sql"]
-    assert service["image"].startswith("postgres:18.")
+    assert tag_of(service["image"]) == pinned("checks", "postgres")
     assert service["read_only"] is True
     assert service["cap_drop"] == ["ALL"]
     assert "cap_add" not in service

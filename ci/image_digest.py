@@ -225,6 +225,10 @@ def resolve_all(
     return dict(zip(unique, results, strict=True))
 
 
+def listed_reference(reference: Reference) -> str:
+    return reference.pinned(reference.digest) if reference.digest else reference.tagged
+
+
 def parsed(texts: Iterable[str]) -> tuple[list[Reference], list[str]]:
     references: list[Reference] = []
     problems: list[str] = []
@@ -240,6 +244,12 @@ def run(args: argparse.Namespace, fetch: Fetch, sleep: Sleep) -> int:
     texts = {Path(path): Path(path).read_text(encoding="utf-8") for path in args.file}
     found = [reference for text in texts.values() for reference in references_in(text)]
     references, problems = parsed([*args.references, *found])
+    if args.list:
+        for listed in sorted({listed_reference(reference) for reference in references}):
+            print(listed)
+        for problem in dict.fromkeys(problems):
+            print(problem, file=sys.stderr)
+        return 1 if problems else 0
     results = resolve_all(references, fetch, sleep)
     digests = {tagged: value for tagged, value in results.items() if isinstance(value, str)}
     problems += [str(value) for value in results.values() if isinstance(value, DigestError)]
@@ -266,7 +276,10 @@ def run(args: argparse.Namespace, fetch: Fetch, sleep: Sleep) -> int:
 
 def arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Print the multi-arch index digest of image references, check pins, repin files"
+        description=(
+            "Print the multi-arch index digest of image references, check pins, repin files, "
+            "list the pins"
+        )
     )
     parser.add_argument("references", nargs="*", help="name:tag or name:tag@sha256:digest")
     parser.add_argument(
@@ -286,6 +299,11 @@ def arguments(argv: Sequence[str] | None) -> argparse.Namespace:
         "--write",
         action="store_true",
         help="rewrite every image: line of each --file to name:tag@digest of its tag",
+    )
+    mode.add_argument(
+        "--list",
+        action="store_true",
+        help="print each distinct reference once, sorted, without asking a registry",
     )
     args = parser.parse_args(argv)
     if args.write and not args.file:

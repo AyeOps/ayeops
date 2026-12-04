@@ -196,14 +196,80 @@ never blocked by a pin it does not touch, because official images move their tag
 base-image rebuild.
 
 Every job of a pull request runs on `ubuntu-latest`, whatever the repository variables say.
-Only a push to `main`, a schedule or a manual run of `ci`, `mutants` and `image-tags` follows
-the runner labels of the repository variable `AYE_RUNS_ON` (`ubuntu-latest` when it is not
-set); `e2e` leaves GitHub only when the owner starts it by hand with `runner: self-hosted`, and
-a release always builds on GitHub with a signed build provenance. The `zizmor` job of `ci.yml`
-audits the workflows themselves and fails on a high finding. `tests/test_workflows.py`
-evaluates every `runs-on` for every trigger with the variable set and fails when an event a
-stranger can start could reach a self-hosted label. See
+Only a push to `main`, a schedule or a manual run of `ci`, `mutants`, `image-tags`, `vulns` and
+`codeql` follows the runner labels of the repository variable `AYE_RUNS_ON` (`ubuntu-latest`
+when it is not set); `e2e` leaves GitHub only when the owner starts it by hand with
+`runner: self-hosted`, and a release always builds on GitHub with a signed build provenance.
+The `zizmor` job of `ci.yml` audits the workflows themselves and fails on a high finding.
+`tests/test_workflows.py` evaluates every `runs-on` for every trigger with the variable set and
+fails when an event a stranger can start could reach a self-hosted label. See
 [where e2e runs](docs/e2e.md#where-it-runs) and [releasing](docs/releasing.md).
+
+### Known vulnerabilities
+
+Three workflows look for known vulnerabilities (CVEs and GitHub advisories) in what the
+repository ships and runs:
+
+- `vulns` runs every day, by hand, and on a pull request or a push to `main` that changes
+  `uv.lock`, `pyproject.toml`, the status Worker's `package.json` or `package-lock.json`, a
+  module's `compose.yaml.j2`, its own scripts or its waiver file. Its `python` job exports every
+  package of `uv.lock` with its hashes (`uv export --frozen --no-emit-project --all-groups`) and
+  runs a pinned `pip-audit` over them; it fails on any known vulnerability. Its `npm` job runs
+  `npm audit --audit-level=high` over `cloud/status/package-lock.json`, dev dependencies
+  included: the Worker's `package.json` has no runtime dependency, so its dev dependencies
+  (TypeScript, vitest, the Workers types) are all there is to audit, and they run in CI and on
+  every contributor's machine. Its `images` job scans every image a built-in module pins
+  with Trivy, in four slices that run side by side.
+- `codeql` runs CodeQL over the Python, the TypeScript and JavaScript and the workflows on a
+  push to `main`, on a pull request and every week; its job is the only one that may upload to
+  code scanning (`security-events: write`).
+- `dependency-review` fails a pull request that adds a dependency with a known vulnerability of
+  high or critical severity, as GitHub's dependency graph of the repository sees it (the
+  actions of the workflows included).
+
+The image scan runs the Trivy image the [`vulns` module](docs/modules.md#vulns) pins, the same
+`name:tag@sha256:digest` (a test holds the two equal, and Renovate bumps both), with
+`--image-src remote --platform linux/amd64`: it reads each image from its registry, with no
+docker socket, and both architectures of a pin are built from the same sources. It lists the
+images with `ci/image_digest.py --list` and runs `ci/image_vulns.py`, which writes a table to
+the job summary: per image, its critical and high findings, how many of them have a fixed
+version, and how many fail the job. The policy is the one the `vulns` module alerts on
+(`vulns-critical-fixable`): **a critical finding with a fixed version fails, a high one or one
+without a fix is only reported.** The images are upstream builds this repository does not
+make, so a high finding in, say, the Go runtime of an exporter is fixed by its project's next
+release, not by us; failing on every one of them would keep the job red and teach everyone to
+ignore it. A critical one with a fix is different: a patched version exists, so the pin should
+move to a release that carries it, or the project should hear about it.
+
+When it cannot move yet, the finding gets a waiver in `ci/image_vulns_waivers.json`:
+
+```json
+{
+  "waivers": [
+    {
+      "id": "CVE-2026-0000",
+      "image": "grafana/grafana",
+      "reason": "fixed in Go 1.26.4; Grafana 13.2.4 ships it, waiting for its two weeks",
+      "expires": "2027-01-15"
+    }
+  ]
+}
+```
+
+`image` is the image without tag and digest, so a waiver covers every pin of it (all
+PostgreSQL majors, for example), and the vulnerability's `id` as Trivy reports it. A waiver
+needs a reason that says what it waits for, and expires within 90 days: an expired entry, one
+that expires further out, a malformed one and one for an image no module pins fail the job, so
+every waiver is looked at again at least every quarter. A waiver that no finding of a scanned
+image needs any more is listed for removal in the summary. A waiver is not Trivy's own
+`.trivyignore`, because that cannot name the image a finding is accepted for, does not ask why,
+and does not stop at a longest expiry. A slice that cannot download the Trivy database or scan
+an image fails as well and says which, after three tries.
+
+Renovate opens a fix for a vulnerability it learns of from a GitHub alert or from
+[OSV](https://osv.dev/) (`vulnerabilityAlerts` and `osvVulnerabilityAlerts` in
+`renovate.json`) at once, outside the Monday schedule and without the two-week wait, in its own
+pull request labelled `security`; a person still merges it.
 
 ## Rules of this repository
 
@@ -263,7 +329,7 @@ Get the pin with the read-only script, which asks the registry for the index dig
 HEAD against its pull limit) and refuses a single-platform manifest:
 
 ```sh
-uv run python -I ci/image_digest.py grafana/grafana:13.2.3
+uv run python -I ci/image_digest.py grafana/grafana:13.2.7
 uv run python -I ci/image_digest.py --write --file src/ayeops/modules/grafana/compose.yaml.j2
 uv run python -I ci/image_digest.py --check --file examples/rendered/central/compose.yaml
 ```
@@ -277,10 +343,16 @@ because the render lists every image in more places than the `image:` lines; the
 runs Renovate must allow that command ([updates](docs/modules.md#post-upgrade-commands)), or the
 render is left to whoever takes the pull request. Tests compare rendered images with the pin of
 the template (`pinned` in `tests/conftest.py`) rather than naming a tag, so a bump needs no test
-change; the versions named in `docs/modules.md` are still updated by hand.
+change. The versions named in the docs, `docs/modules.md` first, are still updated by hand; a
+test fails when a command in an `sh` block of the docs names a pinned image under another tag
+than its template's.
 Official images (`postgres`, `python`, `busybox`, `traefik`)
 are rebuilt under their tag when their base image gets a fix, so a moved tag is usually that;
 check the image's release notes or build history before you take the new digest.
+Renovate proposes no `postgres` major in any file: a module's database moves to a new major
+by hand, together with its backup service and a note in the changelog, since the volume of
+one major does not start under the next
+([major upgrade](docs/runbooks/postgres-major-upgrade.md)).
 
 ### Ports on 127.0.0.1
 
@@ -299,6 +371,18 @@ keeps the host's environment and the working directory out of the import path. T
 copies the file and the [config hash](docs/deploy.md#config-hash) covers it, so a changed
 script recreates exactly its container. A script that may also run without Docker (the
 `sentinel`) needs nothing but the interpreter.
+
+The healthcheck of such a container does not start a second interpreter. It runs in the
+service's own CPU limit, and `python -c "import urllib.request; ..."` costs about 0.46
+CPU-seconds on arm64: 9 to 11 s at `cpus: 0.05` against Docker's 10 s timeout, 4 to 6 s at 0.1
+([#25](https://github.com/AyeOps/ayeops/issues/25)). Use the image's BusyBox instead: `wget -q
+-T 5 -O /dev/null http://127.0.0.1:<port>/health` for a script that serves `/health` (any
+answer but 2xx fails it), and `find <file> -mmin -<minutes> | grep -q .` for one that touches a
+heartbeat file (BusyBox's `-mmin -N` holds while the file is younger than N times 60 seconds,
+and a missing file fails it). `tests/test_render.py` fails when a rendered healthcheck starts
+Python on less than 0.25 CPU (about 2 s for the import); the two left are the autopilot's
+`claude-code` runner on `python:*-slim`, which has no BusyBox, and GlitchTip's own
+`healthcheck.py` at 1 CPU.
 
 ### Docs in the same change
 

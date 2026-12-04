@@ -88,7 +88,7 @@ S3 source reads `AYE_MCP_<SOURCE>_ACCESS_KEY_ID` and `AYE_MCP_<SOURCE>_SECRET_AC
 it a key that can only read, since the store is the last line of defence. A `grafana` source
 needs no variable: mcp-grafana reads the Viewer token that
 [grafana-reader](modules.md#grafana-reader) keeps in its volume, through
-`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, which mcp-grafana `2.1.1` reads again on every request.
+`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, which mcp-grafana `2.3.0` reads again on every request.
 That token is for the Grafana of the same host, so a `grafana` source has no `url`; for the
 Grafana of another host, run a hub there.
 
@@ -315,7 +315,7 @@ with every variable of `aye permissions` set in the environment and in a `.env` 
 look for them in the file.
 
 **Served by a stdlib server.** `mcp-catalog` runs `catalog_server.py` from the module's
-`files/`, one Python file on the standard library alone, on `python:3.13.16-alpine3.23`
+`files/`, one Python file on the standard library alone, on `python:3.13.18-alpine3.23`
 (amd64 and arm64) as user 65534 with a read-only root, no capability and the two files mounted
 read-only. It speaks MCP's streamable HTTP in its stateless form: `POST /mcp` with one JSON-RPC
 message or a batch, answered as `application/json` (a notification gets `202`), `initialize`
