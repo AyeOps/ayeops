@@ -7,6 +7,7 @@ import sys
 import tempfile
 from collections import OrderedDict
 from collections.abc import Callable
+from datetime import date
 from functools import cache
 from pathlib import Path
 from typing import Any, cast
@@ -118,9 +119,11 @@ def render_once(
     return dict(memoized(key, lambda: render_tree(manifest, modules, stamp)))
 
 
-def check_once(manifest: Manifest, modules: dict[str, Module]) -> list[Finding]:
-    key = memo_key(manifest, modules, "check")
-    return list(memoized(key, lambda: tuple(check_manifest(manifest, modules))))
+def check_once(
+    manifest: Manifest, modules: dict[str, Module], today: date | None = None
+) -> list[Finding]:
+    key = memo_key(manifest, modules, "check", today)
+    return list(memoized(key, lambda: tuple(check_manifest(manifest, modules, today))))
 
 
 def rules_hit(data: dict[str, Any]) -> set[str]:
