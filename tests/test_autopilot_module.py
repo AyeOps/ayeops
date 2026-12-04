@@ -10,7 +10,7 @@ import yaml
 from ayeops import autopilot, render
 from ayeops.registry import Module
 from ayeops.render import host_compose
-from tests.conftest import manifest_from, render_once, rules_hit, tag_of
+from tests.conftest import manifest_from, pinned, render_once, rules_hit, tag_of
 
 
 def central(data: dict[str, Any]) -> dict[str, Any]:
@@ -90,7 +90,7 @@ def test_the_agent_is_locked_down_pinned_and_publishes_no_port(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
     agent = service(data, modules)
-    assert re.fullmatch(r"python:3\.13\.\d+-alpine3\.\d+", tag_of(agent["image"]))
+    assert tag_of(agent["image"]) == pinned("autopilot", "python", "-alpine")
     assert agent["user"] == "65534:65534"
     assert agent["read_only"] is True
     assert agent["cap_drop"] == ["ALL"]
@@ -116,7 +116,7 @@ def test_claude_code_runs_on_a_glibc_image_with_the_host_binary_read_only(
     )
     assert rules_hit(data) == set()
     agent = service(data, modules)
-    assert re.fullmatch(r"python:3\.13\.\d+-slim", tag_of(agent["image"]))
+    assert tag_of(agent["image"]) == pinned("autopilot", "python", "-slim$")
     assert "/opt/claude/claude:/usr/local/bin/claude:ro" in agent["volumes"]
     environment = agent["environment"]
     assert "AYE_AUTOPILOT_API_KEY" not in environment
