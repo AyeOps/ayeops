@@ -39,7 +39,7 @@ dev = [
     "types-jsonschema>=4.23",
     "types-pyyaml>=6.0.12",
 ]
-mutants = ["mutmut==3.8.0"]
+mutants = ["mutmut==3.8.1"]
 
 [tool.ruff]
 line-length = 100

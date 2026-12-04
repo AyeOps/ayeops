@@ -149,7 +149,6 @@ def rendered_services(data: dict[str, Any], modules: dict[str, Module]) -> dict[
 
 PYTHON_CHECK_MIN_CPUS = 0.25
 STARTS_PYTHON = re.compile(r"(?:^|[\s/])python[0-9.]*(?:\s|$)")
-PYTHON_CHECK_FIXED_ELSEWHERE = {"status-reporter"}
 
 
 def test_no_health_check_starts_python_on_less_than_a_quarter_of_a_cpu(
@@ -176,7 +175,6 @@ def test_no_health_check_starts_python_on_less_than_a_quarter_of_a_cpu(
         name: service["cpus"]
         for name, service in services.items()
         if STARTS_PYTHON.search(" ".join(service["healthcheck"]["test"][1:]))
-        and service["labels"]["io.ayeops.service"] not in PYTHON_CHECK_FIXED_ELSEWHERE
     }
     assert {"central/autopilot", "central/glitchtip"} <= set(starting)
     assert {name: cpus for name, cpus in starting.items() if cpus < PYTHON_CHECK_MIN_CPUS} == {}
