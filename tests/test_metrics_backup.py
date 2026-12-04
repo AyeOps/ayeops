@@ -250,7 +250,7 @@ case "$1" in
     printf '{"status":"ok","snapshots":["%s"]}' "${FAKE_LISTED:-}"
     ;;
   */health)
-    if [ -n "${FAKE_UNHEALTHY:-}" ]; then exit 1; fi
+    if [ -n "${FAKE_UNHEALTHY:-}" ] || [ ! -f "$FAKE_VM_ARGS" ]; then exit 1; fi
     printf OK
     ;;
   */api/v1/query*)
@@ -260,13 +260,21 @@ esac
 """
 
 VM = """#!/bin/sh
-printf '%s\\n' "$@" > "$FAKE_VM_ARGS"
+trap 'kill "$!" 2>/dev/null; exit 0' TERM
+if [ -n "${FAKE_VM_SLOW:-}" ]; then
+  sleep "$FAKE_VM_SLOW"
+fi
 storage=${1#-storageDataPath=}
-find "$storage" -type f | sed "s|^$storage/||" | sort >> "$FAKE_VM_ARGS"
+{
+  printf '%s\\n' "$@"
+  find "$storage" -type f | sed "s|^$storage/||" | sort
+} > "$FAKE_VM_ARGS.tmp"
+mv "$FAKE_VM_ARGS.tmp" "$FAKE_VM_ARGS"
 if [ -n "${FAKE_VM_EXIT:-}" ]; then
   exit 1
 fi
-exec sleep 30
+sleep 30 &
+wait "$!"
 """
 
 
@@ -350,6 +358,7 @@ def run(
         "FAKE_RESULT": result(series),
         **{f"FAKE_{name.upper()}": value for name, value in fake.items()},
     }
+    where.vm_args.unlink(missing_ok=True)
     done = subprocess.run(
         [shell(), BACKUP.as_posix()], env=env, timeout=WAIT, capture_output=True, text=True
     )
@@ -383,6 +392,18 @@ def old_archive(where: Box, days: int, stamp: str | None = None) -> Path:
     return path
 
 
+def opened_on(where: Box) -> list[str]:
+    return [
+        f"-storageDataPath={where.backups.as_posix()}/.restore/storage",
+        "-httpListenAddr=127.0.0.1:8438",
+        "-retentionPeriod=100y",
+        "data/big/2025_12/17B0/values.bin",
+        "data/indexdb/2026_01/17C0/items.bin",
+        "data/small/2026_01/17A0/values.bin",
+        "metadata/minTimestampForCompositeIndex",
+    ]
+
+
 def test_a_first_pass_archives_the_snapshot_deletes_it_and_tests_the_restore(
     tmp_path: Path,
 ) -> None:
@@ -408,16 +429,7 @@ def test_a_first_pass_archives_the_snapshot_deletes_it_and_tests_the_restore(
     job = where.job()
     assert (job["last_run_success"], job["last_exit_code"]) == ("1", "0")
     assert int(job["last_size_bytes"]) > 0
-    args = where.vm_args.read_text(encoding="utf-8").splitlines()
-    assert args == [
-        f"-storageDataPath={where.backups.as_posix()}/.restore/storage",
-        "-httpListenAddr=127.0.0.1:8438",
-        "-retentionPeriod=100y",
-        "data/big/2025_12/17B0/values.bin",
-        "data/indexdb/2026_01/17C0/items.bin",
-        "data/small/2026_01/17A0/values.bin",
-        "metadata/minTimestampForCompositeIndex",
-    ]
+    assert where.vm_args.read_text(encoding="utf-8").splitlines() == opened_on(where)
     assert where.report() == {
         "deadline_timestamp_seconds": str(EPOCH + 8 * DAY),
         "last_success_timestamp_seconds": str(EPOCH),
@@ -427,6 +439,16 @@ def test_a_first_pass_archives_the_snapshot_deletes_it_and_tests_the_restore(
         "series": "3",
         "backup_timestamp_seconds": str(STAMPED),
     }
+
+
+def test_a_store_slow_to_open_is_queried_only_once_its_health_answers(tmp_path: Path) -> None:
+    where = box(tmp_path)
+    snapshot(where)
+    run(where, vm_slow="1")
+    assert where.vm_args.read_text(encoding="utf-8").splitlines() == opened_on(where)
+    report = where.report()
+    assert (report["ok"], report["series"]) == ("1", "3")
+    assert not (where.backups / ".restore").exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic links and file modes")

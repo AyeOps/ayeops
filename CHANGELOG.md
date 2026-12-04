@@ -42,6 +42,12 @@ tagged.
   mcp-grafana 2.1.1 -> 2.3.0, node-exporter v1.12.1 -> v1.13.1, nvidia_gpu_exporter 1.16.0 ->
   1.19.0, restic 0.19.1 -> 0.20.0, Trivy 0.76.1 -> 0.76.2, valkey 9.1.3 -> 9.2.0, each pinned by
   the digest of its multi-arch index.
+- Renovate proposes no `postgres` major in any file, the rendered example included; before,
+  only the restore drill's template held them back, and a bump of `glitchtip-db`, `goalert-db`
+  or `infisical-db` would have stopped the database at the next deploy: the image of a new
+  major refuses a volume with the cluster of the old one. The
+  [major upgrade](docs/runbooks/postgres-major-upgrade.md) runbook describes the dump and
+  restore such a change needs, and what PostgreSQL 19 changes for the modules.
 - Images moved for the critical findings with a fix that the first scan of the pinned images
   found (81 in 15 images): Grafana 13.2.3 -> 13.2.7 (brotli), Infisical v0.166.3 -> v0.167.14
   (handlebars, proxy-addr, brotli), mcp-victoriametrics v1.20.2 -> v1.22.0 (OpenSSL), Python
@@ -54,12 +60,6 @@ tagged.
   gosu in every PostgreSQL image, brotli in nginx-unprivileged, certifi in GlitchTip 7.0.0,
   the Windows-only cross-spawn advisory in Renovate and Infisical, websocket-driver in
   Infisical and the Go of the docker CLI in Renovate.
-- Renovate proposes no `postgres` major in any file, the rendered example included; before,
-  only the restore drill's template held them back, and a bump of `glitchtip-db`, `goalert-db`
-  or `infisical-db` would have stopped the database at the next deploy: the image of a new
-  major refuses a volume with the cluster of the old one. The
-  [major upgrade](docs/runbooks/postgres-major-upgrade.md) runbook describes the dump and
-  restore such a change needs, and what PostgreSQL 19 changes for the modules.
 - `errors`: GlitchTip 7.0.0 (from 6.2.6). GlitchTip 7 runs as one process that serves HTTP and
   runs the background tasks and their scheduler, and refuses a worker role, so the render has no
   `glitchtip-worker` any more. `glitchtip` runs `manage.py init_database`, the Google app step
