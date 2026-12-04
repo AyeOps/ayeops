@@ -3102,13 +3102,8 @@ docker compose up -d
 
 Self-hosted error tracking that the Sentry SDKs report to: each exception arrives with its stack
 trace, the request and the release, grouped into issues. The default provider is
-<<<<<<< HEAD
 [GlitchTip](https://glitchtip.com) `7.0.0` (`glitchtip/glitchtip`, MIT, amd64 and arm64), with
-its own PostgreSQL `18.6-alpine3.24` and Valkey `9.1.3-alpine3.24`. Requires `metrics`, `node`
-=======
-[GlitchTip](https://glitchtip.com) `6.2.6` (`glitchtip/glitchtip`, MIT, amd64 and arm64), with
 its own PostgreSQL `18.6-alpine3.24` and Valkey `9.2.0-alpine3.24`. Requires `metrics`, `node`
->>>>>>> task/postgres-majors
 and [`backups`](#backups) on the same host.
 
 | Setting | Default | Meaning |
