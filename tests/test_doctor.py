@@ -28,7 +28,7 @@ from ayeops.manifest import Manifest, load_manifest
 from ayeops.registry import Module, load_modules
 from ayeops.render import render_tree
 from ayeops.rules import Finding, check_manifest
-from tests.conftest import EXAMPLE, WAIT, example_data, manifest_from
+from tests.conftest import EXAMPLE, WAIT, example_data, manifest_from, pinned
 
 NOW = 1_800_000_000.0
 DF_HALF = "/dev/sda1 1000000 500000 500000 50% /"
@@ -660,7 +660,7 @@ def test_the_script_runs_end_to_end_through_the_probe(
     assert all(line[2] == "ok" and line[3].endswith(" in the registry") for line in images)
 
 
-GRAFANA_TAG = "grafana/grafana:13.2.3"
+GRAFANA_TAG = pinned("grafana", "grafana/grafana")
 GRAFANA = next(image for image in central_images() if image.startswith(f"{GRAFANA_TAG}@sha256:"))
 NO_PLATFORM = '{"schemaVersion": 2, "config": {}, "layers": []}'
 ATTESTATION_ONLY = '{"manifests": [{"platform": {"os": "unknown", "architecture": "unknown"}}]}'
@@ -680,7 +680,7 @@ def test_host_images_lists_each_pulled_image_once_and_skips_builds() -> None:
   f: {image: "busybox:1.37.0-musl"}
   g: "not a mapping"
 """
-    assert host_images(compose) == ["busybox:1.37.0-musl", GRAFANA_TAG]
+    assert host_images(compose) == ["busybox:1.37.0-musl", "grafana/grafana:13.2.3"]
     assert host_images("") == []
     assert host_images("services: []\n") == []
     images = central_images()

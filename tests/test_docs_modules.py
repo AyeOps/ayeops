@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import template_images
+
 ROOT = Path(__file__).parents[1]
 DOCS = ROOT / "docs"
 MODULES_DOC = DOCS / "modules.md"
@@ -88,6 +90,26 @@ def changelog_preview() -> set[str]:
         if line.startswith("- ") and marker:
             names.update(re.findall(r"`([^`]+)`", head))
     return names & set(MODULE_NAMES)
+
+
+def shell_lines(text: str) -> list[str]:
+    lines: list[str] = []
+    fence = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            fence = "" if fence else stripped[3:] or "plain"
+        elif fence == "sh":
+            lines.append(line)
+    return lines
+
+
+def pinned_tags() -> dict[str, set[str]]:
+    tags: dict[str, set[str]] = {}
+    for name in MODULE_NAMES:
+        for repository, tag in template_images(name):
+            tags.setdefault(repository, set()).add(tag)
+    return tags
 
 
 def linking_files() -> list[Path]:
@@ -187,3 +209,24 @@ def test_anchors_follow_the_github_slugs() -> None:
         "a",
         "a-1",
     }
+
+
+def test_shell_lines_are_the_lines_of_sh_fences_only() -> None:
+    text = "```sh\na\n```\n```text\nb\n```\n   ```sh\n   c\n   ```\n```\nd\n```\ne\n"
+    assert shell_lines(text) == ["a", "   c"]
+
+
+def test_the_images_the_docs_commands_run_are_the_pinned_ones() -> None:
+    tags = pinned_tags()
+    names = "|".join(sorted(map(re.escape, tags), key=len, reverse=True))
+    reference = re.compile(rf"(?<![\w./-])({names}):(\w[\w.-]*\w)")
+    found: list[str] = []
+    stale: list[str] = []
+    for path in [ROOT / "README.md", ROOT / "CONTRIBUTING.md", *sorted(DOCS.rglob("*.md"))]:
+        for line in shell_lines(read(path)):
+            for match in reference.finditer(line):
+                found.append(match[0])
+                if match[2] not in tags[match[1]]:
+                    stale.append(f"{path.relative_to(ROOT).as_posix()}: {match[0]}")
+    assert "restic/restic" in {image.split(":")[0] for image in found}
+    assert stale == []

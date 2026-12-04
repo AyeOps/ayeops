@@ -108,7 +108,7 @@ restic password from the password manager, the S3 keys, the address of the objec
    read -rs RESTIC_PASSWORD && export RESTIC_PASSWORD
    docker run --rm -e RESTIC_REPOSITORY -e RESTIC_PASSWORD -e AWS_ACCESS_KEY_ID \
      -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION --network host \
-     restic/restic:0.19.1 snapshots
+     restic/restic:0.20.0 snapshots
    ```
 
    The newest snapshot's time is this morning's slot; its tags carry `sha256=<hex>`.
@@ -119,7 +119,7 @@ restic password from the password manager, the S3 keys, the address of the objec
    mkdir -p /tmp/drill
    docker run --rm -e RESTIC_REPOSITORY -e RESTIC_PASSWORD -e AWS_ACCESS_KEY_ID \
      -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION --network host -v /tmp/drill:/drill \
-     restic/restic:0.19.1 restore latest --target /drill
+     restic/restic:0.20.0 restore latest --target /drill
    ```
 
 3. Compare the hash with the tag: `sha256sum /tmp/drill/<path>/<file>`.
