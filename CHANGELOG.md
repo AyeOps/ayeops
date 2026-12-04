@@ -35,6 +35,15 @@ tagged.
 - `aye deploy`: the tarball the `swap` step sends is the same bytes for the same render. Its gzip
   header carried the time of the deploy, so two deploys of one render sent different archives;
   the header now holds no time ([deploy](docs/deploy.md)).
+- Healthchecks no longer start a second Python interpreter inside a small CPU limit, where
+  importing `urllib.request` took 4 to 6 s of the 10 s timeout at 0.1 CPU (#25). The `/health`
+  checks of `ai-usage-exporter`, `cloudflare-exporter`, `github-exporter`, `incidents-agent`,
+  `garage-admin`, `reststore-admin`, `rdap-exporter` and `autopilot` (all runners but
+  `claude-code`, whose Debian image has no BusyBox) use BusyBox `wget -q -T 5`; the heartbeat
+  checks of `check-scripts`, `check-scripts-net`, `eol-agent`, `hygiene`,
+  `image-updates-agent`, `offsite`, `reconciler`, `updates-agent` and `vulns-agent` use
+  `find -mmin` with the same age. `image-updates-agent` rounds its limit of three intervals
+  plus 30 s up to whole minutes (4 minutes at the default `interval: 60`, was 210 s).
 
 ## [0.4.0] - 2026-11-26
 

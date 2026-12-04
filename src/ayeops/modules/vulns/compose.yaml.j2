@@ -85,7 +85,7 @@ services:
       - "vulns-cache:/cache:ro"
       - {{ (textfile ~ ":/textfile") | tojson }}
     healthcheck:
-      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/vulns.alive') > 300)"]
+      test: ["CMD-SHELL", "find /tmp/vulns.alive -mmin -5 | grep -q ."]
       interval: 60s
       timeout: 10s
       retries: 3

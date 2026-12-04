@@ -73,7 +73,7 @@ services:
       offsite-restic:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/textfile/ayeops_offsite.prom') > 25200)"]
+      test: ["CMD-SHELL", "find /textfile/ayeops_offsite.prom -mmin -420 | grep -q ."]
       interval: 5m
       timeout: 10s
       retries: 3
