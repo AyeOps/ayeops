@@ -1788,7 +1788,8 @@ minutes), `oncall-failing` (more than two failures of one kind in 15 minutes),
 `oncall-topics-unavailable` (the ops group cannot hold the incident topics), `target-down` of
 both jobs; `ayeops_oncall_setup_ok` is 0 while the setup has not got through, and every failed
 attempt counts as `failures_total{op="setup"}`. The module does not dump the GoAlert database;
-the bridge rebuilds everything in it except the alert history.
+the bridge rebuilds everything in it except the alert history. A new PostgreSQL major for
+`goalert-db` is a [major upgrade](runbooks/postgres-major-upgrade.md) by dump and restore.
 
 ## incidents
 
@@ -2939,7 +2940,9 @@ prints such a time (`echo 20260105T0400Z`), so a run that straddles midnight UTC
 twice, the way `AYE_DRILL_CLOCK` replaces the [restore drill](#restore-drill)'s `date +%s`.
 The volume sits on the same disk:
 copy it off the host (restic, rclone) for a disaster. The [runbook](runbooks/infisical.md) has
-the first run, the migration of existing `.env` files and the restore.
+the first run, the migration of existing `.env` files and the restore. `infisical-db` and
+`infisical-backup` stay on one PostgreSQL major; a new one is a
+[major upgrade](runbooks/postgres-major-upgrade.md) by dump and restore.
 
 **Mail.** With [`mail`](manifest.md#mail) Infisical sends its sign-up codes and invitations
 through that relay: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
@@ -3172,7 +3175,9 @@ with `AYE_SMTP_USER` and `AYE_SMTP_PASSWORD`; without it, mail is off.
 
 The dump reports as the [backup job](#backups) `errors`: `backup-missing` (no
 successful dump for 26 hours, or none since the job was declared) and `backup-failed`. First
-run, the DSN, restore and upgrades: [runbook](runbooks/glitchtip.md).
+run, the DSN, restore and upgrades: [runbook](runbooks/glitchtip.md). `glitchtip-db` and
+`glitchtip-backup` stay on one PostgreSQL major; a new one is a
+[major upgrade](runbooks/postgres-major-upgrade.md) by dump and restore.
 
 ## mcp
 

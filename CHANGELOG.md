@@ -13,6 +13,15 @@ tagged.
 
 ## [Unreleased]
 
+### Changed
+
+- Renovate proposes no `postgres` major in any file, the rendered example included; before,
+  only the restore drill's template held them back, and a bump of `glitchtip-db`, `goalert-db`
+  or `infisical-db` would have stopped the database at the next deploy: the image of a new
+  major refuses a volume with the cluster of the old one. The
+  [major upgrade](docs/runbooks/postgres-major-upgrade.md) runbook describes the dump and
+  restore such a change needs, and what PostgreSQL 19 changes for the modules.
+
 ## [0.4.0] - 2026-11-26
 
 ### Added

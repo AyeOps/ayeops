@@ -66,4 +66,5 @@ curl -s -o /dev/null -w '%{http_code}\n' http://<public_bind>:8095/_health/
 Bump the pinned image in the module and render. The web container migrates on start; read the
 GlitchTip changelog for a major version first and take a fresh dump
 (`docker compose exec -e AYE_BACKUP_ONCE=1 -e AYE_BACKUP_HOUR=0 glitchtip-backup sh /backup.sh`
-after deleting today's file).
+after deleting today's file). A new PostgreSQL major for `glitchtip-db` is not a bump of the
+image but a [major upgrade](postgres-major-upgrade.md).
