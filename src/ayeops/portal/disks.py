@@ -98,9 +98,6 @@ def disk_queries(
     if smart:
         sectors = catalog_expr(modules, SECTORS)
         names = attribute_names(sectors)
-        attribute = matchers(
-            smart, f'attribute_name=~"{names}"' if names else None, 'attribute_value_type="raw"'
-        )
         for key, name in (("smart_failing", FAILING), ("smart_heat", HEAT_WARNING)):
             expr = catalog_expr(modules, name)
             if expr:
@@ -111,6 +108,7 @@ def disk_queries(
         current = matchers(smart, 'temperature_type="current"')
         found["smart_temp"] = f"max by (host, device) (smartctl_device_temperature{current})"
         if names:
+            attribute = matchers(smart, f'attribute_name=~"{names}"', 'attribute_value_type="raw"')
             found["smart_sectors"] = (
                 f"max by (host, device, attribute_name) (smartctl_device_attribute{attribute})"
             )
