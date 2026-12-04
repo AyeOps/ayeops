@@ -501,6 +501,33 @@ def test_postgres_listens_on_a_socket_only_restores_in_parallel_and_is_stopped(
     assert calls.index("pg_restore") < calls.index("stop")
 
 
+GOSU = """#!/bin/sh
+echo "as $1: $2" >>"$T/calls"
+shift
+exec "$@"
+"""
+
+CHOWN = """#!/bin/sh
+echo "chown $*" >>"$T/calls"
+"""
+
+
+def test_postgres_runs_as_its_user_through_gosu_which_every_drill_image_ships(
+    drill: Drill,
+) -> None:
+    for name, body in {"gosu": GOSU, "chown": CHOWN}.items():
+        (drill.bin / name).write_text(body, encoding="utf-8", newline="\n")
+        (drill.bin / name).chmod(0o755)
+    done = drill.run(AYE_DRILL_USER="postgres")
+    assert done.returncode == 0, done.stderr
+    assert drill.metrics()[series("ok")] == "1"
+    calls = drill.calls()
+    scratch = drill.scratch.as_posix()
+    assert f"chown postgres:postgres {scratch}/pg {scratch}/run" in calls
+    for tool in ("initdb", "pg_ctl", "createdb", "pg_restore", "psql"):
+        assert f"as postgres: {tool}" in calls, tool
+
+
 def test_the_server_config_turns_tcp_off(drill: Drill, tmp_path: Path) -> None:
     keep = tmp_path / "kept.conf"
     stub = drill.bin / "createdb"

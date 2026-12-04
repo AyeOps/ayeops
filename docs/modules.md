@@ -3741,7 +3741,8 @@ right away on the first start), the container
    than a pipe: `pg_restore` needs a seekable archive for `-j` and for items out of archive
    order, and the file is checked against the snapshot's `sha256=` tag and the `PGDMP` header
    before anything else;
-3. runs `initdb` in `/scratch` as the `postgres` user, with `listen_addresses = ''`: the
+3. runs `initdb` in `/scratch` as the `postgres` user, through the `gosu` every official
+   `postgres` image ships, with `listen_addresses = ''`: the
    server listens on a Unix socket in the scratch space only, no port, no TCP;
 4. `pg_restore --no-owner --no-privileges --exit-on-error -j <jobs>` into a database `drill`;
 5. runs every check in a read-only transaction with a statement timeout;

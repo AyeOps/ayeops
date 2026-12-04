@@ -27,6 +27,12 @@ tagged.
   [major upgrade](docs/runbooks/postgres-major-upgrade.md) runbook describes the dump and
   restore such a change needs, and what PostgreSQL 19 changes for the modules.
 
+### Fixed
+
+- `offsite`: the restore drill switches to the `postgres` user with `gosu` instead of
+  `su-exec`. The official images ship `su-exec` only as a link to `gosu` up to 16 and not at
+  all from 17 on, so a drill with `version` 17 or 18 failed at `initdb` on every run.
+
 ## [0.4.0] - 2026-11-26
 
 ### Added
