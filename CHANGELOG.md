@@ -13,8 +13,30 @@ tagged.
 
 ## [Unreleased]
 
+### Added
+
+- `nvme-temperature-warning` (info, 1h): bit 1 of the NVMe critical warning, the drive's own
+  over- or under-temperature warning.
+- `ignore_temperature` of the `smart` module: `device` labels whose temperature sensor reads
+  wrong; `disk-temperature-high` and `nvme-temperature-warning` skip them.
+- `offsite`: `restore_drill.version: 19` restores into PostgreSQL `19.0-alpine3.24`, next to
+  14 to 18.
+
 ### Changed
 
+- `smart-failing` no longer pages on an NVMe drive whose only critical warning is the
+  temperature bit (`smartctl_device_critical_warning == 2`); a sensor reading below 0 °C raised
+  it 18 times in 7 days on a healthy drive (#23). The other bits still page critical.
+- Images: Alloy v1.21.3 -> v1.22.0, busybox 1.37.0-musl -> 1.38.0-musl, diun 4.33.1 -> 4.34.0,
+  mcp-grafana 2.1.1 -> 2.3.0, node-exporter v1.12.1 -> v1.13.1, nvidia_gpu_exporter 1.16.0 ->
+  1.19.0, restic 0.19.1 -> 0.20.0, Trivy 0.76.1 -> 0.76.2, valkey 9.1.3 -> 9.2.0, each pinned by
+  the digest of its multi-arch index.
+- Renovate proposes no `postgres` major in any file, the rendered example included; before,
+  only the restore drill's template held them back, and a bump of `glitchtip-db`, `goalert-db`
+  or `infisical-db` would have stopped the database at the next deploy: the image of a new
+  major refuses a volume with the cluster of the old one. The
+  [major upgrade](docs/runbooks/postgres-major-upgrade.md) runbook describes the dump and
+  restore such a change needs, and what PostgreSQL 19 changes for the modules.
 - `errors`: GlitchTip 7.0.0 (from 6.2.6). GlitchTip 7 runs as one process that serves HTTP and
   runs the background tasks and their scheduler, and refuses a worker role, so the render has no
   `glitchtip-worker` any more. `glitchtip` runs `manage.py init_database`, the Google app step
@@ -28,6 +50,24 @@ tagged.
   renames all-digit organization slugs to `<slug>-N` without a redirect and stops API tokens
   whose scopes go beyond their owner's role: the
   [runbook](docs/runbooks/glitchtip.md#from-626-to-700) lists what to fix.
+
+### Fixed
+
+- `aye deploy`: the tarball the `swap` step sends is the same bytes for the same render. Its gzip
+  header carried the time of the deploy, so two deploys of one render sent different archives;
+  the header now holds no time ([deploy](docs/deploy.md)).
+- Healthchecks no longer start a second Python interpreter inside a small CPU limit, where
+  importing `urllib.request` took 4 to 6 s of the 10 s timeout at 0.1 CPU (#25). The `/health`
+  checks of `ai-usage-exporter`, `cloudflare-exporter`, `github-exporter`, `incidents-agent`,
+  `garage-admin`, `reststore-admin`, `rdap-exporter` and `autopilot` (all runners but
+  `claude-code`, whose Debian image has no BusyBox) use BusyBox `wget -q -T 5`; the heartbeat
+  checks of `check-scripts`, `check-scripts-net`, `eol-agent`, `hygiene`,
+  `image-updates-agent`, `offsite`, `reconciler`, `updates-agent` and `vulns-agent` use
+  `find -mmin` with the same age. `image-updates-agent` rounds its limit of three intervals
+  plus 30 s up to whole minutes (4 minutes at the default `interval: 60`, was 210 s).
+- `offsite`: the restore drill switches to the `postgres` user with `gosu` instead of
+  `su-exec`. The official images ship `su-exec` only as a link to `gosu` up to 16 and not at
+  all from 17 on, so a drill with `version` 17 or 18 failed at `initdb` on every run.
 
 ## [0.4.0] - 2026-11-26
 

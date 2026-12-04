@@ -694,3 +694,72 @@ def test_a_down_host_holds_back_its_other_alerts_in_victoriametrics() -> None:
     assert set(down) == set(labelsets(inner))
     held_hosts = {value for labels, value in down.items() if dict(labels).get("host") in nodes}
     assert held_hosts == {0.0}
+
+
+SMART_DRIVES = {
+    "nvme-temperature-only": {"smart_status": 0, "critical_warning": 2, "temperature": -1},
+    "nvme-reliability": {"smart_status": 0, "critical_warning": 4, "temperature": 35},
+    "nvme-temperature-and-spare": {"smart_status": 0, "critical_warning": 3, "temperature": 75},
+    "nvme-healthy": {"smart_status": 1, "critical_warning": 0, "temperature": 35},
+    "sata-failing": {"smart_status": 0, "temperature": 30},
+}
+
+
+def smart_import(host: str, at: int) -> bytes:
+    lines = []
+    for device, metrics in SMART_DRIVES.items():
+        labels = f'host="{host}",device="{device}",job="smartctl"'
+        for metric, value in metrics.items():
+            extra = ',temperature_type="current"' if metric == "temperature" else ""
+            lines.append(f"smartctl_device_{metric}{{{labels}{extra}}} {value} {at * 1000}")
+    return "".join(f"{line}\n" for line in lines).encode()
+
+
+def vm_devices_at(query: str, host: str, at: int) -> dict[str, float]:
+    base = published(central(), "victoriametrics", 8428)
+    url = f"http://{base}/api/v1/query?" + urllib.parse.urlencode({"query": query, "time": at})
+    with urllib.request.urlopen(url, timeout=15) as response:
+        result = json.loads(response.read())["data"]["result"]
+    return {
+        series["metric"]["device"]: float(series["value"][1])
+        for series in result
+        if series["metric"].get("host") == host
+    }
+
+
+def test_smart_rules_page_a_real_failure_and_not_a_temperature_only_warning() -> None:
+    alerts = {alert["name"]: alert["expr"] for alert in load_modules()["smart"].alerts}
+    at = int(time.time()) - 2 * SLOW_FOR
+    host = f"e2e-smart-{at}"
+    base = published(central(), "victoriametrics", 8428)
+    request = urllib.request.Request(
+        f"http://{base}/api/v1/import/prometheus", data=smart_import(host, at), method="POST"
+    )
+    with urllib.request.urlopen(request, timeout=15):
+        pass
+
+    def failing() -> dict[str, float]:
+        found = vm_devices_at(alerts["smart-failing"], host, at)
+        assert set(found) == set(SMART_DRIVES)
+        return found
+
+    assert eventually(failing, timeout=60) == {
+        "nvme-temperature-only": 0.0,
+        "nvme-reliability": 1.0,
+        "nvme-temperature-and-spare": 1.0,
+        "nvme-healthy": 0.0,
+        "sata-failing": 1.0,
+    }
+    assert vm_devices_at(alerts["nvme-temperature-warning"], host, at) == {
+        "nvme-temperature-only": 1.0,
+        "nvme-reliability": 0.0,
+        "nvme-temperature-and-spare": 1.0,
+        "nvme-healthy": 0.0,
+    }
+    assert vm_devices_at(alerts["disk-temperature-high"], host, at) == {
+        "nvme-temperature-only": 0.0,
+        "nvme-reliability": 0.0,
+        "nvme-temperature-and-spare": 1.0,
+        "nvme-healthy": 0.0,
+        "sata-failing": 0.0,
+    }

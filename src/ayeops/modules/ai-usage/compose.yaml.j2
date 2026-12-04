@@ -19,7 +19,7 @@ services:
       - "./ai-usage/ai_usage_exporter.py:/app/ai_usage_exporter.py:ro"
     ports: [9147]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9147/health', timeout=5)"]
+      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:9147/health"]
       interval: 60s
       timeout: 10s
       retries: 3

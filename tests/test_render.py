@@ -33,7 +33,15 @@ from ayeops.render import (
 from ayeops.render_index import Drift, drift, expected
 from ayeops.rules import check_manifest
 from ayeops.strict import EnvRef, load_yaml
-from tests.conftest import EXAMPLE, EXAMPLE_STAMP, RENDERED, ROOT, manifest_from, render_once
+from tests.conftest import (
+    EXAMPLE,
+    EXAMPLE_STAMP,
+    RENDERED,
+    ROOT,
+    example_data,
+    manifest_from,
+    render_once,
+)
 
 PINNED = re.compile(r"^[a-z0-9./_-]+:v?[0-9]+(\.[0-9]+)+(-[a-z0-9.]+)?@sha256:[a-f0-9]{64}$")
 RENDERED_IMAGE = re.compile(r"(?m)^    image: (\S+)$")
@@ -105,6 +113,71 @@ def test_every_service_runs_on_the_host_architecture(
 ) -> None:
     for name, service in all_services(data, modules).items():
         assert service["platform"] == f"linux/{data['hosts'][name.split('/')[0]]['arch']}"
+
+
+def with_every_service(data: dict[str, Any]) -> dict[str, Any]:
+    central = data["hosts"]["central"]["modules"]
+    central["checks"] = {}
+    central["errors"] = {"url": "https://errors.ops.acme.example"}
+    central["secrets"] = {"url": "https://secrets.ops.acme.example"}
+    central["ingress"]["routes"].update(errors="glitchtip:8000", secrets="infisical:8080")
+    central["autopilot"].update(
+        {"runner": "claude-code", "auth": "subscription", "claude_binary": "/opt/claude/claude"}
+    )
+    alert = {"for": "3m", "severity": "critical", "runbook": "web-down"}
+    data["services"]["web"]["checks"] = {
+        "local": {"type": "script", "command": "true", "alert": alert},
+        "remote": {"type": "script", "command": "true", "network": True, "alert": alert},
+        "stuck": {
+            "type": "sql",
+            "datasource": "acme-orders",
+            "query": "select count(*) as value from orders where stuck",
+            "alert": {**alert, "op": ">", "threshold": 0},
+        },
+    }
+    return data
+
+
+def rendered_services(data: dict[str, Any], modules: dict[str, Module]) -> dict[str, Any]:
+    tree = render_once(manifest_from(data), modules)
+    return {
+        f"{host}/{name}": service
+        for host in data["hosts"]
+        for name, service in yaml.safe_load(tree[f"{host}/compose.yaml"])["services"].items()
+    }
+
+
+PYTHON_CHECK_MIN_CPUS = 0.25
+STARTS_PYTHON = re.compile(r"(?:^|[\s/])python[0-9.]*(?:\s|$)")
+
+
+def test_no_health_check_starts_python_on_less_than_a_quarter_of_a_cpu(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    rest = example_data()
+    rest["hosts"]["central"]["modules"]["objectstore"] = {"provider": "rest-server"}
+    services = rendered_services(with_every_service(data), modules)
+    services.update(
+        (name, service)
+        for name, service in rendered_services(rest, modules).items()
+        if service["labels"]["io.ayeops.module"] == "objectstore"
+    )
+    served = {service["labels"]["io.ayeops.module"] for service in services.values()}
+    assert served == {name for name, module in modules.items() if module.catalog}
+    assert {
+        "central/garage-admin",
+        "central/reststore-admin",
+        "central/check-scripts",
+        "central/check-scripts-net",
+        "central/check-sql",
+    } <= set(services)
+    starting = {
+        name: service["cpus"]
+        for name, service in services.items()
+        if STARTS_PYTHON.search(" ".join(service["healthcheck"]["test"][1:]))
+    }
+    assert {"central/autopilot", "central/glitchtip"} <= set(starting)
+    assert {name: cpus for name, cpus in starting.items() if cpus < PYTHON_CHECK_MIN_CPUS} == {}
 
 
 def test_module_images_are_pinned_to_an_exact_version_and_an_index_digest(

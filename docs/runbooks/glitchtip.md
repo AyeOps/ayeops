@@ -66,6 +66,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://<public_bind>:8095/_health/
 Bump the pinned image in the module and render. `glitchtip` migrates on start; read the
 GlitchTip changelog for a major version first and take a fresh dump
 (`docker compose exec -e AYE_BACKUP_ONCE=1 -e AYE_BACKUP_HOUR=0 glitchtip-backup sh /backup.sh`
+<<<<<<< HEAD
 after deleting today's file).
 
 ### From 6.2.6 to 7.0.0
@@ -92,3 +93,7 @@ changes and what to do:
 6. The process reports more memory than before, since GlitchTip 7 no longer restarts it when
    it grows; `container-restarting` with `OOMKilled` true means the 1280 MiB limit is too low
    for the load, raise it in `resources`.
+=======
+after deleting today's file). A new PostgreSQL major for `glitchtip-db` is not a bump of the
+image but a [major upgrade](postgres-major-upgrade.md).
+>>>>>>> task/postgres-majors

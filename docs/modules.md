@@ -247,7 +247,7 @@ healthcheck watches. Its variables: `AYE_BACKUP_DIR`, `AYE_STORAGE_DIR`, `AYE_TE
 
 ## logs
 
-Loki `3.7.8` single binary on local disk and Alloy `v1.21.3`. Needs `metrics` on the same host,
+Loki `3.7.8` single binary on local disk and Alloy `v1.22.0`. Needs `metrics` on the same host,
 which scrapes both.
 
 | Setting | Default | Meaning |
@@ -283,7 +283,7 @@ Alerts: `target-down` for both, `logs-ingestion-errors` when Loki discards lines
 
 ## node
 
-node-exporter `v1.12.1` with the host root mounted read-only and `pid: host`. It runs on the
+node-exporter `v1.13.1` with the host root mounted read-only and `pid: host`. It runs on the
 compose network, so its network interface metrics describe the container, not the host; the
 [network](#network) module reads the host's.
 
@@ -368,12 +368,15 @@ defaults to `standby`), so it does not spin up sleeping disks.
 |---|---|---|
 | `interval` | `60s` | how often smartctl runs |
 | `devices` | `[]` | explicit devices such as `/dev/sda`; empty means scan |
+| `ignore_temperature` | `[]` | `device` labels such as `nvme0` whose temperature sensor reads wrong; their temperature and critical warning series get `temperature_sensor="ignored"` and the temperature alerts skip them |
 
-Alerts: `smart-failing` (the drive's own health verdict fails, critical), `smart-sectors-growing`
+Alerts: `smart-failing` (the drive's own health verdict fails, critical; not for an NVMe
+critical warning that carries only the temperature bit), `smart-sectors-growing`
 (`Reallocated_Sector_Ct`, `Current_Pending_Sector` or `Offline_Uncorrectable` raw values, or NVMe
 media errors, grew within a day), `nvme-wear` (`percentage_used` above 80 % for 1h),
 `disk-temperature-high` (above 60 °C for 15m; one threshold for HDD and NVMe, between the HDD
-comfort zone and the NVMe throttling point).
+comfort zone and the NVMe throttling point), `nvme-temperature-warning` (the drive's own
+temperature warning, bit 1 of the NVMe critical warning, held for 1h; info).
 
 USB enclosures often hide SMART behind their bridge chip; add them to `devices` once
 `smartctl -d <type>` works for them, or accept that they are not watched.
@@ -383,7 +386,7 @@ SMART health, drive temperature, NVMe wear and power-on time fill the drives row
 
 ## gpu
 
-[nvidia_gpu_exporter](https://github.com/utkuozdemir/nvidia_gpu_exporter) `1.16.0` from
+[nvidia_gpu_exporter](https://github.com/utkuozdemir/nvidia_gpu_exporter) `1.19.0` from
 `utkuozdemir/nvidia_gpu_exporter`. It runs `nvidia-smi`, which the NVIDIA Container Toolkit
 injects into the container through a device reservation with the `utility` capability; the host
 needs the NVIDIA driver and the toolkit (`nvidia-ctk runtime configure --runtime=docker`). The
@@ -395,8 +398,8 @@ healthcheck runs `nvidia-smi -L` in the container, so it fails when the driver i
 
 Why not `dcgm-exporter`: DCGM supports data-center GPUs; on GeForce cards most of its fields are
 unsupported, and consumer GPUs are the common case in a small fleet. `nvidia-smi` answers the
-same way on every card. The exporter's NVML backend also counts XID errors; since `1.16.0` its
-image (`1.16.0-nvml`) is no longer experimental and is published for `linux/amd64` and
+same way on every card. The exporter's NVML backend also counts XID errors; since `1.16.0` the
+`-nvml` variant of its image is no longer experimental and is published for `linux/amd64` and
 `linux/arm64`, but the module still runs the `nvidia-smi` backend, so XIDs are not collected
 yet; `gpu-collect-failing` covers the worst of them (XID 79 makes `nvidia-smi` fail).
 AMD GPUs are planned; `aye discover` lists them as suggested, not enabled.
@@ -406,7 +409,7 @@ Alerts: `gpu-temperature-high` (above 85 °C for 10m), `gpu-memory-full` (above 
 
 ## network
 
-A second node-exporter `v1.12.1`, `net-exporter`, with only the `netdev`, `netclass` and
+A second node-exporter `v1.13.1`, `net-exporter`, with only the `netdev`, `netclass` and
 `textfile` collectors, and a Wi-Fi collector (the same node-exporter image).
 
 | Setting | Default | Meaning |
@@ -854,7 +857,7 @@ Three containers, none with a published port:
   internal) lists the running containers every `interval` seconds, keeps those whose image floats,
   writes them for Diun to `/data/images.json` with the platform each one runs, receives Diun's
   webhook with the digest each tag points to now and Diun's run reports, and writes the textfile.
-- `diun` (`crazymax/diun` `4.33.1`) reads that list at `schedule` in `timezone`, and once at start,
+- `diun` (`crazymax/diun` `4.34.0`) reads that list at `schedule` in `timezone`, and once at start,
   asks each registry for the current digest of every tag with HEAD requests (`compareDigest`) and
   reports new and changed digests and each finished run to the agent. It has no docker access.
 
@@ -1047,7 +1050,7 @@ Three containers, none with a published port:
   and answers only `GET` for image inspect and export (`IMAGES=1`, `PING=1`, `VERSION=1`; the
   container list, every other endpoint and every `POST` refused). It sits alone with Trivy on
   the internal network `vulns-docker`.
-- `vulns` (`aquasec/trivy` `0.76.1`, pinned by the digest of its multi-arch index since the
+- `vulns` (`aquasec/trivy` `0.76.2`, pinned by the digest of its multi-arch index since the
   tags of Trivy were pushed again with malicious images in March 2026, CVE-2026-33634; amd64
   and arm64, read-only) runs `vulns_loop.sh`: it waits
   for a request file, refreshes the vulnerability database once (`--download-db-only`), then
@@ -1788,7 +1791,8 @@ minutes), `oncall-failing` (more than two failures of one kind in 15 minutes),
 `oncall-topics-unavailable` (the ops group cannot hold the incident topics), `target-down` of
 both jobs; `ayeops_oncall_setup_ok` is 0 while the setup has not got through, and every failed
 attempt counts as `failures_total{op="setup"}`. The module does not dump the GoAlert database;
-the bridge rebuilds everything in it except the alert history.
+the bridge rebuilds everything in it except the alert history. A new PostgreSQL major for
+`goalert-db` is a [major upgrade](runbooks/postgres-major-upgrade.md) by dump and restore.
 
 ## incidents
 
@@ -2173,7 +2177,7 @@ and runs none of them.
 | Runner | How it is called |
 |---|---|
 | `api` | `POST https://api.anthropic.com/v1/messages`, `anthropic-version: 2026-10-21`, `output_config.format` with the schema and `effort`, `fallbacks: "default"` (`server-side-fallback-2026-07-01`). `max_tokens` is computed so that the dossier plus the answer cannot cost more than `run_usd` at the model's list price; a run whose dossier alone would not fit fails before the call. The cost is computed from `usage` at the price of the model that answered. |
-| `claude-code` | `claude -p --tools "" --strict-mcp-config --permission-mode dontAsk --output-format json --json-schema <schema> --model <model> --max-budget-usd <run_usd> --max-turns 3 --system-prompt <prompt>`, the dossier on stdin, in a new empty working directory with an empty `HOME` that is deleted after the run, so no project settings, hooks or `.mcp.json` load. No built-in tool and no MCP server: the model has nothing to call. The cost is Claude Code's `total_cost_usd`. With `auth: subscription` the process gets `CLAUDE_CODE_OAUTH_TOKEN` and no API key. The image is `python:3.13.16-slim` (Debian trixie, glibc), and the binary is the host's, mounted read-only. |
+| `claude-code` | `claude -p --tools "" --strict-mcp-config --permission-mode dontAsk --output-format json --json-schema <schema> --model <model> --max-budget-usd <run_usd> --max-turns 3 --system-prompt <prompt>`, the dossier on stdin, in a new empty working directory with an empty `HOME` that is deleted after the run, so no project settings, hooks or `.mcp.json` load. No built-in tool and no MCP server: the model has nothing to call. The cost is Claude Code's `total_cost_usd`. With `auth: subscription` the process gets `CLAUDE_CODE_OAUTH_TOKEN` and no API key. The image is `python:3.13.16-slim` (Debian trixie, glibc), and the binary is the host's, mounted read-only. That image has no BusyBox `wget`, so its healthcheck asks `/health` with Python's `urllib` (about 2 s of the 10 s timeout at the default 0.25 CPU); on the alpine image of the other runners it is `wget`. |
 
 Neither runner retries. A refusal, a cut-off answer, a timeout or an HTTP error is a failed run.
 
@@ -2875,7 +2879,7 @@ A self-hosted secrets manager that the `.env` of every project moves into: each 
 with its own machine identity and fetches its folder at deploy time with
 [`aye secrets pull`](#aye-secrets). The default provider is [Infisical](https://infisical.com)
 `v0.166.3` (`infisical/infisical`), with its own PostgreSQL `18.6-alpine3.24` and Valkey
-`9.1.3-alpine3.24`. Requires `metrics`, `node` and [`backups`](#backups) on the same host.
+`9.2.0-alpine3.24`. Requires `metrics`, `node` and [`backups`](#backups) on the same host.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -2939,7 +2943,9 @@ prints such a time (`echo 20260105T0400Z`), so a run that straddles midnight UTC
 twice, the way `AYE_DRILL_CLOCK` replaces the [restore drill](#restore-drill)'s `date +%s`.
 The volume sits on the same disk:
 copy it off the host (restic, rclone) for a disaster. The [runbook](runbooks/infisical.md) has
-the first run, the migration of existing `.env` files and the restore.
+the first run, the migration of existing `.env` files and the restore. `infisical-db` and
+`infisical-backup` stay on one PostgreSQL major; a new one is a
+[major upgrade](runbooks/postgres-major-upgrade.md) by dump and restore.
 
 **Mail.** With [`mail`](manifest.md#mail) Infisical sends its sign-up codes and invitations
 through that relay: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
@@ -3096,8 +3102,13 @@ docker compose up -d
 
 Self-hosted error tracking that the Sentry SDKs report to: each exception arrives with its stack
 trace, the request and the release, grouped into issues. The default provider is
+<<<<<<< HEAD
 [GlitchTip](https://glitchtip.com) `7.0.0` (`glitchtip/glitchtip`, MIT, amd64 and arm64), with
 its own PostgreSQL `18.6-alpine3.24` and Valkey `9.1.3-alpine3.24`. Requires `metrics`, `node`
+=======
+[GlitchTip](https://glitchtip.com) `6.2.6` (`glitchtip/glitchtip`, MIT, amd64 and arm64), with
+its own PostgreSQL `18.6-alpine3.24` and Valkey `9.2.0-alpine3.24`. Requires `metrics`, `node`
+>>>>>>> task/postgres-majors
 and [`backups`](#backups) on the same host.
 
 | Setting | Default | Meaning |
@@ -3193,7 +3204,9 @@ with `AYE_SMTP_USER` and `AYE_SMTP_PASSWORD`; without it, mail is off.
 
 The dump reports as the [backup job](#backups) `errors`: `backup-missing` (no
 successful dump for 26 hours, or none since the job was declared) and `backup-failed`. First
-run, the DSN, restore and upgrades: [runbook](runbooks/glitchtip.md).
+run, the DSN, restore and upgrades: [runbook](runbooks/glitchtip.md). `glitchtip-db` and
+`glitchtip-backup` stay on one PostgreSQL major; a new one is a
+[major upgrade](runbooks/postgres-major-upgrade.md) by dump and restore.
 
 ## mcp
 
@@ -3230,9 +3243,9 @@ the sources are not passed on.
 | Service | Limit | Role |
 |---|---|---|
 | `agentgateway` | 256 MiB, 0.5 CPU | agentgateway `v1.7.0` (`ghcr.io/agentgateway/agentgateway`, Apache-2.0): the hub on `3000` (host port `3010` on `127.0.0.1`), `/mcp` for streamable HTTP and `/sse`; metrics on `15020`, readiness on `15021`, the admin UI off; runs the S3 sources as stdio servers |
-| `mcp-grafana` | 128 MiB | Grafana's MCP server `2.1.1`, streamable HTTP on `8000` for the hub only (`--allowed-hosts`, a bearer token), metrics and `/healthz` on `9090`; reads `http://grafana:3000` with the Viewer token of `grafana-reader` (`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, read again on every request, so a rotation needs no restart) |
+| `mcp-grafana` | 128 MiB | Grafana's MCP server `2.3.0`, streamable HTTP on `8000` for the hub only (`--allowed-hosts`, a bearer token), metrics and `/healthz` on `9090`; reads `http://grafana:3000` with the Viewer token of `grafana-reader` (`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, read again on every request, so a rotation needs no restart) |
 | `mcp-victoriametrics` | 128 MiB | VictoriaMetrics' MCP server `v1.20.2` on `8080`, which has no tools that write |
-| `mcp-tools` | 16 MiB | copies the static busybox `1.37.0-musl` into a volume: the wget of the healthchecks, since the hub and mcp-grafana images have no wget (the hub's has no shell either) |
+| `mcp-tools` | 16 MiB | copies the static busybox `1.38.0-musl` into a volume: the wget of the healthchecks, since the hub and mcp-grafana images have no wget (the hub's has no shell either) |
 | `mcp-s3-bin` | 16 MiB | with an `s3` source: copies the static `mcp-s3` `v1.5.1` binary and a CA bundle from `ghcr.io/txn2/mcp-s3` into a volume the hub mounts read-only |
 | `mcp-catalog` | 64 MiB, 0.1 CPU | with a `catalog` source: `catalog_server.py`, one standard-library Python file on `python:3.13.16-alpine3.23` as user 65534 with a read-only root, streamable HTTP on `8000` for the hub, `/metrics` and `/health` on the same port, no host port |
 
@@ -3381,7 +3394,7 @@ and usage not reconciled for an hour). Operating it: [runbook](runbooks/offsite.
 |---|---|---|
 | `rest-server` | 128 MiB, 1 CPU | restic REST API on `8000`, `--append-only --private-repos --prometheus`, read-only root, no capabilities |
 | `reststore-admin` | 512 MiB, 1 CPU | daily `forget` and `prune` of every client's repository with that client's policy, sizes against the quota, metrics on `9133` (loopback) |
-| `reststore-restic` | 64 MiB | copies the static restic `0.19.1` binary into a volume `reststore-admin` mounts read-only |
+| `reststore-restic` | 64 MiB | copies the static restic `0.20.0` binary into a volume `reststore-admin` mounts read-only |
 | `offsite-drill` | 1 GiB, 2 CPUs | only with a client's `restore_drill`: restores its newest snapshot into a throwaway PostgreSQL, no network, repository read-only; see [restore drill](#restore-drill) |
 
 **Users.** Every host whose `offsite` target is this host gets a user of its own name and a
@@ -3605,7 +3618,7 @@ a service declares one for.
 ## offsite
 
 Encrypted, deduplicated copies of a host's newest backup file in another place, with
-[restic](https://restic.net) `0.19.1`. The target is the [objectstore](#objectstore) of another
+[restic](https://restic.net) `0.20.0`. The target is the [objectstore](#objectstore) of another
 host or any restic repository URL (Backblaze B2, Cloudflare R2, MinIO, a REST server), so moving
 to a provider is a change of `target`. Requires `metrics` and `node` on the same host.
 
@@ -3728,7 +3741,7 @@ offsite:
 | Setting | Default | Meaning |
 |---|---|---|
 | `engine` | required | `postgres`: `source` holds `pg_dump -Fc` files (`verify: pg_dump`) |
-| `version` | required | major of the drill's PostgreSQL, `14` to `18`; use the production major, a dump never restores into an older one |
+| `version` | required | major of the drill's PostgreSQL, `14` to `19`; use the production major, a dump never restores into an older one |
 | `checks` | required | one or more `{name, query}`: a `SELECT` or `WITH` with a column `value`, read-only, one statement, as for [SQL checks](checks.md); the drill passes only when every check returns a number above 0 |
 | `every_days` | `7` | days between passing drills |
 | `schedule` | `13:00` | UTC time of day the drill starts; must not hold the store's `prune_schedule` within `max_minutes` |
@@ -3757,7 +3770,8 @@ right away on the first start), the container
    than a pipe: `pg_restore` needs a seekable archive for `-j` and for items out of archive
    order, and the file is checked against the snapshot's `sha256=` tag and the `PGDMP` header
    before anything else;
-3. runs `initdb` in `/scratch` as the `postgres` user, with `listen_addresses = ''`: the
+3. runs `initdb` in `/scratch` as the `postgres` user, through the `gosu` every official
+   `postgres` image ships, with `listen_addresses = ''`: the
    server listens on a Unix socket in the scratch space only, no port, no TCP;
 4. `pg_restore --no-owner --no-privileges --exit-on-error -j <jobs>` into a database `drill`;
 5. runs every check in a read-only transaction with a statement timeout;
