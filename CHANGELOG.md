@@ -31,15 +31,12 @@ tagged.
   mcp-grafana 2.1.1 -> 2.3.0, node-exporter v1.12.1 -> v1.13.1, nvidia_gpu_exporter 1.16.0 ->
   1.19.0, restic 0.19.1 -> 0.20.0, Trivy 0.76.1 -> 0.76.2, valkey 9.1.3 -> 9.2.0, each pinned by
   the digest of its multi-arch index.
-<<<<<<< HEAD
 - Renovate proposes no `postgres` major in any file, the rendered example included; before,
   only the restore drill's template held them back, and a bump of `glitchtip-db`, `goalert-db`
   or `infisical-db` would have stopped the database at the next deploy: the image of a new
   major refuses a volume with the cluster of the old one. The
   [major upgrade](docs/runbooks/postgres-major-upgrade.md) runbook describes the dump and
   restore such a change needs, and what PostgreSQL 19 changes for the modules.
-=======
->>>>>>> origin/main
 
 ### Fixed
 
@@ -55,12 +52,9 @@ tagged.
   `image-updates-agent`, `offsite`, `reconciler`, `updates-agent` and `vulns-agent` use
   `find -mmin` with the same age. `image-updates-agent` rounds its limit of three intervals
   plus 30 s up to whole minutes (4 minutes at the default `interval: 60`, was 210 s).
-<<<<<<< HEAD
 - `offsite`: the restore drill switches to the `postgres` user with `gosu` instead of
   `su-exec`. The official images ship `su-exec` only as a link to `gosu` up to 16 and not at
   all from 17 on, so a drill with `version` 17 or 18 failed at `initdb` on every run.
-=======
->>>>>>> origin/main
 
 ## [0.4.0] - 2026-11-26
 
