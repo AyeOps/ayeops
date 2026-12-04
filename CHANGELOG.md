@@ -37,6 +37,19 @@ tagged.
   major refuses a volume with the cluster of the old one. The
   [major upgrade](docs/runbooks/postgres-major-upgrade.md) runbook describes the dump and
   restore such a change needs, and what PostgreSQL 19 changes for the modules.
+- `errors`: GlitchTip 7.0.0 (from 6.2.6). GlitchTip 7 runs as one process that serves HTTP and
+  runs the background tasks and their scheduler, and refuses a worker role, so the render has no
+  `glitchtip-worker` any more. `glitchtip` runs `manage.py init_database`, the Google app step
+  when auth uses Google, then `bin/start.sh` with `SKIP_INIT=true`; it has no `SERVER_ROLE`,
+  takes the 6.2.6 web and worker budgets together (1280 MiB and 1.5 CPU, was 768 MiB and 1 CPU),
+  keeps the host name `glitchtip` so a recreated container puts back the tasks the old one
+  held, and leads to `container-restarting` as well as `target-down`. `aye deploy` removes the
+  old worker container through `--remove-orphans`; by hand, run
+  `docker compose up -d --remove-orphans`, or the 6.2.6 worker keeps running against the new
+  schema. GlitchTip 7
+  renames all-digit organization slugs to `<slug>-N` without a redirect and stops API tokens
+  whose scopes go beyond their owner's role: the
+  [runbook](docs/runbooks/glitchtip.md#from-626-to-700) lists what to fix.
 
 ### Fixed
 

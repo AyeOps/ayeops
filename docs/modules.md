@@ -3102,7 +3102,7 @@ docker compose up -d
 
 Self-hosted error tracking that the Sentry SDKs report to: each exception arrives with its stack
 trace, the request and the release, grouped into issues. The default provider is
-[GlitchTip](https://glitchtip.com) `6.2.6` (`glitchtip/glitchtip`, MIT, amd64 and arm64), with
+[GlitchTip](https://glitchtip.com) `7.0.0` (`glitchtip/glitchtip`, MIT, amd64 and arm64), with
 its own PostgreSQL `18.6-alpine3.24` and Valkey `9.2.0-alpine3.24`. Requires `metrics`, `node`
 and [`backups`](#backups) on the same host.
 
@@ -3117,14 +3117,31 @@ and [`backups`](#backups) on the same host.
 
 | Service | Limit | Role |
 |---|---|---|
-| `glitchtip` | 768 MiB, 1 CPU | web UI, API and event ingest on `8000` (host port `8095`), Prometheus metrics on `/metrics`; runs the migrations before it serves |
-| `glitchtip-worker` | 512 MiB | background tasks: event processing, alert mail, the retention cleanup |
+| `glitchtip` | 1280 MiB, 1.5 CPU | web UI, API and event ingest on `8000` (host port `8095`), Prometheus metrics on `/metrics`, and in the same process the background tasks (event processing, alert mail, the retention cleanup) and their scheduler; initializes the database before it serves |
 | `glitchtip-db` | 512 MiB | PostgreSQL in the `errors-db` volume, `max_locks_per_transaction=512` as GlitchTip asks |
 | `glitchtip-cache` | 64 MiB | Valkey with a password for the task queue and cache, no persistence |
 | `glitchtip-backup` | 64 MiB | daily `pg_dump` into the `errors-backups` volume, written like the [secrets](#secrets) dump |
 
-At rest the module takes about 300 MiB (web 170, worker 90, database 35, measured on an idle
-instance); the limits leave room for bursts of events.
+GlitchTip 7 is one process: the Granian server that answers HTTP also runs the task worker
+and its scheduler, and `bin/start.sh` refuses any `SERVER_ROLE` but `web` and `all_in_one`, so
+there is no worker container. The container runs `manage.py init_database` (the migrations,
+the partition upkeep and the cache table, under a PostgreSQL advisory lock), then the Google
+step below, then `exec ./bin/start.sh` with `SKIP_INIT=true`, so the start script does not
+initialize a second time. Its `hostname` is fixed to `glitchtip`: the task queue
+(django-vtasks on Valkey) files each task a process has taken under the host name, and a
+process with the same host name puts the tasks of a dead predecessor back in the queue, so a
+container recreated by a deploy finishes the alert mail and upkeep the old one had started.
+Incoming events are taken in batches that are not filed anywhere; a batch in hand when the
+container stops is lost, a few events at most on a quiet instance.
+
+On GlitchTip 6.2.6, idle, the module took about 300 MiB (web 170, a separate worker 90,
+database 35); 7.0 has not been measured yet. The `glitchtip` limit, 1280 MiB, is the sum of
+the 6.2.6 web and worker limits (768 and 512 MiB), kept for the one process: GlitchTip 7 no
+longer restarts its server process when it grows and asks to size the container for spikes,
+and one source-map or debug-file cache build may take up to 700 MiB on top of the idle process
+and a batch of incoming events. 1.5 CPU is likewise the 1 + 0.5 of the two: the event ingest
+pipeline and Granian's I/O run on Rust threads besides the Python interpreter, so the process
+can use more than one core.
 
 Two ways in, on purpose:
 
@@ -3133,17 +3150,21 @@ Two ways in, on purpose:
   (`ENABLE_USER_REGISTRATION`, `ENABLE_SOCIAL_APPS_USER_REGISTRATION`,
   `ENABLE_ORGANIZATION_CREATION` all `false`): GlitchTip lets the first account register and
   closes the door after it.
-- **HTTPS behind ingress.** GlitchTip's server (Granian) does not read `X-Forwarded-Proto`, so
-  Django would take every request for plain HTTP and build `http://` links: Google sign-in then
-  sends a redirect URI that no provider accepts. Web and worker load `ayeops_settings`, which
-  keeps every GlitchTip setting and adds
-  `SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")`.
-- **Google sign-in.** When [auth](#auth) uses `provider: google`, the web container creates or
-  updates the allauth social app `google` from `AYE_AUTH_CLIENT_ID` and `AYE_AUTH_CLIENT_SECRET`
-  after the migrations (`manage.py shell --no-imports < /code/google_app.py`), so a fresh
-  install or a restore onto an empty database gets the provider back. `--no-imports` keeps the
-  step silent: the shell of Django 6.0, which GlitchTip 6.2.6 runs, otherwise imports every model
-  and logs how many on each start. The app is linked to no site (GlitchTip installs no
+- **HTTPS behind ingress.** If Django took the requests from ingress for plain HTTP, it would
+  build `http://` links and Google sign-in would send a redirect URI that no provider accepts.
+  GlitchTip 7 takes the scheme from `X-Forwarded-Proto` of any peer in its ASGI wrapper, and
+  GlitchTip loads `ayeops_settings`, which keeps every GlitchTip setting and adds
+  `SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")`, so Django reads the header
+  itself as well. `TRUSTED_PROXIES` stays at GlitchTip 7's default `private` (6.x trusted
+  every peer): Traefik reaches GlitchTip over the host's Docker network, a private address, so
+  the `X-Forwarded-For` it sends still gives the client address that login throttling counts.
+- **Google sign-in.** When [auth](#auth) uses `provider: google`, the `glitchtip` container
+  creates or updates the allauth social app `google` from `AYE_AUTH_CLIENT_ID` and
+  `AYE_AUTH_CLIENT_SECRET` after the migrations
+  (`manage.py shell --no-imports < /code/google_app.py`), so a fresh install or a restore onto
+  an empty database gets the provider back. `--no-imports` keeps the step silent: the shell of
+  Django 6.1, which GlitchTip 7.0.0 runs, otherwise imports every model and logs how many on
+  each start. The app is linked to no site (GlitchTip installs no
   `django.contrib.sites`) and to no organization, since GlitchTip treats an app of an
   organization as an invitation that opens sign-ups through it; with
   `ENABLE_SOCIAL_APPS_USER_REGISTRATION` at `false`, Google only logs in accounts that already
