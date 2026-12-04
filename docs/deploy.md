@@ -35,6 +35,12 @@ the render runs before the first file moves:
 | `timers` | only on a host whose render holds `backups/systemd/` units, whose swap just removed some, or whose swap names `ayeops-<host>-backup-*` units still in `/etc/systemd/system` (as after a failed timers step): `src/ayeops/hostside/timers.sh` puts the systemd timers of the [backup jobs](modules.md#backups) with a `command` in place, enables and starts them, and takes off those that left the manifest, see [host-init](host-init.md#backup-timers); it prints `<alias>: 1 backup timer(s), 2 unit file(s) changed, 0 removed` | `backup timers not installed`; the deploy fails after the `ps` table |
 | `ps` | `docker compose ps --all --format json`, printed as a table | the deploy fails |
 
+The tarball depends on the render alone: the same files give the same bytes. Its gzip header
+holds no time and no file name; its members come in path order, each with modification time 0,
+uid and gid 0 without names, and mode 755 for `.sh` and `.py` files, 644 for the rest. `tar` on
+the host stamps each new file with that time, 1970-01-01, and ignores the owner
+(`--no-same-owner`); the swap compares content, never times.
+
 The swap unpacks the tarball into `<dir>/.aye-staging`, inside the target directory and
 therefore on the same filesystem. Only after the whole archive unpacked does each file move into
 place with `mv`, a `rename(2)`: a reader sees the old file or the new one, never half of one. A

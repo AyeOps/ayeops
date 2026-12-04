@@ -30,6 +30,12 @@ tagged.
   1.19.0, restic 0.19.1 -> 0.20.0, Trivy 0.76.1 -> 0.76.2, valkey 9.1.3 -> 9.2.0, each pinned by
   the digest of its multi-arch index.
 
+### Fixed
+
+- `aye deploy`: the tarball the `swap` step sends is the same bytes for the same render. Its gzip
+  header carried the time of the deploy, so two deploys of one render sent different archives;
+  the header now holds no time ([deploy](docs/deploy.md)).
+
 ## [0.4.0] - 2026-11-26
 
 ### Added
