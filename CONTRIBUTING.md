@@ -297,6 +297,18 @@ copies the file and the [config hash](docs/deploy.md#config-hash) covers it, so 
 script recreates exactly its container. A script that may also run without Docker (the
 `sentinel`) needs nothing but the interpreter.
 
+The healthcheck of such a container does not start a second interpreter. It runs in the
+service's own CPU limit, and `python -c "import urllib.request; ..."` costs about 0.46
+CPU-seconds on arm64: 9 to 11 s at `cpus: 0.05` against Docker's 10 s timeout, 4 to 6 s at 0.1
+([#25](https://github.com/AyeOps/ayeops/issues/25)). Use the image's BusyBox instead: `wget -q
+-T 5 -O /dev/null http://127.0.0.1:<port>/health` for a script that serves `/health` (any
+answer but 2xx fails it), and `find <file> -mmin -<minutes> | grep -q .` for one that touches a
+heartbeat file (BusyBox's `-mmin -N` holds while the file is younger than N times 60 seconds,
+and a missing file fails it). `tests/test_render.py` fails when a rendered healthcheck starts
+Python on less than 0.25 CPU (about 2 s for the import); the two left are the autopilot's
+`claude-code` runner on `python:*-slim`, which has no BusyBox, and GlitchTip's own
+`healthcheck.py` at 1 CPU.
+
 ### Docs in the same change
 
 A change in behaviour changes its documentation in the same commit: README.md,

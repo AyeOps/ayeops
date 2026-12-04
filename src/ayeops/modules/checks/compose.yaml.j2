@@ -43,7 +43,7 @@ services:
       - {{ mount | tojson }}
 {% endfor %}
     healthcheck:
-      test: ["CMD", "python", "-c", {{ ("import os, sys, time; sys.exit(time.time() - os.path.getmtime('/textfile/ayeops_" ~ runner | replace("-", "_") ~ ".prom') > 120)") | tojson }}]
+      test: ["CMD-SHELL", {{ ("find /textfile/ayeops_" ~ runner | replace("-", "_") ~ ".prom -mmin -2 | grep -q .") | tojson }}]
       interval: 60s
       timeout: 10s
       retries: 3
