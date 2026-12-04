@@ -368,12 +368,15 @@ defaults to `standby`), so it does not spin up sleeping disks.
 |---|---|---|
 | `interval` | `60s` | how often smartctl runs |
 | `devices` | `[]` | explicit devices such as `/dev/sda`; empty means scan |
+| `ignore_temperature` | `[]` | `device` labels such as `nvme0` whose temperature sensor reads wrong; their temperature and critical warning series get `temperature_sensor="ignored"` and the temperature alerts skip them |
 
-Alerts: `smart-failing` (the drive's own health verdict fails, critical), `smart-sectors-growing`
+Alerts: `smart-failing` (the drive's own health verdict fails, critical; not for an NVMe
+critical warning that carries only the temperature bit), `smart-sectors-growing`
 (`Reallocated_Sector_Ct`, `Current_Pending_Sector` or `Offline_Uncorrectable` raw values, or NVMe
 media errors, grew within a day), `nvme-wear` (`percentage_used` above 80 % for 1h),
 `disk-temperature-high` (above 60 °C for 15m; one threshold for HDD and NVMe, between the HDD
-comfort zone and the NVMe throttling point).
+comfort zone and the NVMe throttling point), `nvme-temperature-warning` (the drive's own
+temperature warning, bit 1 of the NVMe critical warning, held for 1h; info).
 
 USB enclosures often hide SMART behind their bridge chip; add them to `devices` once
 `smartctl -d <type>` works for them, or accept that they are not watched.

@@ -3390,7 +3390,7 @@ groups:
     data:
     - datasourceUid: victoriametrics
       model:
-        expr: (smartctl_device_smart_status == bool 0) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (smartctl_device_smart_status == bool 0)
+        expr: ((smartctl_device_smart_status == bool 0) unless on (host, device) (smartctl_device_critical_warning == 2) or 0 * smartctl_device_smart_status) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * ((smartctl_device_smart_status == bool 0) unless on (host, device) (smartctl_device_critical_warning == 2) or 0 * smartctl_device_smart_status)
         instant: true
         refId: A
       refId: A
@@ -3507,7 +3507,7 @@ groups:
     data:
     - datasourceUid: victoriametrics
       model:
-        expr: (smartctl_device_temperature{temperature_type="current"} > bool 60) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (smartctl_device_temperature{temperature_type="current"} > bool 60)
+        expr: (smartctl_device_temperature{temperature_type="current", temperature_sensor!="ignored"} > bool 60) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (smartctl_device_temperature{temperature_type="current", temperature_sensor!="ignored"} > bool 60)
         instant: true
         refId: A
       refId: A
@@ -3537,6 +3537,43 @@ groups:
     noDataState: OK
     title: Drive above 60 °C
     uid: aye-disk-temperature-high
+  - annotations:
+      runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/nvme-temperature-warning.md
+      summary: '{{ .Labels.device }} on {{ .Labels.host }} has raised its own temperature warning for an hour'
+    condition: C
+    data:
+    - datasourceUid: victoriametrics
+      model:
+        expr: (floor(smartctl_device_critical_warning{temperature_sensor!="ignored"} / 2) % 2 == bool 1) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (floor(smartctl_device_critical_warning{temperature_sensor!="ignored"} / 2) % 2 == bool 1)
+        instant: true
+        refId: A
+      refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+    - datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        expression: A
+        refId: C
+        type: threshold
+      refId: C
+      relativeTimeRange:
+        from: 0
+        to: 0
+    execErrState: Error
+    for: 1h
+    labels:
+      module: smart
+      scope: '{{ if $$labels.group }}{{ $$labels.group }}{{ else if $$labels.host }}{{ $$labels.host }}{{ end }}'
+      severity: info
+    noDataState: OK
+    title: NVMe temperature warning
+    uid: aye-nvme-temperature-warning
 - folder: AyeOps
   interval: 1m
   name: status

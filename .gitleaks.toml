@@ -4,10 +4,10 @@ title = "AyeOps gitleaks config"
 useDefault = true
 
 [[allowlists]]
-description = "Image references such as valkey/valkey:9.1.2-alpine3.24, valkey:8.1-alpine3.22 and oauth2-proxy:v7.15.5-alpine, also inside a Python string that ends in a newline: the generic rule reads the version tag after a name containing key or auth as a secret"
+description = "Image references such as valkey/valkey:9.1.2-alpine3.24, valkey:8.1-alpine3.22 and oauth2-proxy:v7.15.5-alpine, also inside a Python string that ends in a newline or inside Markdown backticks: the generic rule reads the version tag after a name containing key or auth as a secret"
 targetRules = ["generic-api-key"]
 regexTarget = "match"
-regexes = ['^(?:valkey|oauth2-proxy):v?\d+(?:\.\d+){1,2}-alpine(?:\d+\.\d+)?(?:\\n)?"?$']
+regexes = ['^(?:valkey|oauth2-proxy):v?\d+(?:\.\d+){1,2}-alpine(?:\d+\.\d+)?(?:\\n)?["`]?$']
 
 [[allowlists]]
 description = "Fake Grafana password the portal test writes to .env to prove no secret reaches the rendered pages"
