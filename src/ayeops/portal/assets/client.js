@@ -211,20 +211,21 @@
   const LIVE = ['down', 'nodata', 'live'];
   const chosen = { filter: 'all', host: '', kind: '' };
   const liveOf = (card) => card.querySelector('h3')?.dataset.st || '';
-  const STATES = {
-    all: () => true,
-    red: (card) => card.classList.contains('red'),
-    described: (card) => !card.classList.contains('red'),
-    down: (card) => liveOf(card) === 'down',
-    nodata: (card) => liveOf(card) === 'nodata',
-    live: (card) => liveOf(card) === 'live',
-    planned: (card) => card.dataset.state === 'planned',
-    disabled: (card) => card.dataset.state === 'disabled',
-  };
+  const STATES = new Map([
+    ['all', () => true],
+    ['red', (card) => card.classList.contains('red')],
+    ['described', (card) => !card.classList.contains('red')],
+    ['down', (card) => liveOf(card) === 'down'],
+    ['nodata', (card) => liveOf(card) === 'nodata'],
+    ['live', (card) => liveOf(card) === 'live'],
+    ['planned', (card) => card.dataset.state === 'planned'],
+    ['disabled', (card) => card.dataset.state === 'disabled'],
+  ]);
   const words = () => (query ? query.value.toLowerCase().split(' ').filter(Boolean) : []);
   const holds = (card, group, value) => {
-    if (group === 'filter') return (STATES[value] || STATES.all)(card);
-    return !value || card.dataset[group] === value;
+    if (group !== 'filter') return !value || card.dataset[group] === value;
+    const state = STATES.get(value);
+    return typeof state === 'function' ? state(card) : true;
   };
   const fits = (card, terms, group, value) => terms.every((word) => card.dataset.search.includes(word))
     && GROUPS.every((name) => holds(card, name, name === group ? value : chosen[name]));
@@ -240,7 +241,7 @@
     if (!text.includes('=')) return false;
     const params = new URLSearchParams(text);
     GROUPS.forEach((name) => { chosen[name] = params.get(name) || (name === 'filter' ? 'all' : ''); });
-    if (!STATES[chosen.filter]) chosen.filter = 'all';
+    if (!STATES.has(chosen.filter)) chosen.filter = 'all';
     if (query) query.value = params.get('q') || '';
     return true;
   };

@@ -1367,6 +1367,8 @@ class Wrapped:
 
 
 class Tls:
+    TLSVersion = ssl.TLSVersion
+
     def __init__(self, certificate: Any, error: Exception | None = None) -> None:
         self.wrapped = Wrapped(certificate)
         self.error = error
@@ -1376,6 +1378,7 @@ class Tls:
         self.times: list[tuple[Any, ...]] = []
         self.raw = SimpleNamespace(close=self.close)
         self.closed = 0
+        self.minimum_version: ssl.TLSVersion | None = None
 
     def close(self) -> None:
         self.closed += 1
@@ -1409,6 +1412,7 @@ def test_the_certificate_expiry_is_read_over_a_verified_connection_to_the_named_
     assert found == 1798761600.0
     assert isinstance(found, float)
     assert tls.contexts == [()]
+    assert tls.minimum_version is ssl.TLSVersion.TLSv1_2
     assert tls.connected == [((("grafana.example", 8443),), {"timeout": 4.5})]
     assert tls.wraps == [((tls.raw,), {"server_hostname": "grafana.example"})]
     assert tls.times == [("Jan  1 00:00:00 2027 GMT",)]

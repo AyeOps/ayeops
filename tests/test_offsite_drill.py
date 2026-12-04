@@ -74,6 +74,7 @@ def test_a_drill_on_a_rest_server_store_passes_every_rule(rest: dict[str, Any]) 
     [
         ("engine", "mysql"),
         ("version", 13),
+        ("version", 20),
         ("version", "18"),
         ("every_days", 0),
         ("schedule", "7:00"),
@@ -173,7 +174,7 @@ def test_drills_on_one_store_share_one_postgres_version(rest: dict[str, Any]) ->
     assert [client["name"] for client in context["clients"]] == ["edge", "third"]
 
 
-@pytest.mark.parametrize("version", [14, 15, 16, 17, 18])
+@pytest.mark.parametrize("version", [14, 15, 16, 17, 18, 19])
 def test_the_drill_runs_the_pinned_postgres_of_the_chosen_major(
     rest: dict[str, Any], modules: dict[str, Module], version: int
 ) -> None:
@@ -498,6 +499,33 @@ def test_postgres_listens_on_a_socket_only_restores_in_parallel_and_is_stopped(
     ) in calls
     assert f"pg_ctl -D {scratch}/pg -m immediate -w stop" in calls
     assert calls.index("pg_restore") < calls.index("stop")
+
+
+GOSU = """#!/bin/sh
+echo "as $1: $2" >>"$T/calls"
+shift
+exec "$@"
+"""
+
+CHOWN = """#!/bin/sh
+echo "chown $*" >>"$T/calls"
+"""
+
+
+def test_postgres_runs_as_its_user_through_gosu_which_every_drill_image_ships(
+    drill: Drill,
+) -> None:
+    for name, body in {"gosu": GOSU, "chown": CHOWN}.items():
+        (drill.bin / name).write_text(body, encoding="utf-8", newline="\n")
+        (drill.bin / name).chmod(0o755)
+    done = drill.run(AYE_DRILL_USER="postgres")
+    assert done.returncode == 0, done.stderr
+    assert drill.metrics()[series("ok")] == "1"
+    calls = drill.calls()
+    scratch = drill.scratch.as_posix()
+    assert f"chown postgres:postgres {scratch}/pg {scratch}/run" in calls
+    for tool in ("initdb", "pg_ctl", "createdb", "pg_restore", "psql"):
+        assert f"as postgres: {tool}" in calls, tool
 
 
 def test_the_server_config_turns_tcp_off(drill: Drill, tmp_path: Path) -> None:

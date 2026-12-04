@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -224,7 +225,26 @@ def test_tarball_carries_every_file_and_the_index() -> None:
     assert members["c.py"].mode == 0o755
     assert members["a.yml"].mode == 0o644
     assert members["a.yml"].uid == 0
-    assert tarball({"a": "1"}) == tarball({"a": "1"})
+
+
+def test_tarball_gives_the_same_bytes_at_any_clock_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {"compose.yaml": "services: {}\n", "b/run.sh": "echo\n", "café.yml": "x\n"}
+    monkeypatch.setattr(time, "time", lambda: 1_700_000_127.9)
+    first = tarball(files)
+    monkeypatch.setattr(time, "time", lambda: 1_800_000_128.1)
+    assert tarball(files) == first
+    assert first[:10] == b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff"
+    with tarfile.open(fileobj=io.BytesIO(first), mode="r:gz") as archive:
+        members = archive.getmembers()
+    assert [member.name for member in members] == [
+        ".aye-files",
+        "b/run.sh",
+        "café.yml",
+        "compose.yaml",
+    ]
+    assert {
+        (member.mtime, member.uid, member.gid, member.uname, member.gname) for member in members
+    } == {(0, 0, 0, "", "")}
 
 
 def test_remote_wraps_the_script_for_ssh_and_optionally_sudo() -> None:

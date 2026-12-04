@@ -298,7 +298,7 @@
       "title": "Disk above 80 %"
     },
     "disk-temperature-high": {
-      "expr": "smartctl_device_temperature{temperature_type=\"current\"} > bool 60",
+      "expr": "smartctl_device_temperature{temperature_type=\"current\", temperature_sensor!=\"ignored\"} > bool 60",
       "for": "15m",
       "module": "smart",
       "name": "disk-temperature-high",
@@ -748,6 +748,17 @@
       "summary": "{{ .Labels.device }} on {{ .Labels.host }} loses more than 1 % of its packets to errors or drops",
       "title": "Packet errors or drops above 1 %"
     },
+    "nvme-temperature-warning": {
+      "expr": "floor(smartctl_device_critical_warning{temperature_sensor!=\"ignored\"} / 2) % 2 == bool 1",
+      "for": "1h",
+      "module": "smart",
+      "name": "nvme-temperature-warning",
+      "runbook": "nvme-temperature-warning",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/nvme-temperature-warning.md",
+      "severity": "info",
+      "summary": "{{ .Labels.device }} on {{ .Labels.host }} has raised its own temperature warning for an hour",
+      "title": "NVMe temperature warning"
+    },
     "nvme-wear": {
       "expr": "smartctl_device_percentage_used > bool 80",
       "for": "1h",
@@ -969,7 +980,7 @@
       "title": "Sentinel stopped checking"
     },
     "smart-failing": {
-      "expr": "smartctl_device_smart_status == bool 0",
+      "expr": "(smartctl_device_smart_status == bool 0) unless on (host, device) (smartctl_device_critical_warning == 2) or 0 * smartctl_device_smart_status",
       "for": "5m",
       "module": "smart",
       "name": "smart-failing",
@@ -1396,7 +1407,7 @@
     },
     "image-update-available": {
       "name": "image-update-available",
-      "text": "# A floating image tag points to a newer image\n\nFor 12 hours at least one container on this host has run an image whose floating tag (`latest`,\na bare major such as `postgres:18`, or no tag at all) now points to a different digest in the\nregistry than the image the container was created from. Usually the publisher rebuilt the tag\nfor a security or patch release; the container keeps running the old one until it is pulled and\nrecreated. Pinned versions such as `grafana/grafana:13.2.3` never fire this: Renovate opens a pull\nrequest for them instead. See the [image-updates](../modules.md#image-updates) module.\n\n## What to do\n\n1. `AyeOps / Hosts` → Images, «Containers with a newer image», lists `container`, `image` and `tag`.\n   The same in PromQL: `ayeops_image_update_available{host=\"<host>\"} == 1`.\n2. Read the release notes of the image if it has any. For a database (`postgres:18`) a minor\n   rebuild is safe to roll; a new major never arrives under a major tag.\n3. Pull and recreate the container the way the stack is deployed: `docker compose pull <service>`\n   then `docker compose up -d <service>`, or the project's own deploy script.\n4. The agent reads the running containers every minute: once the container runs the image the tag\n   points to, its series turns 0 and the alert resolves after the next evaluation.\n5. To stop watching one container on purpose, label it `io.ayeops.image-updates=false`; to watch a\n   pinned one anyway, `io.ayeops.image-updates=true`.\n",
+      "text": "# A floating image tag points to a newer image\n\nFor 12 hours at least one container on this host has run an image whose floating tag (`latest`,\na bare major such as `postgres:18`, or no tag at all) now points to a different digest in the\nregistry than the image the container was created from. Usually the publisher rebuilt the tag\nfor a security or patch release; the container keeps running the old one until it is pulled and\nrecreated. Pinned versions such as `grafana/grafana:13.2.7` never fire this: Renovate opens a pull\nrequest for them instead. See the [image-updates](../modules.md#image-updates) module.\n\n## What to do\n\n1. `AyeOps / Hosts` → Images, «Containers with a newer image», lists `container`, `image` and `tag`.\n   The same in PromQL: `ayeops_image_update_available{host=\"<host>\"} == 1`.\n2. Read the release notes of the image if it has any. For a database (`postgres:18`) a minor\n   rebuild is safe to roll; a new major never arrives under a major tag.\n3. Pull and recreate the container the way the stack is deployed: `docker compose pull <service>`\n   then `docker compose up -d <service>`, or the project's own deploy script.\n4. The agent reads the running containers every minute: once the container runs the image the tag\n   points to, its series turns 0 and the alert resolves after the next evaluation.\n5. To stop watching one container on purpose, label it `io.ayeops.image-updates=false`; to watch a\n   pinned one anyway, `io.ayeops.image-updates=true`.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/image-update-available.md"
     },
     "image-updates-check-stale": {
@@ -1483,6 +1494,11 @@
       "name": "network-errors",
       "text": "# Packet errors or drops above 1 %\n\nMore than 1 % of the packets of a declared interface have been errors or drops for 15 minutes.\n\n## What to do\n\n1. `ip -s link show <device>` and `ethtool -S <device>`: which counter grows (CRC errors,\n   missed, dropped).\n2. CRC or frame errors: a bad cable, connector or switch port; replace them one at a time.\n3. Receive drops: ring buffers too small for bursts (`ethtool -g`), or a CPU too busy to service\n   the interface.\n4. Wi-Fi: errors grow with a weak signal, see [wifi-signal-weak](wifi-signal-weak.md).\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/network-errors.md"
+    },
+    "nvme-temperature-warning": {
+      "name": "nvme-temperature-warning",
+      "text": "# NVMe temperature warning\n\nAn NVMe drive has held bit 1 of its critical warning (`smartctl_device_critical_warning`, value\n2 or any value with that bit) for an hour: its sensor reads above the over-temperature threshold\nor below the under-temperature one. The drive is not failing; a hot drive throttles and ages\nfaster, a cold reading is usually a wrong sensor. When the temperature bit is the only one, the\nSMART health panel of `AyeOps / Hosts` shows the drive as «Temperature warning» and the portal's\nDisks block as a yellow «SMART temperature warning», not as failing.\n\n## What to do\n\n1. `sudo smartctl -a /dev/<device>`: `Temperature`, `Warning Comp. Temperature Time` and the\n   thresholds; `sudo nvme id-ctrl /dev/<device>` shows `wctemp`, `cctemp` and `mntmt` in kelvin\n   (273 is 0 °C).\n2. Compare with the rest of the box: `sensors` for the CPU and chipset, the room. A drive at\n   or below 0 °C next to a CPU at 30 °C has a broken sensor, not a cold room.\n3. Too hot: follow `disk-temperature-high` (airflow, heatsink, fan curve).\n4. A sensor known to read wrong: add the drive's `device` label (for example `nvme0`) to\n   `ignore_temperature` of the `smart` module of that host. Its temperature series then carry\n   `temperature_sensor=\"ignored\"`, and this alert and `disk-temperature-high` skip the drive.\n   The other critical warning bits still page `smart-failing` (temperature together with\n   another bit as well); only the temperature bit alone stays quiet. The trade-off is accepted:\n   a drive listed in `ignore_temperature` that really overheats raises no alert at all, so list\n   a drive only after step 2 showed its sensor wrong, and take it off the list when the drive is\n   replaced.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/nvme-temperature-warning.md"
     },
     "nvme-wear": {
       "name": "nvme-wear",
@@ -1576,7 +1592,7 @@
     },
     "smart-failing": {
       "name": "smart-failing",
-      "text": "# SMART health check failing\n\nThe drive's own health self-assessment (`smartctl -H`) reports a failure. The drive predicts\nthat it will fail; treat its data as at risk now.\n\n## What to do\n\n1. Check that the latest backup of everything on the drive is complete and restorable.\n2. `sudo smartctl -a /dev/<device>`: read the failing attributes and the error log.\n3. Copy the data off (`ddrescue` for a degraded drive) and replace the drive. On RAID or ZFS,\n   replace the member and let it resilver.\n4. Do not run long self-tests on a failing drive before the data is safe: they add wear.\n",
+      "text": "# SMART health check failing\n\nThe drive's own health self-assessment (`smartctl -H`) reports a failure. The drive predicts\nthat it will fail; treat its data as at risk now.\n\nAn NVMe drive whose only critical warning is the temperature one (`critical_warning = 2`, bit\n1) does not raise this alert: `smartctl -H` fails on any critical warning bit, including a drive\nthat is merely too hot or too cold, or whose sensor reads wrong. That case goes to\n`nvme-temperature-warning` and `disk-temperature-high` instead. The other bits (spare below\nthreshold, reliability degraded, read-only, volatile memory backup failed) still page here.\n\n## What to do\n\n1. Read the critical warning first: `sudo smartctl -a /dev/<device>` shows `Critical Warning`,\n   or query `smartctl_device_critical_warning`. If the value is 2 together with another bit\n   (6, 10, 18 and so on), treat it as a real failure; check the temperature as well\n   (`nvme-temperature-warning`).\n2. Check that the latest backup of everything on the drive is complete and restorable.\n3. `sudo smartctl -a /dev/<device>`: read the failing attributes and the error log.\n4. Copy the data off (`ddrescue` for a degraded drive) and replace the drive. On RAID or ZFS,\n   replace the member and let it resilver.\n5. Do not run long self-tests on a failing drive before the data is safe: they add wear.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/smart-failing.md"
     },
     "smart-sectors-growing": {
@@ -1621,7 +1637,7 @@
     },
     "vulns-critical-fixable": {
       "name": "vulns-critical-fixable",
-      "text": "# A running image has a critical vulnerability with a fix\n\nFor an hour at least, the last Trivy scan of the [vulns](../modules.md#vulns) module found a\n`CRITICAL` vulnerability in an image this host runs, and the advisory names a fixed version of\nthe package. The fix exists: a newer image, or a rebuild of the same tag on a newer base, would\nremove it.\n\nThe alert fires once per image. Critical says how bad the flaw is in general, not whether this\ncontainer can be reached through it: a vulnerable library the service never loads, or a tool in\nthe image nobody calls, is still counted.\n\n## What to do\n\n1. `docker compose logs --tail 20 vulns-agent`: the JSON line of the last run lists\n   `critical_fixable` per image. The counts in PromQL:\n   `ayeops_vulns_vulnerabilities{host=\"<host>\", severity=\"critical\", fixed=\"true\"} > 0`.\n2. The details are in the report Trivy wrote:\n   `docker compose exec vulns-agent cat /state/reports/results` lists the key, exit code and\n   image of every scan, and `/state/reports/<key>.json` lists each `VulnerabilityID`,\n   `PkgName`, `InstalledVersion` and `FixedVersion` of that image.\n3. A pinned image (`grafana/grafana:13.2.3`): look for a newer release that carries the fixed\n   package; Renovate's pull request from the [updates](../modules.md#updates) module may already\n   be open. An image of the project: rebuild it on a current base image and bump what pins the\n   fixed library.\n4. Deploy the new image the way the stack is deployed (`aye deploy`, or the project's script).\n   The agent asks for a new scan as soon as the list of images it was rendered with changes, so\n   the alert resolves within minutes of the deploy, or after the next daily run.\n5. When the advisory does not apply and nothing better exists yet, add the image to the module's\n   `exclude` with a note in the manifest of why; the image is then not scanned at all.\n",
+      "text": "# A running image has a critical vulnerability with a fix\n\nFor an hour at least, the last Trivy scan of the [vulns](../modules.md#vulns) module found a\n`CRITICAL` vulnerability in an image this host runs, and the advisory names a fixed version of\nthe package. The fix exists: a newer image, or a rebuild of the same tag on a newer base, would\nremove it.\n\nThe alert fires once per image. Critical says how bad the flaw is in general, not whether this\ncontainer can be reached through it: a vulnerable library the service never loads, or a tool in\nthe image nobody calls, is still counted.\n\n## What to do\n\n1. `docker compose logs --tail 20 vulns-agent`: the JSON line of the last run lists\n   `critical_fixable` per image. The counts in PromQL:\n   `ayeops_vulns_vulnerabilities{host=\"<host>\", severity=\"critical\", fixed=\"true\"} > 0`.\n2. The details are in the report Trivy wrote:\n   `docker compose exec vulns-agent cat /state/reports/results` lists the key, exit code and\n   image of every scan, and `/state/reports/<key>.json` lists each `VulnerabilityID`,\n   `PkgName`, `InstalledVersion` and `FixedVersion` of that image.\n3. A pinned image (`grafana/grafana:13.2.7`): look for a newer release that carries the fixed\n   package; Renovate's pull request from the [updates](../modules.md#updates) module may already\n   be open. An image of the project: rebuild it on a current base image and bump what pins the\n   fixed library.\n4. Deploy the new image the way the stack is deployed (`aye deploy`, or the project's script).\n   The agent asks for a new scan as soon as the list of images it was rendered with changes, so\n   the alert resolves within minutes of the deploy, or after the next daily run.\n5. When the advisory does not apply and nothing better exists yet, add the image to the module's\n   `exclude` with a note in the manifest of why; the image is then not scanned at all.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/vulns-critical-fixable.md"
     },
     "vulns-scan-failed": {
@@ -2825,7 +2841,8 @@
         "smart-failing",
         "smart-sectors-growing",
         "nvme-wear",
-        "disk-temperature-high"
+        "disk-temperature-high",
+        "nvme-temperature-warning"
       ],
       "description": "Runs smartctl against every drive of the host and exposes SMART health, attributes, NVMe wear and temperature.",
       "host": "edge",
@@ -2833,6 +2850,7 @@
       "logs": "docker",
       "metrics": [
         "smartctl_device_smart_status",
+        "smartctl_device_critical_warning",
         "smartctl_device_attribute",
         "smartctl_device_percentage_used",
         "smartctl_device_temperature"

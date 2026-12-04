@@ -26,7 +26,7 @@ services:
       retries: 5
       start_period: 30s
   garage-admin:
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     command: ["python", "-I", "/app/objectstore_admin.py"]
     read_only: true
     tmpfs: ["/tmp:size=16m"]
@@ -46,14 +46,14 @@ services:
       garage:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9132/health', timeout=5)"]
+      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:9132/health"]
       interval: 60s
       timeout: 10s
       retries: 3
       start_period: 60s
 {% elif rest %}
   rest-server:
-    image: restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5
+    image: restic/rest-server:0.15.0@sha256:5922067eb6f1ed8a632bc56101677ab4968a3b88a28806423e95ebb5eeecdebb
     entrypoint: ["/bin/sh", "-c"]
     command: [{{ reststore.start | tojson }}]
     read_only: true
@@ -75,7 +75,7 @@ services:
       retries: 5
       start_period: 30s
   reststore-restic:
-    image: restic/restic:0.19.1@sha256:136600b6ff6843d61d355f7f71f460a166429f35de6fd11b568fece3c9a4d510
+    image: restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
     init: true
     entrypoint: ["sh", "-c", "cp /usr/bin/restic /out/.restic.tmp && mv -f /out/.restic.tmp /out/restic && exec sleep 2147483647"]
     network_mode: none
@@ -91,7 +91,7 @@ services:
       retries: 3
       start_period: 30s
   reststore-admin:
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     command: ["python", "-I", "/app/reststore_admin.py"]
     init: true
     read_only: true
@@ -129,14 +129,16 @@ services:
       rest-server:
         condition: service_started
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9133/health', timeout=5)"]
+      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:9133/health"]
       interval: 60s
       timeout: 10s
       retries: 3
       start_period: 60s
 {% if drill %}
   offsite-drill:
-{% if drill.version == 18 %}
+{% if drill.version == 19 %}
+    image: postgres:19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+{% elif drill.version == 18 %}
     image: postgres:18.6-alpine3.24@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
 {% elif drill.version == 17 %}
     image: postgres:17.11-alpine3.24@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0

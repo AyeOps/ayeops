@@ -152,7 +152,7 @@ Exit code `0` passes. Lines `<metric name> <number>` on stdout become
 intervals plus the timeout and a minute of scrape lag.
 
 Script checks run in a small Python runner, `check-scripts` without network or
-`check-scripts-net` with it, on `python:3.13.16-alpine3.23`: read-only root filesystem, a
+`check-scripts-net` with it, on `python:3.13.18-alpine3.23`: read-only root filesystem, a
 16 MiB `/tmp`, every capability dropped except the two that let the runner switch to
 `nobody` (uid 65534) before each command, `no-new-privileges`, 64 processes, 64 MiB. The command
 gets `PATH`, `HOME=/tmp` and the variables listed in `env`, nothing else; it can use busybox and

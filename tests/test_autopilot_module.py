@@ -10,7 +10,7 @@ import yaml
 from ayeops import autopilot, render
 from ayeops.registry import Module
 from ayeops.render import host_compose
-from tests.conftest import manifest_from, render_once, rules_hit, tag_of
+from tests.conftest import manifest_from, pinned, render_once, rules_hit, tag_of
 
 
 def central(data: dict[str, Any]) -> dict[str, Any]:
@@ -90,7 +90,7 @@ def test_the_agent_is_locked_down_pinned_and_publishes_no_port(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
     agent = service(data, modules)
-    assert re.fullmatch(r"python:3\.13\.\d+-alpine3\.\d+", tag_of(agent["image"]))
+    assert tag_of(agent["image"]) == pinned("autopilot", "python", "-alpine")
     assert agent["user"] == "65534:65534"
     assert agent["read_only"] is True
     assert agent["cap_drop"] == ["ALL"]
@@ -108,6 +108,30 @@ def test_the_agent_is_locked_down_pinned_and_publishes_no_port(
     assert json.loads(environment["AYE_AUTOPILOT_CRITICAL_SERVICES"]) == ["web"]
 
 
+def test_the_health_check_uses_busybox_wget_where_the_image_has_it(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    alpine = service(data, modules)
+    assert re.fullmatch(r"python:3\.13\.\d+-alpine[0-9.]+", tag_of(alpine["image"]))
+    assert alpine["healthcheck"]["test"] == [
+        "CMD",
+        "wget",
+        "-q",
+        "-T",
+        "5",
+        "-O",
+        "/dev/null",
+        "http://127.0.0.1:8080/health",
+    ]
+    central(data)["autopilot"].update(
+        {"runner": "claude-code", "auth": "subscription", "claude_binary": "/opt/claude/claude"}
+    )
+    slim = service(data, modules)
+    assert slim["cpus"] >= 0.25
+    assert slim["healthcheck"]["test"][:3] == ["CMD", "python", "-c"]
+    assert "http://127.0.0.1:8080/health" in slim["healthcheck"]["test"][3]
+
+
 def test_claude_code_runs_on_a_glibc_image_with_the_host_binary_read_only(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
@@ -116,7 +140,7 @@ def test_claude_code_runs_on_a_glibc_image_with_the_host_binary_read_only(
     )
     assert rules_hit(data) == set()
     agent = service(data, modules)
-    assert re.fullmatch(r"python:3\.13\.\d+-slim", tag_of(agent["image"]))
+    assert tag_of(agent["image"]) == pinned("autopilot", "python", "-slim$")
     assert "/opt/claude/claude:/usr/local/bin/claude:ro" in agent["volumes"]
     environment = agent["environment"]
     assert "AYE_AUTOPILOT_API_KEY" not in environment

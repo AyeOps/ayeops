@@ -247,7 +247,7 @@ healthcheck watches. Its variables: `AYE_BACKUP_DIR`, `AYE_STORAGE_DIR`, `AYE_TE
 
 ## logs
 
-Loki `3.7.8` single binary on local disk and Alloy `v1.21.3`. Needs `metrics` on the same host,
+Loki `3.7.8` single binary on local disk and Alloy `v1.22.0`. Needs `metrics` on the same host,
 which scrapes both.
 
 | Setting | Default | Meaning |
@@ -283,7 +283,7 @@ Alerts: `target-down` for both, `logs-ingestion-errors` when Loki discards lines
 
 ## node
 
-node-exporter `v1.12.1` with the host root mounted read-only and `pid: host`. It runs on the
+node-exporter `v1.13.1` with the host root mounted read-only and `pid: host`. It runs on the
 compose network, so its network interface metrics describe the container, not the host; the
 [network](#network) module reads the host's.
 
@@ -368,22 +368,27 @@ defaults to `standby`), so it does not spin up sleeping disks.
 |---|---|---|
 | `interval` | `60s` | how often smartctl runs |
 | `devices` | `[]` | explicit devices such as `/dev/sda`; empty means scan |
+| `ignore_temperature` | `[]` | `device` labels such as `nvme0` whose temperature sensor reads wrong; their temperature and critical warning series get `temperature_sensor="ignored"` and the temperature alerts skip them |
 
-Alerts: `smart-failing` (the drive's own health verdict fails, critical), `smart-sectors-growing`
+Alerts: `smart-failing` (the drive's own health verdict fails, critical; not for an NVMe
+critical warning that carries only the temperature bit), `smart-sectors-growing`
 (`Reallocated_Sector_Ct`, `Current_Pending_Sector` or `Offline_Uncorrectable` raw values, or NVMe
 media errors, grew within a day), `nvme-wear` (`percentage_used` above 80 % for 1h),
 `disk-temperature-high` (above 60 °C for 15m; one threshold for HDD and NVMe, between the HDD
-comfort zone and the NVMe throttling point).
+comfort zone and the NVMe throttling point), `nvme-temperature-warning` (the drive's own
+temperature warning, bit 1 of the NVMe critical warning, held for 1h; info).
 
 USB enclosures often hide SMART behind their bridge chip; add them to `devices` once
 `smartctl -d <type>` works for them, or accept that they are not watched.
 
 SMART health, drive temperature, NVMe wear and power-on time fill the drives row of
-`AyeOps / Hosts`.
+`AyeOps / Hosts`. Its SMART health panel, which both `smart-failing` and
+`nvme-temperature-warning` link to, reads «Passed», «Failing» or, for a drive whose health check
+fails only on the NVMe temperature bit, «Temperature warning» in orange.
 
 ## gpu
 
-[nvidia_gpu_exporter](https://github.com/utkuozdemir/nvidia_gpu_exporter) `1.16.0` from
+[nvidia_gpu_exporter](https://github.com/utkuozdemir/nvidia_gpu_exporter) `1.19.0` from
 `utkuozdemir/nvidia_gpu_exporter`. It runs `nvidia-smi`, which the NVIDIA Container Toolkit
 injects into the container through a device reservation with the `utility` capability; the host
 needs the NVIDIA driver and the toolkit (`nvidia-ctk runtime configure --runtime=docker`). The
@@ -395,8 +400,8 @@ healthcheck runs `nvidia-smi -L` in the container, so it fails when the driver i
 
 Why not `dcgm-exporter`: DCGM supports data-center GPUs; on GeForce cards most of its fields are
 unsupported, and consumer GPUs are the common case in a small fleet. `nvidia-smi` answers the
-same way on every card. The exporter's NVML backend also counts XID errors; since `1.16.0` its
-image (`1.16.0-nvml`) is no longer experimental and is published for `linux/amd64` and
+same way on every card. The exporter's NVML backend also counts XID errors; since `1.16.0` the
+`-nvml` variant of its image is no longer experimental and is published for `linux/amd64` and
 `linux/arm64`, but the module still runs the `nvidia-smi` backend, so XIDs are not collected
 yet; `gpu-collect-failing` covers the worst of them (XID 79 makes `nvidia-smi` fail).
 AMD GPUs are planned; `aye discover` lists them as suggested, not enabled.
@@ -406,7 +411,7 @@ Alerts: `gpu-temperature-high` (above 85 °C for 10m), `gpu-memory-full` (above 
 
 ## network
 
-A second node-exporter `v1.12.1`, `net-exporter`, with only the `netdev`, `netclass` and
+A second node-exporter `v1.13.1`, `net-exporter`, with only the `netdev`, `netclass` and
 `textfile` collectors, and a Wi-Fi collector (the same node-exporter image).
 
 | Setting | Default | Meaning |
@@ -459,7 +464,7 @@ below 0, for 1h). The half-full condition keeps young, empty volumes with a burs
 ## probes
 
 blackbox-exporter `v0.29.1` with an `http_2xx` module (IPv4, follows redirects), and an RDAP
-exporter: a stdlib Python script on `python:3.13.16-alpine3.23` that picks the registry of each
+exporter: a stdlib Python script on `python:3.13.18-alpine3.23` that picks the registry of each
 domain from the IANA bootstrap file and reads the `expiration` event.
 
 | Setting | Default | Meaning |
@@ -573,7 +578,7 @@ for 5 minutes. Fields, sandboxes and metrics of each check type:
 ## hygiene
 
 A nightly prune of what docker leaves behind, with numbers. One small container
-(`python:3.13.16-alpine3.23`, the image the script check runners already pull) talks to the
+(`python:3.13.18-alpine3.23`, the image the script check runners already pull) talks to the
 docker socket through the Engine API, without a network, read-only, all capabilities dropped,
 and at `schedule` host time (it mounts `/etc/localtime`) runs, in this order. The API rather
 than the `docker` CLI because the API answers with exact byte counts and the CLI prints rounded
@@ -799,7 +804,7 @@ an undeclared container for an hour, as a warning: it pages nobody, at night or 
 | `ignore` | `[]` | container names never counted as undeclared, shell globs such as `buildx_buildkit_*` |
 | `dry_run` | `false` | start nothing, log what would be started |
 
-One small container (`python:3.13.16-alpine3.23`, the image [hygiene](#hygiene) already pulls)
+One small container (`python:3.13.18-alpine3.23`, the image [hygiene](#hygiene) already pulls)
 without a network, read-only, all capabilities dropped, 32 MB. It needs the [node](#node)
 module for its textfile and keeps its state in the volume `reconciler-data`. Run one pass now
 with `docker compose exec -e AYE_RECONCILER_ONCE=1 reconciler python -I /app/reconciler.py`.
@@ -850,11 +855,11 @@ Three containers, none with a published port:
   read-only and answers only `GET` for the container list and image inspect (`CONTAINERS=1`,
   `IMAGES=1`, `PING=1`, everything else and every `POST` refused). It sits alone with the agent on
   the internal network `image-updates-docker`, so no other container can reach it.
-- `image-updates-agent` (`python:3.13.16-alpine3.23`, read-only, no internet: both its networks are
+- `image-updates-agent` (`python:3.13.18-alpine3.23`, read-only, no internet: both its networks are
   internal) lists the running containers every `interval` seconds, keeps those whose image floats,
   writes them for Diun to `/data/images.json` with the platform each one runs, receives Diun's
   webhook with the digest each tag points to now and Diun's run reports, and writes the textfile.
-- `diun` (`crazymax/diun` `4.33.1`) reads that list at `schedule` in `timezone`, and once at start,
+- `diun` (`crazymax/diun` `4.34.0`) reads that list at `schedule` in `timezone`, and once at start,
   asks each registry for the current digest of every tag with HEAD requests (`compareDigest`) and
   reports new and changed digests and each finished run to the agent. It has no docker access.
 
@@ -862,7 +867,7 @@ Which containers are watched:
 
 | Image reference | Watched |
 |---|---|
-| tag with a full version, `13.2.3`, `v0.60.6`, `3.13.16-alpine3.23` | no, Renovate's |
+| tag with a full version, `13.2.7`, `v0.60.6`, `3.13.18-alpine3.23` | no, Renovate's |
 | any `@sha256:` digest | no |
 | `latest`, no tag, a bare major or major.minor (`18`, `18-alpine`, `3.13`), a word (`stable`) | yes |
 | an image that only exists locally (no repo digest, a local build) | no, counted as `local` |
@@ -917,7 +922,7 @@ volume:
   `timeout_minutes` limit, then writes the start, end and exit code next to Renovate's JSON
   report (`reportType: file`). Clones and the tools Renovate installs on demand (`uv` for
   `uv.lock`, for example) live in the `updates-cache` volume, so the next run starts warm.
-- `updates-agent` (`python:3.13.16-alpine3.23`, no network, read-only) asks for a run at
+- `updates-agent` (`python:3.13.18-alpine3.23`, no network, read-only) asks for a run at
   `schedule` in `timezone`, and for one right away on a host that has never run, and turns
   every finished run into textfile metrics.
 
@@ -1047,7 +1052,7 @@ Three containers, none with a published port:
   and answers only `GET` for image inspect and export (`IMAGES=1`, `PING=1`, `VERSION=1`; the
   container list, every other endpoint and every `POST` refused). It sits alone with Trivy on
   the internal network `vulns-docker`.
-- `vulns` (`aquasec/trivy` `0.76.1`, pinned by the digest of its multi-arch index since the
+- `vulns` (`aquasec/trivy` `0.76.2`, pinned by the digest of its multi-arch index since the
   tags of Trivy were pushed again with malicious images in March 2026, CVE-2026-33634; amd64
   and arm64, read-only) runs `vulns_loop.sh`: it waits
   for a request file, refreshes the vulnerability database once (`--download-db-only`), then
@@ -1059,7 +1064,7 @@ Three containers, none with a published port:
   database when an image has jar files) and the exported images while they are scanned live
   in the `vulns-cache` volume; count about 1 GB of disk for it, more while a large image is
   scanned.
-- `vulns-agent` (`python:3.13.16-alpine3.23`, no network, read-only) asks for a run at
+- `vulns-agent` (`python:3.13.18-alpine3.23`, no network, read-only) asks for a run at
   `schedule` in `timezone`, at once on a host that has never run and whenever the list of
   images it was rendered with differs from the last run's, and turns each finished run into
   textfile metrics. It reads the database date from the cache volume, mounted read-only.
@@ -1131,7 +1136,7 @@ hosts:
             cycle: "5.2"
 ```
 
-One container, without a published port: `eol-agent` (`python:3.13.16-alpine3.23`, read-only,
+One container, without a published port: `eol-agent` (`python:3.13.18-alpine3.23`, read-only,
 all capabilities dropped) runs `eol_agent.py`, a standard-library script. At `schedule` in
 `timezone`, at once on a first start or when the cache is more than a day old, and every hour
 after a failed attempt, it asks `GET <api>/products/<product>` of the
@@ -1227,7 +1232,7 @@ Optional. An exporter that polls the Cloudflare
 numbers to vmagent, so a project behind Cloudflare sees what happens at the edge, before its
 own origin: traffic, cache, the statuses visitors got, origin time, and how close the account
 is to the free limits of R2, Workers and D1. Like the RDAP exporter it is one stdlib Python
-script on `python:3.13.16-alpine3.23`; nothing else in the kit depends on it.
+script on `python:3.13.18-alpine3.23`; nothing else in the kit depends on it.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -1335,7 +1340,7 @@ score and survivors by module). Rule `delivery-single`: one host only.
 ## github
 
 Optional, on the host that runs the metrics server. One stdlib Python script on
-`python:3.13.16-alpine3.23`, like the Cloudflare exporter, that does two jobs with one token:
+`python:3.13.18-alpine3.23`, like the Cloudflare exporter, that does two jobs with one token:
 
 - polls `GET /organizations/{org}/settings/billing/usage?year=&month=` (or `/users/{user}/...`)
   for this month's billed usage and serves it to vmagent;
@@ -1374,7 +1379,7 @@ Alerts: `github-minutes-limit` (more than 80 % of the included minutes used, 15m
 
 ## ai-usage
 
-An exporter (`python:3.13.16-alpine3.23`, `ai-usage-exporter`, port 9147) for what the AI
+An exporter (`python:3.13.18-alpine3.23`, `ai-usage-exporter`, port 9147) for what the AI
 providers of the project cost and allow: the spend of the month and of the day by model, the
 tokens behind it, the configured rate limits and the expiry of API keys, read from the
 providers' own admin reports, the same numbers as their consoles' usage and cost pages.
@@ -1431,7 +1436,7 @@ hit rate, not its list price.
 
 Who watches the watcher. Every alert of the kit leaves through the Grafana of the central host,
 so when that host dies, nobody hears about it. The sentinel is one stdlib Python script on
-`python:3.13.16-alpine3.23` (48 MB limit) that runs on **another** host, checks the central
+`python:3.13.18-alpine3.23` (48 MB limit) that runs on **another** host, checks the central
 one every minute and talks to Telegram itself, or to Slack with `alerting.contact: slack`.
 
 ```yaml
@@ -1467,7 +1472,7 @@ An entry with a known name changes that check (`{name: samples, max_age_seconds:
 |---|---|---|
 | `http` | `url`, optional `contains` | 2xx without following redirects, the body contains `contains`; a redirect to a sign-in page is a failure |
 | `fresh` | `url` of `/api/v1/query`, optional `query`, `max_age_seconds` | the query returns a number at most `max_age_seconds` |
-| `tls` | `host`, optional `port` (443), `min_days` (7) | the certificate verifies and is valid for at least `min_days` |
+| `tls` | `host`, optional `port` (443), `min_days` (7) | a TLS 1.2 or newer handshake succeeds, the certificate verifies and is valid for at least `min_days` |
 
 A watched host without Grafana or a metrics server has no defaults and needs `checks` (rule
 `sentinel-checks`). The Traefik certificate is not checked by default, since the HTTPS
@@ -1614,7 +1619,7 @@ On-call escalation for the alerts that must not wait for someone to glance at a 
 keeps sending every alert to the ops channel as before; `critical` and `page` alerts also go to
 [GoAlert](https://goalert.me) `v0.35.0`, which keeps each alert, who acknowledged it and when,
 and runs the escalation steps of the manifest. A bridge (stdlib Python on
-`python:3.13.16-alpine3.23`) messages the person on call in Telegram with an acknowledge
+`python:3.13.18-alpine3.23`) messages the person on call in Telegram with an acknowledge
 button and repeats until someone presses it. It runs on the host of `grafana`, next to
 `metrics` and `containers` (cAdvisor watches GoAlert's PostgreSQL, which has no exporter).
 
@@ -1788,14 +1793,15 @@ minutes), `oncall-failing` (more than two failures of one kind in 15 minutes),
 `oncall-topics-unavailable` (the ops group cannot hold the incident topics), `target-down` of
 both jobs; `ayeops_oncall_setup_ok` is 0 while the setup has not got through, and every failed
 attempt counts as `failures_total{op="setup"}`. The module does not dump the GoAlert database;
-the bridge rebuilds everything in it except the alert history.
+the bridge rebuilds everything in it except the alert history. A new PostgreSQL major for
+`goalert-db` is a [major upgrade](runbooks/postgres-major-upgrade.md) by dump and restore.
 
 ## incidents
 
 The incident journal: what happened, for how long, to which service and at what time of day,
 measured before anything tries to fix it. It is the baseline of the
 [autopilot](autopilot.md)'s north star, downtime weighted by what the service is worth. One
-stdlib Python agent (`incidents-agent`, `python:3.13.16-alpine3.23`, port 9136) on the host of
+stdlib Python agent (`incidents-agent`, `python:3.13.18-alpine3.23`, port 9136) on the host of
 `grafana`; it changes nothing and pages nobody.
 
 ```yaml
@@ -1817,7 +1823,7 @@ hosts:
 **Where the history comes from.** Grafana writes every state change of every alert instance
 (`Normal` to `Pending`, `Pending` to `Alerting`, `Alerting` to `Normal`, with a reason such as
 `Alerting (NoData)` or `Normal (MissingSeries)`) to its alert state history. In Grafana
-`13.2.3` the history is on by default and its backend defaults to `annotations`, rows in
+`13.2.7` the history is on by default and its backend defaults to `annotations`, rows in
 Grafana's own database; the kit sets no `[unified_alerting.state_history]`, so that is where it
 is, and it is kept forever unless `[unified_alerting.state_history.annotations]` limits it. The
 agent reads it from `GET /api/annotations?type=alert&from=&to=&limit=` with the `Viewer` token
@@ -2009,7 +2015,7 @@ Money (`cost: {monthly_revenue}`, `cost: {value_query}`) is the next slice.
 ## status
 
 The reporter of the [status page](status.md): the stack side of `POST /api/push`. One stdlib
-Python script on `python:3.13.16-alpine3.23` (48 MB limit, read-only, no published port) on the
+Python script on `python:3.13.18-alpine3.23` (48 MB limit, read-only, no published port) on the
 host of `grafana`, which it requires. Once a minute it reads the alert rules and the silences of
 that Grafana, turns them into the state of every public component that waits for pushes and posts
 them, signed, to `https://<status_page.hostname>/api/push`.
@@ -2090,7 +2096,7 @@ down, within about a minute, what it thinks broke and what would test it, and it
 else. No action runs, nobody is messaged (unless `post_verdict` is set), and every run lands in
 a journal, so the hit rate of its hypotheses can be measured against what the person on call
 actually did before any action class is ever switched on. One stdlib Python agent
-(`autopilot`, `python:3.13.16-alpine3.23`) on the host of `grafana`, without a published port.
+(`autopilot`, `python:3.13.18-alpine3.23`) on the host of `grafana`, without a published port.
 
 ```yaml
 hosts:
@@ -2173,7 +2179,7 @@ and runs none of them.
 | Runner | How it is called |
 |---|---|
 | `api` | `POST https://api.anthropic.com/v1/messages`, `anthropic-version: 2026-10-21`, `output_config.format` with the schema and `effort`, `fallbacks: "default"` (`server-side-fallback-2026-07-01`). `max_tokens` is computed so that the dossier plus the answer cannot cost more than `run_usd` at the model's list price; a run whose dossier alone would not fit fails before the call. The cost is computed from `usage` at the price of the model that answered. |
-| `claude-code` | `claude -p --tools "" --strict-mcp-config --permission-mode dontAsk --output-format json --json-schema <schema> --model <model> --max-budget-usd <run_usd> --max-turns 3 --system-prompt <prompt>`, the dossier on stdin, in a new empty working directory with an empty `HOME` that is deleted after the run, so no project settings, hooks or `.mcp.json` load. No built-in tool and no MCP server: the model has nothing to call. The cost is Claude Code's `total_cost_usd`. With `auth: subscription` the process gets `CLAUDE_CODE_OAUTH_TOKEN` and no API key. The image is `python:3.13.16-slim` (Debian trixie, glibc), and the binary is the host's, mounted read-only. |
+| `claude-code` | `claude -p --tools "" --strict-mcp-config --permission-mode dontAsk --output-format json --json-schema <schema> --model <model> --max-budget-usd <run_usd> --max-turns 3 --system-prompt <prompt>`, the dossier on stdin, in a new empty working directory with an empty `HOME` that is deleted after the run, so no project settings, hooks or `.mcp.json` load. No built-in tool and no MCP server: the model has nothing to call. The cost is Claude Code's `total_cost_usd`. With `auth: subscription` the process gets `CLAUDE_CODE_OAUTH_TOKEN` and no API key. The image is `python:3.13.18-slim` (Debian trixie, glibc), and the binary is the host's, mounted read-only. That image has no BusyBox `wget`, so its healthcheck asks `/health` with Python's `urllib` (about 2 s of the 10 s timeout at the default 0.25 CPU); on the alpine image of the other runners it is `wget`. |
 
 Neither runner retries. A refusal, a cut-off answer, a timeout or an HTTP error is a failed run.
 
@@ -2302,7 +2308,7 @@ to first answer), `ayeops_autopilot_dossier_seconds_sum`/`_count`,
 
 ## grafana
 
-Grafana `13.2.3`. Requires `metrics` with `role: server` on the same host, and runs on at most
+Grafana `13.2.7`. Requires `metrics` with `role: server` on the same host, and runs on at most
 one host.
 
 | Setting | Default | Meaning |
@@ -2330,7 +2336,7 @@ summaries as `$$`.
 rack loses power. Every rule carries a templated label `scope`: the host's `group` when its
 series has one, else its `host`, else none
 (`{{ if $labels.group }}{{ $labels.group }}{{ else if $labels.host }}{{ $labels.host }}{{ end }}`;
-Grafana `13.2.3` expands label templates per alert instance and drops a label whose value comes
+Grafana `13.2.7` expands label templates per alert instance and drops a label whose value comes
 out empty). The notification policy groups by `grafana_folder`, `alertname` and `scope`, not by
 `host`: 14 of 20 workers going down is one notification of the group `workers`, a host without
 a group still gets its own, and an alert without a host groups by its name alone. The
@@ -2424,7 +2430,7 @@ intervals. Generated silences would need an
 API call on every deploy and go stale when the manifest changes. The guard lives in the rule,
 where the hold already is, and every reader of alert state sees the same thing.
 
-The rule query is the least magic of what Grafana `13.2.3` offers. Grafana 13 has inhibition
+The rule query is the least magic of what Grafana `13.2.7` offers. Grafana 13 has inhibition
 rules, but only through its App Platform API (`notifications.alerting.grafana.app/v1beta1`,
 no UI, no file provisioning, documented for imported Alertmanager configurations), so they
 would need an API call on every deploy beside the files of the render. A label that marks held
@@ -2575,7 +2581,7 @@ built-in ones). Without one there is no `grafana-reader` service, volume, script
 `grafana-reader-failing` alert, so an install that reads Grafana with nothing does not pay its
 32 MB; a consumer on another host does not count, it fails `grafana-reader-mount` instead.
 
-`grafana-reader` (`python:3.13.16-alpine3.23`, stdlib only) starts once Grafana is healthy and
+`grafana-reader` (`python:3.13.18-alpine3.23`, stdlib only) starts once Grafana is healthy and
 then, every 5 minutes:
 
 1. finds the service account `aye-reader` with the admin password, creates it with role
@@ -2604,7 +2610,7 @@ a container that does not mount it does not see it. The reader mounts the volume
 on first use the volume takes the mode of the image's `/tmp` (`1777`) and the reader can write
 it without root. The volume is local, so consumers run on the Grafana host.
 
-What `Viewer` can do, from the Grafana `13.2.3` source (`pkg/services/ngalert/accesscontrol/roles.go`,
+What `Viewer` can do, from the Grafana `13.2.7` source (`pkg/services/ngalert/accesscontrol/roles.go`,
 `pkg/services/ngalert/api/authorization.go`, `pkg/api/accesscontrol.go`, folder defaults in
 `pkg/registry/apis/folders/register.go`):
 
@@ -2795,9 +2801,13 @@ under `/api/` answers 403. So the portal needs a metrics server on its host (rul
   the module catalog, 80 % and 90 % today), used of total and a 30-day sparkline (one point per
   6 hours); with `disk-forecast` on the host, «full in ~N d» from the same `predict_linear`
   window as its alert (the tile above shows the same number for `/`), yellow under 14 days and
-  red under 3; with `smart`, one row per drive: SMART health, reallocated and pending sectors
+  red under 3; with `smart`, one row per drive: SMART health read through the expressions of
+  the `smart-failing` and `nvme-temperature-warning` alerts (red «failing» exactly when the
+  first one fires, yellow «temperature warning» for the NVMe temperature bit alone, so a drive
+  that only reads too cold is not shown as failing), reallocated and pending sectors
   (yellow at the first one, red when they grew within the `smart-sectors-growing` window), NVMe
-  wear and temperature (yellow past the `nvme-wear` and `disk-temperature-high` thresholds).
+  wear and temperature (yellow past the `nvme-wear` and `disk-temperature-high` thresholds or
+  while the drive raises its temperature warning).
   Without data the block says so;
 - a strip under the summary: down first, then live, no data and the red (coverage) count.
 
@@ -2874,8 +2884,8 @@ node, a flow or dependency endpoint that is not in the manifest.
 A self-hosted secrets manager that the `.env` of every project moves into: each host signs in
 with its own machine identity and fetches its folder at deploy time with
 [`aye secrets pull`](#aye-secrets). The default provider is [Infisical](https://infisical.com)
-`v0.166.3` (`infisical/infisical`), with its own PostgreSQL `18.6-alpine3.24` and Valkey
-`9.1.3-alpine3.24`. Requires `metrics`, `node` and [`backups`](#backups) on the same host.
+`v0.167.14` (`infisical/infisical`), with its own PostgreSQL `18.6-alpine3.24` and Valkey
+`9.2.0-alpine3.24`. Requires `metrics`, `node` and [`backups`](#backups) on the same host.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -2939,7 +2949,9 @@ prints such a time (`echo 20260105T0400Z`), so a run that straddles midnight UTC
 twice, the way `AYE_DRILL_CLOCK` replaces the [restore drill](#restore-drill)'s `date +%s`.
 The volume sits on the same disk:
 copy it off the host (restic, rclone) for a disaster. The [runbook](runbooks/infisical.md) has
-the first run, the migration of existing `.env` files and the restore.
+the first run, the migration of existing `.env` files and the restore. `infisical-db` and
+`infisical-backup` stay on one PostgreSQL major; a new one is a
+[major upgrade](runbooks/postgres-major-upgrade.md) by dump and restore.
 
 **Mail.** With [`mail`](manifest.md#mail) Infisical sends its sign-up codes and invitations
 through that relay: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
@@ -3096,8 +3108,8 @@ docker compose up -d
 
 Self-hosted error tracking that the Sentry SDKs report to: each exception arrives with its stack
 trace, the request and the release, grouped into issues. The default provider is
-[GlitchTip](https://glitchtip.com) `6.2.6` (`glitchtip/glitchtip`, MIT, amd64 and arm64), with
-its own PostgreSQL `18.6-alpine3.24` and Valkey `9.1.3-alpine3.24`. Requires `metrics`, `node`
+[GlitchTip](https://glitchtip.com) `7.0.0` (`glitchtip/glitchtip`, MIT, amd64 and arm64), with
+its own PostgreSQL `18.6-alpine3.24` and Valkey `9.2.0-alpine3.24`. Requires `metrics`, `node`
 and [`backups`](#backups) on the same host.
 
 | Setting | Default | Meaning |
@@ -3111,14 +3123,31 @@ and [`backups`](#backups) on the same host.
 
 | Service | Limit | Role |
 |---|---|---|
-| `glitchtip` | 768 MiB, 1 CPU | web UI, API and event ingest on `8000` (host port `8095`), Prometheus metrics on `/metrics`; runs the migrations before it serves |
-| `glitchtip-worker` | 512 MiB | background tasks: event processing, alert mail, the retention cleanup |
+| `glitchtip` | 1280 MiB, 1.5 CPU | web UI, API and event ingest on `8000` (host port `8095`), Prometheus metrics on `/metrics`, and in the same process the background tasks (event processing, alert mail, the retention cleanup) and their scheduler; initializes the database before it serves |
 | `glitchtip-db` | 512 MiB | PostgreSQL in the `errors-db` volume, `max_locks_per_transaction=512` as GlitchTip asks |
 | `glitchtip-cache` | 64 MiB | Valkey with a password for the task queue and cache, no persistence |
 | `glitchtip-backup` | 64 MiB | daily `pg_dump` into the `errors-backups` volume, written like the [secrets](#secrets) dump |
 
-At rest the module takes about 300 MiB (web 170, worker 90, database 35, measured on an idle
-instance); the limits leave room for bursts of events.
+GlitchTip 7 is one process: the Granian server that answers HTTP also runs the task worker
+and its scheduler, and `bin/start.sh` refuses any `SERVER_ROLE` but `web` and `all_in_one`, so
+there is no worker container. The container runs `manage.py init_database` (the migrations,
+the partition upkeep and the cache table, under a PostgreSQL advisory lock), then the Google
+step below, then `exec ./bin/start.sh` with `SKIP_INIT=true`, so the start script does not
+initialize a second time. Its `hostname` is fixed to `glitchtip`: the task queue
+(django-vtasks on Valkey) files each task a process has taken under the host name, and a
+process with the same host name puts the tasks of a dead predecessor back in the queue, so a
+container recreated by a deploy finishes the alert mail and upkeep the old one had started.
+Incoming events are taken in batches that are not filed anywhere; a batch in hand when the
+container stops is lost, a few events at most on a quiet instance.
+
+On GlitchTip 6.2.6, idle, the module took about 300 MiB (web 170, a separate worker 90,
+database 35); 7.0 has not been measured yet. The `glitchtip` limit, 1280 MiB, is the sum of
+the 6.2.6 web and worker limits (768 and 512 MiB), kept for the one process: GlitchTip 7 no
+longer restarts its server process when it grows and asks to size the container for spikes,
+and one source-map or debug-file cache build may take up to 700 MiB on top of the idle process
+and a batch of incoming events. 1.5 CPU is likewise the 1 + 0.5 of the two: the event ingest
+pipeline and Granian's I/O run on Rust threads besides the Python interpreter, so the process
+can use more than one core.
 
 Two ways in, on purpose:
 
@@ -3127,17 +3156,21 @@ Two ways in, on purpose:
   (`ENABLE_USER_REGISTRATION`, `ENABLE_SOCIAL_APPS_USER_REGISTRATION`,
   `ENABLE_ORGANIZATION_CREATION` all `false`): GlitchTip lets the first account register and
   closes the door after it.
-- **HTTPS behind ingress.** GlitchTip's server (Granian) does not read `X-Forwarded-Proto`, so
-  Django would take every request for plain HTTP and build `http://` links: Google sign-in then
-  sends a redirect URI that no provider accepts. Web and worker load `ayeops_settings`, which
-  keeps every GlitchTip setting and adds
-  `SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")`.
-- **Google sign-in.** When [auth](#auth) uses `provider: google`, the web container creates or
-  updates the allauth social app `google` from `AYE_AUTH_CLIENT_ID` and `AYE_AUTH_CLIENT_SECRET`
-  after the migrations (`manage.py shell --no-imports < /code/google_app.py`), so a fresh
-  install or a restore onto an empty database gets the provider back. `--no-imports` keeps the
-  step silent: the shell of Django 6.0, which GlitchTip 6.2.6 runs, otherwise imports every model
-  and logs how many on each start. The app is linked to no site (GlitchTip installs no
+- **HTTPS behind ingress.** If Django took the requests from ingress for plain HTTP, it would
+  build `http://` links and Google sign-in would send a redirect URI that no provider accepts.
+  GlitchTip 7 takes the scheme from `X-Forwarded-Proto` of any peer in its ASGI wrapper, and
+  GlitchTip loads `ayeops_settings`, which keeps every GlitchTip setting and adds
+  `SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")`, so Django reads the header
+  itself as well. `TRUSTED_PROXIES` stays at GlitchTip 7's default `private` (6.x trusted
+  every peer): Traefik reaches GlitchTip over the host's Docker network, a private address, so
+  the `X-Forwarded-For` it sends still gives the client address that login throttling counts.
+- **Google sign-in.** When [auth](#auth) uses `provider: google`, the `glitchtip` container
+  creates or updates the allauth social app `google` from `AYE_AUTH_CLIENT_ID` and
+  `AYE_AUTH_CLIENT_SECRET` after the migrations
+  (`manage.py shell --no-imports < /code/google_app.py`), so a fresh install or a restore onto
+  an empty database gets the provider back. `--no-imports` keeps the step silent: the shell of
+  Django 6.1, which GlitchTip 7.0.0 runs, otherwise imports every model and logs how many on
+  each start. The app is linked to no site (GlitchTip installs no
   `django.contrib.sites`) and to no organization, since GlitchTip treats an app of an
   organization as an invitation that opens sign-ups through it; with
   `ENABLE_SOCIAL_APPS_USER_REGISTRATION` at `false`, Google only logs in accounts that already
@@ -3172,7 +3205,9 @@ with `AYE_SMTP_USER` and `AYE_SMTP_PASSWORD`; without it, mail is off.
 
 The dump reports as the [backup job](#backups) `errors`: `backup-missing` (no
 successful dump for 26 hours, or none since the job was declared) and `backup-failed`. First
-run, the DSN, restore and upgrades: [runbook](runbooks/glitchtip.md).
+run, the DSN, restore and upgrades: [runbook](runbooks/glitchtip.md). `glitchtip-db` and
+`glitchtip-backup` stay on one PostgreSQL major; a new one is a
+[major upgrade](runbooks/postgres-major-upgrade.md) by dump and restore.
 
 ## mcp
 
@@ -3209,11 +3244,11 @@ the sources are not passed on.
 | Service | Limit | Role |
 |---|---|---|
 | `agentgateway` | 256 MiB, 0.5 CPU | agentgateway `v1.7.0` (`ghcr.io/agentgateway/agentgateway`, Apache-2.0): the hub on `3000` (host port `3010` on `127.0.0.1`), `/mcp` for streamable HTTP and `/sse`; metrics on `15020`, readiness on `15021`, the admin UI off; runs the S3 sources as stdio servers |
-| `mcp-grafana` | 128 MiB | Grafana's MCP server `2.1.1`, streamable HTTP on `8000` for the hub only (`--allowed-hosts`, a bearer token), metrics and `/healthz` on `9090`; reads `http://grafana:3000` with the Viewer token of `grafana-reader` (`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, read again on every request, so a rotation needs no restart) |
-| `mcp-victoriametrics` | 128 MiB | VictoriaMetrics' MCP server `v1.20.2` on `8080`, which has no tools that write |
-| `mcp-tools` | 16 MiB | copies the static busybox `1.37.0-musl` into a volume: the wget of the healthchecks, since the hub and mcp-grafana images have no wget (the hub's has no shell either) |
+| `mcp-grafana` | 128 MiB | Grafana's MCP server `2.3.0`, streamable HTTP on `8000` for the hub only (`--allowed-hosts`, a bearer token), metrics and `/healthz` on `9090`; reads `http://grafana:3000` with the Viewer token of `grafana-reader` (`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, read again on every request, so a rotation needs no restart) |
+| `mcp-victoriametrics` | 128 MiB | VictoriaMetrics' MCP server `v1.22.0` on `8080`, which has no tools that write |
+| `mcp-tools` | 16 MiB | copies the static busybox `1.38.0-musl` into a volume: the wget of the healthchecks, since the hub and mcp-grafana images have no wget (the hub's has no shell either) |
 | `mcp-s3-bin` | 16 MiB | with an `s3` source: copies the static `mcp-s3` `v1.5.1` binary and a CA bundle from `ghcr.io/txn2/mcp-s3` into a volume the hub mounts read-only |
-| `mcp-catalog` | 64 MiB, 0.1 CPU | with a `catalog` source: `catalog_server.py`, one standard-library Python file on `python:3.13.16-alpine3.23` as user 65534 with a read-only root, streamable HTTP on `8000` for the hub, `/metrics` and `/health` on the same port, no host port |
+| `mcp-catalog` | 64 MiB, 0.1 CPU | with a `catalog` source: `catalog_server.py`, one standard-library Python file on `python:3.13.18-alpine3.23` as user 65534 with a read-only root, streamable HTTP on `8000` for the hub, `/metrics` and `/health` on the same port, no host port |
 
 The hub configuration is `mcp/agentgateway.yaml`, rendered from the manifest: one `mcp` target
 per source, `prefixMode: always`, `failureMode: failOpen` (a source that is down only loses its
@@ -3297,7 +3332,7 @@ another country, at least another building. Two providers:
   S3 store with one node and one bucket with a size quota. The agents' key can read, write and
   **delete**: whoever takes over a backed-up host can wipe its copies. Garage `v2.5.0` is not
   backwards-compatible: once a store has run it, do not go back to an older image.
-- `rest-server`: restic's [REST server](https://github.com/restic/rest-server) `0.14.0`
+- `rest-server`: restic's [REST server](https://github.com/restic/rest-server) `0.15.0`
   (`restic/rest-server`) with `--append-only --private-repos`. A backed-up host can add
   snapshots and read its own repository, and cannot delete or overwrite anything, not even
   through restic. Retention runs on the store host instead. **Use it for backups whose loss
@@ -3360,7 +3395,7 @@ and usage not reconciled for an hour). Operating it: [runbook](runbooks/offsite.
 |---|---|---|
 | `rest-server` | 128 MiB, 1 CPU | restic REST API on `8000`, `--append-only --private-repos --prometheus`, read-only root, no capabilities |
 | `reststore-admin` | 512 MiB, 1 CPU | daily `forget` and `prune` of every client's repository with that client's policy, sizes against the quota, metrics on `9133` (loopback) |
-| `reststore-restic` | 64 MiB | copies the static restic `0.19.1` binary into a volume `reststore-admin` mounts read-only |
+| `reststore-restic` | 64 MiB | copies the static restic `0.20.0` binary into a volume `reststore-admin` mounts read-only |
 | `offsite-drill` | 1 GiB, 2 CPUs | only with a client's `restore_drill`: restores its newest snapshot into a throwaway PostgreSQL, no network, repository read-only; see [restore drill](#restore-drill) |
 
 **Users.** Every host whose `offsite` target is this host gets a user of its own name and a
@@ -3584,7 +3619,7 @@ a service declares one for.
 ## offsite
 
 Encrypted, deduplicated copies of a host's newest backup file in another place, with
-[restic](https://restic.net) `0.19.1`. The target is the [objectstore](#objectstore) of another
+[restic](https://restic.net) `0.20.0`. The target is the [objectstore](#objectstore) of another
 host or any restic repository URL (Backblaze B2, Cloudflare R2, MinIO, a REST server), so moving
 to a provider is a change of `target`. Requires `metrics` and `node` on the same host.
 
@@ -3707,7 +3742,7 @@ offsite:
 | Setting | Default | Meaning |
 |---|---|---|
 | `engine` | required | `postgres`: `source` holds `pg_dump -Fc` files (`verify: pg_dump`) |
-| `version` | required | major of the drill's PostgreSQL, `14` to `18`; use the production major, a dump never restores into an older one |
+| `version` | required | major of the drill's PostgreSQL, `14` to `19`; use the production major, a dump never restores into an older one |
 | `checks` | required | one or more `{name, query}`: a `SELECT` or `WITH` with a column `value`, read-only, one statement, as for [SQL checks](checks.md); the drill passes only when every check returns a number above 0 |
 | `every_days` | `7` | days between passing drills |
 | `schedule` | `13:00` | UTC time of day the drill starts; must not hold the store's `prune_schedule` within `max_minutes` |
@@ -3736,7 +3771,8 @@ right away on the first start), the container
    than a pipe: `pg_restore` needs a seekable archive for `-j` and for items out of archive
    order, and the file is checked against the snapshot's `sha256=` tag and the `PGDMP` header
    before anything else;
-3. runs `initdb` in `/scratch` as the `postgres` user, with `listen_addresses = ''`: the
+3. runs `initdb` in `/scratch` as the `postgres` user, through the `gosu` every official
+   `postgres` image ships, with `listen_addresses = ''`: the
    server listens on a Unix socket in the scratch space only, no port, no TCP;
 4. `pg_restore --no-owner --no-privileges --exit-on-error -j <jobs>` into a database `drill`;
 5. runs every check in a read-only transaction with a statement timeout;

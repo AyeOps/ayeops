@@ -18,7 +18,7 @@ the image nobody calls, is still counted.
    `docker compose exec vulns-agent cat /state/reports/results` lists the key, exit code and
    image of every scan, and `/state/reports/<key>.json` lists each `VulnerabilityID`,
    `PkgName`, `InstalledVersion` and `FixedVersion` of that image.
-3. A pinned image (`grafana/grafana:13.2.3`): look for a newer release that carries the fixed
+3. A pinned image (`grafana/grafana:13.2.7`): look for a newer release that carries the fixed
    package; Renovate's pull request from the [updates](../modules.md#updates) module may already
    be open. An image of the project: rebuild it on a current base image and bump what pins the
    fixed library.

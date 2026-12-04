@@ -25,7 +25,7 @@ log() {
 
 as_user() {
   if [ -n "$RUNAS" ]; then
-    su-exec "$RUNAS" "$@"
+    gosu "$RUNAS" "$@"
   else
     "$@"
   fi
