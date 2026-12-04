@@ -74,6 +74,7 @@ def test_a_drill_on_a_rest_server_store_passes_every_rule(rest: dict[str, Any]) 
     [
         ("engine", "mysql"),
         ("version", 13),
+        ("version", 20),
         ("version", "18"),
         ("every_days", 0),
         ("schedule", "7:00"),
@@ -173,7 +174,7 @@ def test_drills_on_one_store_share_one_postgres_version(rest: dict[str, Any]) ->
     assert [client["name"] for client in context["clients"]] == ["edge", "third"]
 
 
-@pytest.mark.parametrize("version", [14, 15, 16, 17, 18])
+@pytest.mark.parametrize("version", [14, 15, 16, 17, 18, 19])
 def test_the_drill_runs_the_pinned_postgres_of_the_chosen_major(
     rest: dict[str, Any], modules: dict[str, Module], version: int
 ) -> None:

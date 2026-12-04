@@ -3712,7 +3712,7 @@ offsite:
 | Setting | Default | Meaning |
 |---|---|---|
 | `engine` | required | `postgres`: `source` holds `pg_dump -Fc` files (`verify: pg_dump`) |
-| `version` | required | major of the drill's PostgreSQL, `14` to `18`; use the production major, a dump never restores into an older one |
+| `version` | required | major of the drill's PostgreSQL, `14` to `19`; use the production major, a dump never restores into an older one |
 | `checks` | required | one or more `{name, query}`: a `SELECT` or `WITH` with a column `value`, read-only, one statement, as for [SQL checks](checks.md); the drill passes only when every check returns a number above 0 |
 | `every_days` | `7` | days between passing drills |
 | `schedule` | `13:00` | UTC time of day the drill starts; must not hold the store's `prune_schedule` within `max_minutes` |

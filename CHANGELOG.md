@@ -13,6 +13,11 @@ tagged.
 
 ## [Unreleased]
 
+### Added
+
+- `offsite`: `restore_drill.version: 19` restores into PostgreSQL `19.0-alpine3.24`, next to
+  14 to 18.
+
 ### Changed
 
 - Renovate proposes no `postgres` major in any file, the rendered example included; before,

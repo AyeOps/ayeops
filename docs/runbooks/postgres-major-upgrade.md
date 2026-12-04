@@ -115,3 +115,6 @@ need when they move to 19:
   moves it to 19. The other two keep the default, which 19 raises from 64 to 128 itself.
 - Dumps made by `pg_dump` before 19 with `standard_conforming_strings` off do not load into 19
   (step 2 above).
+
+The [restore drill](../modules.md#restore-drill) already offers `version: 19`; a drill of
+dumps from an 18 database stays on 18 until the database moves.
