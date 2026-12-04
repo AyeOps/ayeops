@@ -13,6 +13,25 @@ tagged.
 
 ## [Unreleased]
 
+### Added
+
+- The repository watches itself for known vulnerabilities. The `vulns` workflow runs every day
+  and on a change to `uv.lock`, the status Worker's `package-lock.json` or an image pin:
+  `pip-audit` over every package of `uv.lock`, `npm audit --audit-level=high` over the Worker's
+  lock (dev dependencies included, the Worker has no other), and Trivy over every image a
+  built-in module pins, with a summary table per image of critical, high and fixable findings.
+  A critical finding with a fix fails unless `ci/image_vulns_waivers.json` waives it with a
+  reason and an expiry at most 90 days away; an expired waiver fails too.
+  `ci/image_digest.py --list` prints the distinct pins of the files it reads.
+- CodeQL code scanning of the Python, TypeScript and the workflows on pull requests, `main` and
+  weekly, and a dependency review that fails a pull request adding a dependency with a high or
+  critical advisory.
+
+### Changed
+
+- Renovate opens a vulnerability fix, from a GitHub alert or OSV, at once with the label
+  `security`, outside the weekly schedule and without the 14-day `minimumReleaseAge`.
+
 ## [0.4.0] - 2026-11-26
 
 ### Added

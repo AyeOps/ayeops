@@ -30,8 +30,8 @@ only a run started by hand, which needs write access to the repository, makes th
 every workflow with the variable set and fails when an event other than a push to `main`, a tag,
 the schedule or a manual run could reach it. The same test holds `ci` and `mutants` to their
 own rule: their pull-request jobs run on `ubuntu-latest`, and only their `push`, `schedule` and
-`workflow_dispatch` runs follow `AYE_RUNS_ON`; `image-tags` and the `baselines` job of
-`mutants` use the same expression.
+`workflow_dispatch` runs follow `AYE_RUNS_ON`; `image-tags`, `vulns`, `codeql`,
+`dependency-review` and the `baselines` job of `mutants` use the same expression.
 
 That guards the workflow files on `main` only. A pull request from a fork runs the workflow
 files of its own branch and can name any label of a runner registered to the repository, so the
