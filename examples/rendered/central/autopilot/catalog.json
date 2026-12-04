@@ -121,7 +121,7 @@
       "title": "Sentinel cannot deliver its messages"
     },
     "aye-smart-failing": {
-      "expr": "smartctl_device_smart_status == bool 0",
+      "expr": "(smartctl_device_smart_status == bool 0) unless on (host, device) (smartctl_device_critical_warning == 2) or 0 * smartctl_device_smart_status",
       "module": "smart",
       "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/smart-failing.md",
       "service": null,

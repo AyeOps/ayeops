@@ -298,7 +298,7 @@
       "title": "Disk above 80 %"
     },
     "disk-temperature-high": {
-      "expr": "smartctl_device_temperature{temperature_type=\"current\"} > bool 60",
+      "expr": "smartctl_device_temperature{temperature_type=\"current\", temperature_sensor!=\"ignored\"} > bool 60",
       "for": "15m",
       "module": "smart",
       "name": "disk-temperature-high",
@@ -748,6 +748,17 @@
       "summary": "{{ .Labels.device }} on {{ .Labels.host }} loses more than 1 % of its packets to errors or drops",
       "title": "Packet errors or drops above 1 %"
     },
+    "nvme-temperature-warning": {
+      "expr": "floor(smartctl_device_critical_warning{temperature_sensor!=\"ignored\"} / 2) % 2 == bool 1",
+      "for": "1h",
+      "module": "smart",
+      "name": "nvme-temperature-warning",
+      "runbook": "nvme-temperature-warning",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/nvme-temperature-warning.md",
+      "severity": "info",
+      "summary": "{{ .Labels.device }} on {{ .Labels.host }} has raised its own temperature warning for an hour",
+      "title": "NVMe temperature warning"
+    },
     "nvme-wear": {
       "expr": "smartctl_device_percentage_used > bool 80",
       "for": "1h",
@@ -969,7 +980,7 @@
       "title": "Sentinel stopped checking"
     },
     "smart-failing": {
-      "expr": "smartctl_device_smart_status == bool 0",
+      "expr": "(smartctl_device_smart_status == bool 0) unless on (host, device) (smartctl_device_critical_warning == 2) or 0 * smartctl_device_smart_status",
       "for": "5m",
       "module": "smart",
       "name": "smart-failing",
@@ -1484,6 +1495,11 @@
       "text": "# Packet errors or drops above 1 %\n\nMore than 1 % of the packets of a declared interface have been errors or drops for 15 minutes.\n\n## What to do\n\n1. `ip -s link show <device>` and `ethtool -S <device>`: which counter grows (CRC errors,\n   missed, dropped).\n2. CRC or frame errors: a bad cable, connector or switch port; replace them one at a time.\n3. Receive drops: ring buffers too small for bursts (`ethtool -g`), or a CPU too busy to service\n   the interface.\n4. Wi-Fi: errors grow with a weak signal, see [wifi-signal-weak](wifi-signal-weak.md).\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/network-errors.md"
     },
+    "nvme-temperature-warning": {
+      "name": "nvme-temperature-warning",
+      "text": "# NVMe temperature warning\n\nAn NVMe drive has held bit 1 of its critical warning (`smartctl_device_critical_warning`, value\n2 or any value with that bit) for an hour: its sensor reads above the over-temperature threshold\nor below the under-temperature one. The drive is not failing; a hot drive throttles and ages\nfaster, a cold reading is usually a wrong sensor.\n\n## What to do\n\n1. `sudo smartctl -a /dev/<device>`: `Temperature`, `Warning Comp. Temperature Time` and the\n   thresholds; `sudo nvme id-ctrl /dev/<device>` shows `wctemp`, `cctemp` and `mntmt` in kelvin\n   (273 is 0 °C).\n2. Compare with the rest of the box: `sensors` for the CPU and chipset, the room. A drive at\n   or below 0 °C next to a CPU at 30 °C has a broken sensor, not a cold room.\n3. Too hot: follow `disk-temperature-high` (airflow, heatsink, fan curve).\n4. A sensor known to read wrong: add the drive's `device` label (for example `nvme0`) to\n   `ignore_temperature` of the `smart` module of that host. Its temperature series then carry\n   `temperature_sensor=\"ignored\"`, and this alert and `disk-temperature-high` skip the drive;\n   `smart-failing` still watches it.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/nvme-temperature-warning.md"
+    },
     "nvme-wear": {
       "name": "nvme-wear",
       "text": "# NVMe wear above 80 %\n\n`Percentage Used` of an NVMe drive passed 80 %: the drive has written most of its rated\nendurance (TBW). It usually keeps working past 100 %, but the vendor no longer promises it.\n\n## What to do\n\n1. `sudo smartctl -a /dev/<device>`: read `Percentage Used`, `Data Units Written` and\n   `Available Spare`.\n2. Find the writer: `iotop -oa`, database WAL and temp files, swap, container logs, metric\n   storage.\n3. Plan the replacement while the drive is healthy, and move write-heavy data off it.\n",
@@ -1576,7 +1592,7 @@
     },
     "smart-failing": {
       "name": "smart-failing",
-      "text": "# SMART health check failing\n\nThe drive's own health self-assessment (`smartctl -H`) reports a failure. The drive predicts\nthat it will fail; treat its data as at risk now.\n\n## What to do\n\n1. Check that the latest backup of everything on the drive is complete and restorable.\n2. `sudo smartctl -a /dev/<device>`: read the failing attributes and the error log.\n3. Copy the data off (`ddrescue` for a degraded drive) and replace the drive. On RAID or ZFS,\n   replace the member and let it resilver.\n4. Do not run long self-tests on a failing drive before the data is safe: they add wear.\n",
+      "text": "# SMART health check failing\n\nThe drive's own health self-assessment (`smartctl -H`) reports a failure. The drive predicts\nthat it will fail; treat its data as at risk now.\n\nAn NVMe drive whose only critical warning is the temperature one (`critical_warning = 2`, bit\n1) does not raise this alert: `smartctl -H` fails on any critical warning bit, including a drive\nthat is merely too hot or too cold, or whose sensor reads wrong. That case goes to\n`nvme-temperature-warning` and `disk-temperature-high` instead. The other bits (spare below\nthreshold, reliability degraded, read-only, volatile memory backup failed) still page here.\n\n## What to do\n\n1. Read the critical warning first: `sudo smartctl -a /dev/<device>` shows `Critical Warning`,\n   or query `smartctl_device_critical_warning`. If the value is 2 together with another bit\n   (6, 10, 18 and so on), treat it as a real failure; check the temperature as well\n   (`nvme-temperature-warning`).\n2. Check that the latest backup of everything on the drive is complete and restorable.\n3. `sudo smartctl -a /dev/<device>`: read the failing attributes and the error log.\n4. Copy the data off (`ddrescue` for a degraded drive) and replace the drive. On RAID or ZFS,\n   replace the member and let it resilver.\n5. Do not run long self-tests on a failing drive before the data is safe: they add wear.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/smart-failing.md"
     },
     "smart-sectors-growing": {
@@ -2825,7 +2841,8 @@
         "smart-failing",
         "smart-sectors-growing",
         "nvme-wear",
-        "disk-temperature-high"
+        "disk-temperature-high",
+        "nvme-temperature-warning"
       ],
       "description": "Runs smartctl against every drive of the host and exposes SMART health, attributes, NVMe wear and temperature.",
       "host": "edge",
@@ -2833,6 +2850,7 @@
       "logs": "docker",
       "metrics": [
         "smartctl_device_smart_status",
+        "smartctl_device_critical_warning",
         "smartctl_device_attribute",
         "smartctl_device_percentage_used",
         "smartctl_device_temperature"
