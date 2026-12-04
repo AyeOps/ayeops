@@ -67,6 +67,24 @@ def test_the_example_runs_the_reporter_next_to_grafana(
     assert "status-reporter" not in yaml.safe_load(tree["edge/compose.yaml"])["services"]
 
 
+def test_the_health_check_starts_no_second_interpreter_under_the_cpu_limit(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    service = reporter_service(data, modules)
+    assert service["cpus"] == 0.05
+    assert service["healthcheck"]["test"] == [
+        "CMD",
+        "wget",
+        "-q",
+        "-T",
+        "5",
+        "-O",
+        "/dev/null",
+        "http://127.0.0.1:9136/health",
+    ]
+    assert service["healthcheck"]["timeout"] == "10s"
+
+
 def test_the_rendered_environment_starts_the_script(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
