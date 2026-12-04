@@ -261,11 +261,11 @@ services:
     environment:
       AYE_EOL_API: https://endoflife.date/api/v1
       AYE_EOL_CACHE: /cache
-      AYE_EOL_COMPONENTS: '[{"name":"python:3.13.16-alpine3.23","product":"python","cycle":"3.13"},{"name":"python:3.13.16-alpine3.23","product":"alpine-linux","cycle":"3.23"},{"name":"acme web app","product":"django","cycle":"5.2"}]'
+      AYE_EOL_COMPONENTS: '[{"name":"python:3.13.18-alpine3.23","product":"python","cycle":"3.13"},{"name":"python:3.13.18-alpine3.23","product":"alpine-linux","cycle":"3.23"},{"name":"acme web app","product":"django","cycle":"5.2"}]'
       AYE_EOL_OS_RELEASE: /host/os-release
       AYE_EOL_SCHEDULE: 05:30
       AYE_EOL_TEXTFILE: /textfile/ayeops_eol.prom
-      AYE_EOL_UNMAPPED: '["aquasec/trivy:0.76.2","busybox:1.38.0","crazymax/diun:4.34.0","ghcr.io/google/cadvisor:v0.60.6","ghcr.io/renovatebot/renovate:44.149.0","grafana/alloy:v1.22.0","prom/blackbox-exporter:v0.29.1","prom/node-exporter:v1.13.1","prometheuscommunity/smartctl-exporter:v0.15.0","restic/restic:0.20.0","tecnativa/docker-socket-proxy:v0.5.0","utkuozdemir/nvidia_gpu_exporter:1.19.0","victoriametrics/vmagent:v1.153.0"]'
+      AYE_EOL_UNMAPPED: '["aquasec/trivy:0.76.2","busybox:1.38.0","crazymax/diun:4.34.0","ghcr.io/google/cadvisor:v0.60.6","ghcr.io/renovatebot/renovate:44.264.1","grafana/alloy:v1.22.0","prom/blackbox-exporter:v0.29.1","prom/node-exporter:v1.13.1","prometheuscommunity/smartctl-exporter:v0.15.0","restic/restic:0.20.0","tecnativa/docker-socket-proxy:v0.5.0","utkuozdemir/nvidia_gpu_exporter:1.19.0","victoriametrics/vmagent:v1.153.0"]'
       TZ: Europe/Berlin
     healthcheck:
       interval: 60s
@@ -275,7 +275,7 @@ services:
       - CMD-SHELL
       - find /tmp/eol.alive -mmin -5 | grep -q .
       timeout: 10s
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     init: true
     labels:
       io.ayeops.config-hash: b73e0cae26551132
@@ -326,7 +326,7 @@ services:
       - CMD-SHELL
       - find /tmp/hygiene.alive -mmin -5 | grep -q .
       timeout: 10s
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
       io.ayeops.config-hash: 1204d9ed449b48c6
       io.ayeops.module: hygiene
@@ -379,7 +379,7 @@ services:
       - CMD-SHELL
       - find /tmp/image-updates.alive -mmin -4 | grep -q .
       timeout: 10s
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     init: true
     labels:
       io.ayeops.config-hash: 4058fab9044948d6
@@ -606,7 +606,7 @@ services:
       - CMD-SHELL
       - find /textfile/ayeops_offsite.prom -mmin -420 | grep -q .
       timeout: 10s
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     init: true
     labels:
       io.ayeops.config-hash: 2b880db73c8f5bf7
@@ -735,7 +735,7 @@ services:
       - /dev/null
       - http://127.0.0.1:9134/health
       timeout: 10s
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
       io.ayeops.config-hash: 9c058d1cedfa2909
       io.ayeops.module: sentinel
@@ -818,7 +818,7 @@ services:
       - -c
       - find /state/loop.alive -mmin -150 | grep -q .
       timeout: 10s
-    image: ghcr.io/renovatebot/renovate:44.149.0@sha256:33e1ce773404122fd3bcf1dca6ce9b5638a080da68a8972ad942d4d991cec464
+    image: ghcr.io/renovatebot/renovate:44.264.1@sha256:35777dd4aa87beee05ba64c7728a2c5e3c70687fdb654909710bac93c697efd1
     init: true
     labels:
       io.ayeops.config-hash: 6e3645e1c4306336
@@ -860,7 +860,7 @@ services:
       - CMD-SHELL
       - find /tmp/updates.alive -mmin -5 | grep -q .
       timeout: 10s
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     init: true
     labels:
       io.ayeops.config-hash: ba430190e86b5ad5
@@ -998,7 +998,7 @@ services:
     cpus: 0.1
     environment:
       AYE_VULNS_DB: /cache/db/metadata.json
-      AYE_VULNS_IMAGES: '["aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb","busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4","crazymax/diun:4.34.0@sha256:f350e8e7cc0e3b33d500e2fc462ac9273d8954327f32e2501b34b6bef5a0de3e","ghcr.io/google/cadvisor:v0.60.6@sha256:b8e7d1093144fd088f425ff003d75a4aa405de075db78dae3bc563730b1bd07a","ghcr.io/renovatebot/renovate:44.149.0@sha256:33e1ce773404122fd3bcf1dca6ce9b5638a080da68a8972ad942d4d991cec464","grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189","prom/blackbox-exporter:v0.29.1@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13","prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe","prometheuscommunity/smartctl-exporter:v0.15.0@sha256:a76e08dbf5db4781fefd1ed81c65ad46ae8d2849dae6b6d3acebcde2fc4e59d6","python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b","restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a","tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459","utkuozdemir/nvidia_gpu_exporter:1.19.0@sha256:4b18ec4390279d90c8f40e952ba1d575f7df1691f29bb5be79843238483b35f5","victoriametrics/vmagent:v1.153.0@sha256:474135388ae700b842007d3e186a8ae60ccf7de3dfd776fb6ed27cf8522d8331"]'
+      AYE_VULNS_IMAGES: '["aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb","busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4","crazymax/diun:4.34.0@sha256:f350e8e7cc0e3b33d500e2fc462ac9273d8954327f32e2501b34b6bef5a0de3e","ghcr.io/google/cadvisor:v0.60.6@sha256:b8e7d1093144fd088f425ff003d75a4aa405de075db78dae3bc563730b1bd07a","ghcr.io/renovatebot/renovate:44.264.1@sha256:35777dd4aa87beee05ba64c7728a2c5e3c70687fdb654909710bac93c697efd1","grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189","prom/blackbox-exporter:v0.29.1@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13","prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe","prometheuscommunity/smartctl-exporter:v0.15.0@sha256:a76e08dbf5db4781fefd1ed81c65ad46ae8d2849dae6b6d3acebcde2fc4e59d6","python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2","restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a","tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459","utkuozdemir/nvidia_gpu_exporter:1.19.0@sha256:4b18ec4390279d90c8f40e952ba1d575f7df1691f29bb5be79843238483b35f5","victoriametrics/vmagent:v1.153.0@sha256:474135388ae700b842007d3e186a8ae60ccf7de3dfd776fb6ed27cf8522d8331"]'
       AYE_VULNS_SCHEDULE: 05:00
       AYE_VULNS_STATE: /state
       AYE_VULNS_TEXTFILE: /textfile/ayeops_vulns.prom
@@ -1011,7 +1011,7 @@ services:
       - CMD-SHELL
       - find /tmp/vulns.alive -mmin -5 | grep -q .
       timeout: 10s
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     init: true
     labels:
       io.ayeops.config-hash: 2031225d7019394f

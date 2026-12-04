@@ -42,6 +42,28 @@ ask not to be named. Please keep the details private until the advisory is out o
 passed since your report, whichever comes first; if we need longer, we will ask and say why.
 There is no bug bounty.
 
+## How we watch for known vulnerabilities
+
+Besides reports, the repository checks itself for known vulnerabilities (CVEs and GitHub
+advisories) in what it ships:
+
+- every day, and on each change to a lock file or an image pin, the `vulns` workflow runs
+  `pip-audit` over every package of `uv.lock`, `npm audit` over the status Worker's
+  `package-lock.json`, and Trivy over every image a built-in module pins. A Python package with a
+  known vulnerability, an npm one of high or critical severity, or a critical finding with a fix
+  in a pinned image fails the run; high findings in images are listed in its summary. A critical
+  finding we cannot fix yet, because the upstream image has no release with the fix, is waived
+  in `ci/image_vulns_waivers.json` with a reason and for at most 90 days;
+- CodeQL scans the Python, the TypeScript and the workflows on every pull request, on `main` and
+  weekly, and a dependency review fails a pull request that adds a dependency with a high or
+  critical advisory;
+- Renovate opens a fix for a vulnerable dependency as soon as GitHub or OSV knows of one,
+  outside its weekly schedule and two-week wait, labelled `security`; Dependabot alerts and
+  secret scanning with push protection are on, and gitleaks scans the whole history in CI.
+
+The details are in [CONTRIBUTING.md](CONTRIBUTING.md#known-vulnerabilities). On a host, the
+[`vulns` module](docs/modules.md#vulns) does the same for the images you run.
+
 ## Supported versions
 
 | Version | Supported |

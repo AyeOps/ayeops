@@ -462,7 +462,7 @@ below 0, for 1h). The half-full condition keeps young, empty volumes with a burs
 ## probes
 
 blackbox-exporter `v0.29.1` with an `http_2xx` module (IPv4, follows redirects), and an RDAP
-exporter: a stdlib Python script on `python:3.13.16-alpine3.23` that picks the registry of each
+exporter: a stdlib Python script on `python:3.13.18-alpine3.23` that picks the registry of each
 domain from the IANA bootstrap file and reads the `expiration` event.
 
 | Setting | Default | Meaning |
@@ -576,7 +576,7 @@ for 5 minutes. Fields, sandboxes and metrics of each check type:
 ## hygiene
 
 A nightly prune of what docker leaves behind, with numbers. One small container
-(`python:3.13.16-alpine3.23`, the image the script check runners already pull) talks to the
+(`python:3.13.18-alpine3.23`, the image the script check runners already pull) talks to the
 docker socket through the Engine API, without a network, read-only, all capabilities dropped,
 and at `schedule` host time (it mounts `/etc/localtime`) runs, in this order. The API rather
 than the `docker` CLI because the API answers with exact byte counts and the CLI prints rounded
@@ -802,7 +802,7 @@ an undeclared container for an hour, as a warning: it pages nobody, at night or 
 | `ignore` | `[]` | container names never counted as undeclared, shell globs such as `buildx_buildkit_*` |
 | `dry_run` | `false` | start nothing, log what would be started |
 
-One small container (`python:3.13.16-alpine3.23`, the image [hygiene](#hygiene) already pulls)
+One small container (`python:3.13.18-alpine3.23`, the image [hygiene](#hygiene) already pulls)
 without a network, read-only, all capabilities dropped, 32 MB. It needs the [node](#node)
 module for its textfile and keeps its state in the volume `reconciler-data`. Run one pass now
 with `docker compose exec -e AYE_RECONCILER_ONCE=1 reconciler python -I /app/reconciler.py`.
@@ -853,7 +853,7 @@ Three containers, none with a published port:
   read-only and answers only `GET` for the container list and image inspect (`CONTAINERS=1`,
   `IMAGES=1`, `PING=1`, everything else and every `POST` refused). It sits alone with the agent on
   the internal network `image-updates-docker`, so no other container can reach it.
-- `image-updates-agent` (`python:3.13.16-alpine3.23`, read-only, no internet: both its networks are
+- `image-updates-agent` (`python:3.13.18-alpine3.23`, read-only, no internet: both its networks are
   internal) lists the running containers every `interval` seconds, keeps those whose image floats,
   writes them for Diun to `/data/images.json` with the platform each one runs, receives Diun's
   webhook with the digest each tag points to now and Diun's run reports, and writes the textfile.
@@ -865,7 +865,7 @@ Which containers are watched:
 
 | Image reference | Watched |
 |---|---|
-| tag with a full version, `13.2.3`, `v0.60.6`, `3.13.16-alpine3.23` | no, Renovate's |
+| tag with a full version, `13.2.7`, `v0.60.6`, `3.13.18-alpine3.23` | no, Renovate's |
 | any `@sha256:` digest | no |
 | `latest`, no tag, a bare major or major.minor (`18`, `18-alpine`, `3.13`), a word (`stable`) | yes |
 | an image that only exists locally (no repo digest, a local build) | no, counted as `local` |
@@ -920,7 +920,7 @@ volume:
   `timeout_minutes` limit, then writes the start, end and exit code next to Renovate's JSON
   report (`reportType: file`). Clones and the tools Renovate installs on demand (`uv` for
   `uv.lock`, for example) live in the `updates-cache` volume, so the next run starts warm.
-- `updates-agent` (`python:3.13.16-alpine3.23`, no network, read-only) asks for a run at
+- `updates-agent` (`python:3.13.18-alpine3.23`, no network, read-only) asks for a run at
   `schedule` in `timezone`, and for one right away on a host that has never run, and turns
   every finished run into textfile metrics.
 
@@ -1062,7 +1062,7 @@ Three containers, none with a published port:
   database when an image has jar files) and the exported images while they are scanned live
   in the `vulns-cache` volume; count about 1 GB of disk for it, more while a large image is
   scanned.
-- `vulns-agent` (`python:3.13.16-alpine3.23`, no network, read-only) asks for a run at
+- `vulns-agent` (`python:3.13.18-alpine3.23`, no network, read-only) asks for a run at
   `schedule` in `timezone`, at once on a host that has never run and whenever the list of
   images it was rendered with differs from the last run's, and turns each finished run into
   textfile metrics. It reads the database date from the cache volume, mounted read-only.
@@ -1134,7 +1134,7 @@ hosts:
             cycle: "5.2"
 ```
 
-One container, without a published port: `eol-agent` (`python:3.13.16-alpine3.23`, read-only,
+One container, without a published port: `eol-agent` (`python:3.13.18-alpine3.23`, read-only,
 all capabilities dropped) runs `eol_agent.py`, a standard-library script. At `schedule` in
 `timezone`, at once on a first start or when the cache is more than a day old, and every hour
 after a failed attempt, it asks `GET <api>/products/<product>` of the
@@ -1230,7 +1230,7 @@ Optional. An exporter that polls the Cloudflare
 numbers to vmagent, so a project behind Cloudflare sees what happens at the edge, before its
 own origin: traffic, cache, the statuses visitors got, origin time, and how close the account
 is to the free limits of R2, Workers and D1. Like the RDAP exporter it is one stdlib Python
-script on `python:3.13.16-alpine3.23`; nothing else in the kit depends on it.
+script on `python:3.13.18-alpine3.23`; nothing else in the kit depends on it.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -1338,7 +1338,7 @@ score and survivors by module). Rule `delivery-single`: one host only.
 ## github
 
 Optional, on the host that runs the metrics server. One stdlib Python script on
-`python:3.13.16-alpine3.23`, like the Cloudflare exporter, that does two jobs with one token:
+`python:3.13.18-alpine3.23`, like the Cloudflare exporter, that does two jobs with one token:
 
 - polls `GET /organizations/{org}/settings/billing/usage?year=&month=` (or `/users/{user}/...`)
   for this month's billed usage and serves it to vmagent;
@@ -1377,7 +1377,7 @@ Alerts: `github-minutes-limit` (more than 80 % of the included minutes used, 15m
 
 ## ai-usage
 
-An exporter (`python:3.13.16-alpine3.23`, `ai-usage-exporter`, port 9147) for what the AI
+An exporter (`python:3.13.18-alpine3.23`, `ai-usage-exporter`, port 9147) for what the AI
 providers of the project cost and allow: the spend of the month and of the day by model, the
 tokens behind it, the configured rate limits and the expiry of API keys, read from the
 providers' own admin reports, the same numbers as their consoles' usage and cost pages.
@@ -1434,7 +1434,7 @@ hit rate, not its list price.
 
 Who watches the watcher. Every alert of the kit leaves through the Grafana of the central host,
 so when that host dies, nobody hears about it. The sentinel is one stdlib Python script on
-`python:3.13.16-alpine3.23` (48 MB limit) that runs on **another** host, checks the central
+`python:3.13.18-alpine3.23` (48 MB limit) that runs on **another** host, checks the central
 one every minute and talks to Telegram itself, or to Slack with `alerting.contact: slack`.
 
 ```yaml
@@ -1617,7 +1617,7 @@ On-call escalation for the alerts that must not wait for someone to glance at a 
 keeps sending every alert to the ops channel as before; `critical` and `page` alerts also go to
 [GoAlert](https://goalert.me) `v0.35.0`, which keeps each alert, who acknowledged it and when,
 and runs the escalation steps of the manifest. A bridge (stdlib Python on
-`python:3.13.16-alpine3.23`) messages the person on call in Telegram with an acknowledge
+`python:3.13.18-alpine3.23`) messages the person on call in Telegram with an acknowledge
 button and repeats until someone presses it. It runs on the host of `grafana`, next to
 `metrics` and `containers` (cAdvisor watches GoAlert's PostgreSQL, which has no exporter).
 
@@ -1799,7 +1799,7 @@ the bridge rebuilds everything in it except the alert history. A new PostgreSQL 
 The incident journal: what happened, for how long, to which service and at what time of day,
 measured before anything tries to fix it. It is the baseline of the
 [autopilot](autopilot.md)'s north star, downtime weighted by what the service is worth. One
-stdlib Python agent (`incidents-agent`, `python:3.13.16-alpine3.23`, port 9136) on the host of
+stdlib Python agent (`incidents-agent`, `python:3.13.18-alpine3.23`, port 9136) on the host of
 `grafana`; it changes nothing and pages nobody.
 
 ```yaml
@@ -1821,7 +1821,7 @@ hosts:
 **Where the history comes from.** Grafana writes every state change of every alert instance
 (`Normal` to `Pending`, `Pending` to `Alerting`, `Alerting` to `Normal`, with a reason such as
 `Alerting (NoData)` or `Normal (MissingSeries)`) to its alert state history. In Grafana
-`13.2.3` the history is on by default and its backend defaults to `annotations`, rows in
+`13.2.7` the history is on by default and its backend defaults to `annotations`, rows in
 Grafana's own database; the kit sets no `[unified_alerting.state_history]`, so that is where it
 is, and it is kept forever unless `[unified_alerting.state_history.annotations]` limits it. The
 agent reads it from `GET /api/annotations?type=alert&from=&to=&limit=` with the `Viewer` token
@@ -2013,7 +2013,7 @@ Money (`cost: {monthly_revenue}`, `cost: {value_query}`) is the next slice.
 ## status
 
 The reporter of the [status page](status.md): the stack side of `POST /api/push`. One stdlib
-Python script on `python:3.13.16-alpine3.23` (48 MB limit, read-only, no published port) on the
+Python script on `python:3.13.18-alpine3.23` (48 MB limit, read-only, no published port) on the
 host of `grafana`, which it requires. Once a minute it reads the alert rules and the silences of
 that Grafana, turns them into the state of every public component that waits for pushes and posts
 them, signed, to `https://<status_page.hostname>/api/push`.
@@ -2094,7 +2094,7 @@ down, within about a minute, what it thinks broke and what would test it, and it
 else. No action runs, nobody is messaged (unless `post_verdict` is set), and every run lands in
 a journal, so the hit rate of its hypotheses can be measured against what the person on call
 actually did before any action class is ever switched on. One stdlib Python agent
-(`autopilot`, `python:3.13.16-alpine3.23`) on the host of `grafana`, without a published port.
+(`autopilot`, `python:3.13.18-alpine3.23`) on the host of `grafana`, without a published port.
 
 ```yaml
 hosts:
@@ -2177,7 +2177,7 @@ and runs none of them.
 | Runner | How it is called |
 |---|---|
 | `api` | `POST https://api.anthropic.com/v1/messages`, `anthropic-version: 2026-10-21`, `output_config.format` with the schema and `effort`, `fallbacks: "default"` (`server-side-fallback-2026-07-01`). `max_tokens` is computed so that the dossier plus the answer cannot cost more than `run_usd` at the model's list price; a run whose dossier alone would not fit fails before the call. The cost is computed from `usage` at the price of the model that answered. |
-| `claude-code` | `claude -p --tools "" --strict-mcp-config --permission-mode dontAsk --output-format json --json-schema <schema> --model <model> --max-budget-usd <run_usd> --max-turns 3 --system-prompt <prompt>`, the dossier on stdin, in a new empty working directory with an empty `HOME` that is deleted after the run, so no project settings, hooks or `.mcp.json` load. No built-in tool and no MCP server: the model has nothing to call. The cost is Claude Code's `total_cost_usd`. With `auth: subscription` the process gets `CLAUDE_CODE_OAUTH_TOKEN` and no API key. The image is `python:3.13.16-slim` (Debian trixie, glibc), and the binary is the host's, mounted read-only. That image has no BusyBox `wget`, so its healthcheck asks `/health` with Python's `urllib` (about 2 s of the 10 s timeout at the default 0.25 CPU); on the alpine image of the other runners it is `wget`. |
+| `claude-code` | `claude -p --tools "" --strict-mcp-config --permission-mode dontAsk --output-format json --json-schema <schema> --model <model> --max-budget-usd <run_usd> --max-turns 3 --system-prompt <prompt>`, the dossier on stdin, in a new empty working directory with an empty `HOME` that is deleted after the run, so no project settings, hooks or `.mcp.json` load. No built-in tool and no MCP server: the model has nothing to call. The cost is Claude Code's `total_cost_usd`. With `auth: subscription` the process gets `CLAUDE_CODE_OAUTH_TOKEN` and no API key. The image is `python:3.13.18-slim` (Debian trixie, glibc), and the binary is the host's, mounted read-only. That image has no BusyBox `wget`, so its healthcheck asks `/health` with Python's `urllib` (about 2 s of the 10 s timeout at the default 0.25 CPU); on the alpine image of the other runners it is `wget`. |
 
 Neither runner retries. A refusal, a cut-off answer, a timeout or an HTTP error is a failed run.
 
@@ -2306,7 +2306,7 @@ to first answer), `ayeops_autopilot_dossier_seconds_sum`/`_count`,
 
 ## grafana
 
-Grafana `13.2.3`. Requires `metrics` with `role: server` on the same host, and runs on at most
+Grafana `13.2.7`. Requires `metrics` with `role: server` on the same host, and runs on at most
 one host.
 
 | Setting | Default | Meaning |
@@ -2334,7 +2334,7 @@ summaries as `$$`.
 rack loses power. Every rule carries a templated label `scope`: the host's `group` when its
 series has one, else its `host`, else none
 (`{{ if $labels.group }}{{ $labels.group }}{{ else if $labels.host }}{{ $labels.host }}{{ end }}`;
-Grafana `13.2.3` expands label templates per alert instance and drops a label whose value comes
+Grafana `13.2.7` expands label templates per alert instance and drops a label whose value comes
 out empty). The notification policy groups by `grafana_folder`, `alertname` and `scope`, not by
 `host`: 14 of 20 workers going down is one notification of the group `workers`, a host without
 a group still gets its own, and an alert without a host groups by its name alone. The
@@ -2428,7 +2428,7 @@ intervals. Generated silences would need an
 API call on every deploy and go stale when the manifest changes. The guard lives in the rule,
 where the hold already is, and every reader of alert state sees the same thing.
 
-The rule query is the least magic of what Grafana `13.2.3` offers. Grafana 13 has inhibition
+The rule query is the least magic of what Grafana `13.2.7` offers. Grafana 13 has inhibition
 rules, but only through its App Platform API (`notifications.alerting.grafana.app/v1beta1`,
 no UI, no file provisioning, documented for imported Alertmanager configurations), so they
 would need an API call on every deploy beside the files of the render. A label that marks held
@@ -2579,7 +2579,7 @@ built-in ones). Without one there is no `grafana-reader` service, volume, script
 `grafana-reader-failing` alert, so an install that reads Grafana with nothing does not pay its
 32 MB; a consumer on another host does not count, it fails `grafana-reader-mount` instead.
 
-`grafana-reader` (`python:3.13.16-alpine3.23`, stdlib only) starts once Grafana is healthy and
+`grafana-reader` (`python:3.13.18-alpine3.23`, stdlib only) starts once Grafana is healthy and
 then, every 5 minutes:
 
 1. finds the service account `aye-reader` with the admin password, creates it with role
@@ -2608,7 +2608,7 @@ a container that does not mount it does not see it. The reader mounts the volume
 on first use the volume takes the mode of the image's `/tmp` (`1777`) and the reader can write
 it without root. The volume is local, so consumers run on the Grafana host.
 
-What `Viewer` can do, from the Grafana `13.2.3` source (`pkg/services/ngalert/accesscontrol/roles.go`,
+What `Viewer` can do, from the Grafana `13.2.7` source (`pkg/services/ngalert/accesscontrol/roles.go`,
 `pkg/services/ngalert/api/authorization.go`, `pkg/api/accesscontrol.go`, folder defaults in
 `pkg/registry/apis/folders/register.go`):
 
@@ -2878,7 +2878,7 @@ node, a flow or dependency endpoint that is not in the manifest.
 A self-hosted secrets manager that the `.env` of every project moves into: each host signs in
 with its own machine identity and fetches its folder at deploy time with
 [`aye secrets pull`](#aye-secrets). The default provider is [Infisical](https://infisical.com)
-`v0.166.3` (`infisical/infisical`), with its own PostgreSQL `18.6-alpine3.24` and Valkey
+`v0.167.14` (`infisical/infisical`), with its own PostgreSQL `18.6-alpine3.24` and Valkey
 `9.2.0-alpine3.24`. Requires `metrics`, `node` and [`backups`](#backups) on the same host.
 
 | Setting | Default | Meaning |
@@ -3239,10 +3239,10 @@ the sources are not passed on.
 |---|---|---|
 | `agentgateway` | 256 MiB, 0.5 CPU | agentgateway `v1.7.0` (`ghcr.io/agentgateway/agentgateway`, Apache-2.0): the hub on `3000` (host port `3010` on `127.0.0.1`), `/mcp` for streamable HTTP and `/sse`; metrics on `15020`, readiness on `15021`, the admin UI off; runs the S3 sources as stdio servers |
 | `mcp-grafana` | 128 MiB | Grafana's MCP server `2.3.0`, streamable HTTP on `8000` for the hub only (`--allowed-hosts`, a bearer token), metrics and `/healthz` on `9090`; reads `http://grafana:3000` with the Viewer token of `grafana-reader` (`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, read again on every request, so a rotation needs no restart) |
-| `mcp-victoriametrics` | 128 MiB | VictoriaMetrics' MCP server `v1.20.2` on `8080`, which has no tools that write |
+| `mcp-victoriametrics` | 128 MiB | VictoriaMetrics' MCP server `v1.22.0` on `8080`, which has no tools that write |
 | `mcp-tools` | 16 MiB | copies the static busybox `1.38.0-musl` into a volume: the wget of the healthchecks, since the hub and mcp-grafana images have no wget (the hub's has no shell either) |
 | `mcp-s3-bin` | 16 MiB | with an `s3` source: copies the static `mcp-s3` `v1.5.1` binary and a CA bundle from `ghcr.io/txn2/mcp-s3` into a volume the hub mounts read-only |
-| `mcp-catalog` | 64 MiB, 0.1 CPU | with a `catalog` source: `catalog_server.py`, one standard-library Python file on `python:3.13.16-alpine3.23` as user 65534 with a read-only root, streamable HTTP on `8000` for the hub, `/metrics` and `/health` on the same port, no host port |
+| `mcp-catalog` | 64 MiB, 0.1 CPU | with a `catalog` source: `catalog_server.py`, one standard-library Python file on `python:3.13.18-alpine3.23` as user 65534 with a read-only root, streamable HTTP on `8000` for the hub, `/metrics` and `/health` on the same port, no host port |
 
 The hub configuration is `mcp/agentgateway.yaml`, rendered from the manifest: one `mcp` target
 per source, `prefixMode: always`, `failureMode: failOpen` (a source that is down only loses its
@@ -3326,7 +3326,7 @@ another country, at least another building. Two providers:
   S3 store with one node and one bucket with a size quota. The agents' key can read, write and
   **delete**: whoever takes over a backed-up host can wipe its copies. Garage `v2.5.0` is not
   backwards-compatible: once a store has run it, do not go back to an older image.
-- `rest-server`: restic's [REST server](https://github.com/restic/rest-server) `0.14.0`
+- `rest-server`: restic's [REST server](https://github.com/restic/rest-server) `0.15.0`
   (`restic/rest-server`) with `--append-only --private-repos`. A backed-up host can add
   snapshots and read its own repository, and cannot delete or overwrite anything, not even
   through restic. Retention runs on the store host instead. **Use it for backups whose loss

@@ -650,6 +650,18 @@ def test_renovate_waits_two_weeks_and_never_merges_on_its_own() -> None:
     assert not any(rule.get("automerge") for rule in config["packageRules"])
 
 
+def test_a_vulnerability_fix_skips_the_schedule_and_the_wait_but_still_needs_a_review() -> None:
+    config = renovate_config()
+    assert config["osvVulnerabilityAlerts"] is True
+    alerts = config["vulnerabilityAlerts"]
+    assert alerts.get("enabled", True) is True
+    assert alerts["schedule"] == ["at any time"]
+    assert alerts["minimumReleaseAge"] == "0 days"
+    assert "security" in alerts["labels"]
+    assert set(config["labels"]) <= set(alerts["labels"])
+    assert "automerge" not in alerts and "groupName" not in alerts
+
+
 def test_renovate_groups_minor_and_patch_and_leaves_majors_alone() -> None:
     rules = [r for r in renovate_config()["packageRules"] if "groupName" in r]
     assert {r["groupName"] for r in rules} == {

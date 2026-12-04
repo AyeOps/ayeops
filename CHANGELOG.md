@@ -21,6 +21,17 @@ tagged.
   wrong; `disk-temperature-high` and `nvme-temperature-warning` skip them.
 - `offsite`: `restore_drill.version: 19` restores into PostgreSQL `19.0-alpine3.24`, next to
   14 to 18.
+- The repository watches itself for known vulnerabilities. The `vulns` workflow runs every day
+  and on a change to `uv.lock`, the status Worker's `package-lock.json` or an image pin:
+  `pip-audit` over every package of `uv.lock`, `npm audit --audit-level=high` over the Worker's
+  lock (dev dependencies included, the Worker has no other), and Trivy over every image a
+  built-in module pins, with a summary table per image of critical, high and fixable findings.
+  A critical finding with a fix fails unless `ci/image_vulns_waivers.json` waives it with a
+  reason and an expiry at most 90 days away; an expired waiver fails too.
+  `ci/image_digest.py --list` prints the distinct pins of the files it reads.
+- CodeQL code scanning of the Python, TypeScript and the workflows on pull requests, `main` and
+  weekly, and a dependency review that fails a pull request adding a dependency with a high or
+  critical advisory.
 
 ### Changed
 
@@ -50,6 +61,20 @@ tagged.
   renames all-digit organization slugs to `<slug>-N` without a redirect and stops API tokens
   whose scopes go beyond their owner's role: the
   [runbook](docs/runbooks/glitchtip.md#from-626-to-700) lists what to fix.
+- Images moved for the critical findings with a fix that the first scan of the pinned images
+  found (81 in 15 images): Grafana 13.2.3 -> 13.2.7 (brotli), Infisical v0.166.3 -> v0.167.14
+  (handlebars, proxy-addr, brotli), mcp-victoriametrics v1.20.2 -> v1.22.0 (OpenSSL), Python
+  3.13.16 -> 3.13.18 on both its alpine3.23 and slim images (the certifi that pip carries),
+  Renovate 44.149.0 -> 44.264.1 (56 kernel CVEs on the `linux-libc-dev` headers), rest-server
+  0.14.0 -> 0.15.0 (Go, OpenSSL and `htpasswd`), each pinned by the digest of its multi-arch
+  index. rest-server 0.15.0 answers a rejected request with a `WWW-Authenticate` header; its
+  healthcheck still waits for the 401. The findings no release fixes yet are waived in
+  `ci/image_vulns_waivers.json`, each with the reason it cannot move and an expiry: the Go of
+  gosu in every PostgreSQL image, brotli in nginx-unprivileged, certifi in GlitchTip 7.0.0,
+  the Windows-only cross-spawn advisory in Renovate and Infisical, websocket-driver in
+  Infisical and the Go of the docker CLI in Renovate.
+- Renovate opens a vulnerability fix, from a GitHub alert or OSV, at once with the label
+  `security`, outside the weekly schedule and without the 14-day `minimumReleaseAge`.
 
 ### Fixed
 

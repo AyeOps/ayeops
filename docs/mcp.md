@@ -315,7 +315,7 @@ with every variable of `aye permissions` set in the environment and in a `.env` 
 look for them in the file.
 
 **Served by a stdlib server.** `mcp-catalog` runs `catalog_server.py` from the module's
-`files/`, one Python file on the standard library alone, on `python:3.13.16-alpine3.23`
+`files/`, one Python file on the standard library alone, on `python:3.13.18-alpine3.23`
 (amd64 and arm64) as user 65534 with a read-only root, no capability and the two files mounted
 read-only. It speaks MCP's streamable HTTP in its stateless form: `POST /mcp` with one JSON-RPC
 message or a batch, answered as `application/json` (a notification gets `202`), `initialize`
