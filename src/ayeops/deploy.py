@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import io
 import json
 import re
@@ -125,9 +126,12 @@ def host_files(tree: dict[str, str], host: str) -> dict[str, str]:
 def tarball(files: dict[str, str]) -> bytes:
     buffer = io.BytesIO()
     entries = {**files, INDEX: "".join(f"{path}\n" for path in sorted(files))}
-    with tarfile.open(fileobj=buffer, mode="w:gz", format=tarfile.PAX_FORMAT) as archive:
+    with (
+        gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as packed,
+        tarfile.open(fileobj=packed, mode="w") as archive,
+    ):
         for path, text in sorted(entries.items()):
-            data = text.encode("utf-8")
+            data = text.encode()
             info = tarfile.TarInfo(path)
             info.size = len(data)
             info.mode = 0o755 if path.endswith(EXECUTABLE) else 0o644
