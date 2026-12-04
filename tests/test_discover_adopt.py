@@ -71,7 +71,7 @@ def test_the_adopted_manifest_passes_the_check_with_one_warning_per_waiver(
     report: dict[str, Any], tmp_path: Path, modules: dict[str, Module]
 ) -> None:
     manifest = written(adopt(report, modules, TODAY), tmp_path / "adopt")
-    assert check_once(manifest, modules) == []
+    assert check_once(manifest, modules, TODAY) == []
     warnings = check_warnings(manifest, TODAY, modules)
     assert sorted((w.path, w.rule) for w in warnings) == sorted(
         [(f"services.{name}.metrics.none", "service-metrics") for name in RUNNING]
@@ -189,7 +189,7 @@ def test_observe_enables_only_exporters_whose_ports_and_names_are_free(
     )
     assert "module disk-forecast left off: needs node, which is off" in adoption.notes
     manifest = written(adoption, tmp_path / "adopt")
-    assert check_once(manifest, modules) == []
+    assert check_once(manifest, modules, TODAY) == []
     compose = FleetRender(manifest, modules).compose(HOST)
     assert takeover(report, compose, remote_dir(HOST)) == []
     changes = first_deploy(manifest, modules, HOST)
@@ -212,7 +212,7 @@ def test_observe_leaves_off_a_module_whose_container_name_exists_and_those_that_
     assert all("metrics" not in modules[name].requires for name in chosen)
     assert "module metrics left off: the container name of vmagent is taken" in adoption.notes
     manifest = written(adoption, tmp_path / "adopt")
-    assert check_once(manifest, modules) == []
+    assert check_once(manifest, modules, TODAY) == []
     assert takeover(report, FleetRender(manifest, modules).compose(HOST), remote_dir(HOST)) == []
 
 
