@@ -180,8 +180,11 @@ mutmut cannot switch its mutants on.
 
 ### What else CI runs
 
-CI also scans the whole git history for secrets: the `secrets` job of `ci.yml` runs gitleaks,
-the release binary checked against its pinned SHA-256, so the runner needs no Docker access.
+CI also scans the git history for secrets: the `secrets` job of `ci.yml` runs gitleaks, the
+release binary checked against its pinned SHA-256, so the runner needs no Docker access. It
+reads the whole history of the commit it checked out, `main` and the pull request's own
+commits, and not the other branches of the repository: a finding on one branch does not fail
+the pull requests of the others.
 The `compose` job runs `docker compose config` on every rendered host and checks that every
 image of `examples/rendered` is published for `linux/amd64` and `linux/arm64`. The
 `image-tags` workflow runs `ci/image_digest.py --check`: on a pull request or a push to `main`

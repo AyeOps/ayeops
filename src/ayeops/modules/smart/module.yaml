@@ -5,6 +5,7 @@ requires:
 defaults:
   interval: 60s
   devices: []
+  ignore_temperature: []
   expose: []
   resources: {}
 settings_schema:
@@ -19,6 +20,11 @@ settings_schema:
       items:
         type: string
         pattern: "^/dev/[a-zA-Z0-9/_-]+$"
+    ignore_temperature:
+      type: array
+      items:
+        type: string
+        pattern: "^[a-zA-Z0-9_-]+$"
     expose:
       type: array
       items:
@@ -28,15 +34,15 @@ services:
     description: Runs smartctl against every drive of the host and exposes SMART health, attributes, NVMe wear and temperature.
     memory: 64m
     cpus: 0.1
-    metrics: [smartctl_device_smart_status, smartctl_device_attribute, smartctl_device_percentage_used, smartctl_device_temperature]
-    alerts: [target-down, smart-failing, smart-sectors-growing, nvme-wear, disk-temperature-high]
+    metrics: [smartctl_device_smart_status, smartctl_device_critical_warning, smartctl_device_attribute, smartctl_device_percentage_used, smartctl_device_temperature]
+    alerts: [target-down, smart-failing, smart-sectors-growing, nvme-wear, disk-temperature-high, nvme-temperature-warning]
     logs: docker
     status:
       internal: disk telemetry, not a user-facing component
 alerts:
   - name: smart-failing
     title: SMART health check failing
-    expr: smartctl_device_smart_status == bool 0
+    expr: (smartctl_device_smart_status == bool 0) unless on (host, device) (smartctl_device_critical_warning == 2) or 0 * smartctl_device_smart_status
     for: 5m
     severity: critical
     summary: "{{ .Labels.device }} on {{ .Labels.host }} fails its SMART health check"
@@ -58,10 +64,17 @@ alerts:
     runbook: nvme-wear
   - name: disk-temperature-high
     title: Drive above 60 °C
-    expr: smartctl_device_temperature{temperature_type="current"} > bool 60
+    expr: smartctl_device_temperature{temperature_type="current", temperature_sensor!="ignored"} > bool 60
     for: 15m
     severity: warning
     summary: "{{ .Labels.device }} on {{ .Labels.host }} has been above 60 °C for 15 minutes"
     runbook: disk-temperature-high
+  - name: nvme-temperature-warning
+    title: NVMe temperature warning
+    expr: floor(smartctl_device_critical_warning{temperature_sensor!="ignored"} / 2) % 2 == bool 1
+    for: 1h
+    severity: info
+    summary: "{{ .Labels.device }} on {{ .Labels.host }} has raised its own temperature warning for an hour"
+    runbook: nvme-temperature-warning
 dashboards: []
 files: []

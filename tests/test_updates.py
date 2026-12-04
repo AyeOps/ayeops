@@ -620,7 +620,7 @@ def test_the_workflow_image_regex_reads_every_digest_pinned_image_whole() -> Non
     assert f"{found['depName']}:{found['currentValue']}" == "ghcr.io/example/tool:v1.2.3"
 
 
-def test_the_secret_scan_runs_a_pinned_gitleaks_over_the_whole_history() -> None:
+def test_the_secret_scan_runs_a_pinned_gitleaks_over_the_history_of_its_own_commit() -> None:
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     job = ci.split("\n  secrets:\n", 1)[1].split("\n\n", 1)[0]
     assert "fetch-depth: 0" in job
@@ -629,6 +629,7 @@ def test_the_secret_scan_runs_a_pinned_gitleaks_over_the_whole_history() -> None
     assert re.search(r"GITLEAKS_SHA256_ARM64: [0-9a-f]{64}\n", job)
     assert "sha256sum -c -" in job and "docker" not in job
     assert "--config .gitleaks.toml" in job and "--redact" in job
+    assert '--log-opts="--full-history HEAD"' in job
 
 
 def test_the_renovate_image_is_pinned_and_rendered_in_the_example() -> None:

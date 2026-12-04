@@ -13,8 +13,18 @@ tagged.
 
 ## [Unreleased]
 
+### Added
+
+- `nvme-temperature-warning` (info, 1h): bit 1 of the NVMe critical warning, the drive's own
+  over- or under-temperature warning.
+- `ignore_temperature` of the `smart` module: `device` labels whose temperature sensor reads
+  wrong; `disk-temperature-high` and `nvme-temperature-warning` skip them.
+
 ### Changed
 
+- `smart-failing` no longer pages on an NVMe drive whose only critical warning is the
+  temperature bit (`smartctl_device_critical_warning == 2`); a sensor reading below 0 °C raised
+  it 18 times in 7 days on a healthy drive (#23). The other bits still page critical.
 - Images: Alloy v1.21.3 -> v1.22.0, busybox 1.37.0-musl -> 1.38.0-musl, diun 4.33.1 -> 4.34.0,
   mcp-grafana 2.1.1 -> 2.3.0, node-exporter v1.12.1 -> v1.13.1, nvidia_gpu_exporter 1.16.0 ->
   1.19.0, restic 0.19.1 -> 0.20.0, Trivy 0.76.1 -> 0.76.2, valkey 9.1.3 -> 9.2.0, each pinned by
