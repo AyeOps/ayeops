@@ -57,9 +57,9 @@ the major the database runs now.
    The dump comes from the old major's `pg_dump`. That loads into a newer server as long as
    `standard_conforming_strings` is on, the default the modules keep; dumps made with it off do
    not load properly into PostgreSQL 19.
-3. Stop the database and its dump, and set the old cluster aside on the volume. The new image
-   looks for old clusters in `/var/lib/postgresql/*/docker`, so the directory is renamed, not
-   moved:
+3. Stop the database and its dump service, and set the old cluster aside on the volume. The
+   new image looks for old clusters in `/var/lib/postgresql/*/docker`, so it is the `docker`
+   directory that gets another name:
 
    ```sh
    docker compose stop infisical-backup infisical-db
@@ -113,8 +113,8 @@ need when they move to 19:
   must be doubled to give the capacity it gave before. `glitchtip-db` runs with
   `max_locks_per_transaction=512`, as GlitchTip asks, so it becomes `1024` in the change that
   moves it to 19. The other two keep the default, which 19 raises from 64 to 128 itself.
-- Dumps made by `pg_dump` before 19 with `standard_conforming_strings` off do not load into 19
-  (step 2 above).
+- Dumps made by a `pg_dump` older than 19 with `standard_conforming_strings` off do not load
+  properly into 19 (step 2 above).
 
 The [restore drill](../modules.md#restore-drill) already offers `version: 19`; a drill of
 dumps from an 18 database stays on 18 until the database moves.
