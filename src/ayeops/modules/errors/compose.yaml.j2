@@ -1,6 +1,16 @@
 {% if settings.provider == "glitchtip" %}
 {% set site = settings.url.split("://")[1] %}
-{% macro app_environment() %}
+services:
+  glitchtip:
+    image: glitchtip/glitchtip:7.0.0@sha256:c245745b4179667da3aebd73fb8d4f1fd918f7d68ba07d1fd73ea688933b6e01
+{% set auth = modules.get("auth") %}
+{% set google = auth and auth.provider == "google" %}
+    command: ["sh", "-c", "python manage.py init_database{{ ' && python manage.py shell --no-imports < /code/google_app.py' if google }} && exec ./bin/start.sh"]
+    hostname: glitchtip
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      SKIP_INIT: "true"
       DATABASE_URL: "postgres://glitchtip:${AYE_ERRORS_DB_PASSWORD:?set AYE_ERRORS_DB_PASSWORD}@glitchtip-db:5432/glitchtip"
       VALKEY_URL: "redis://:${AYE_ERRORS_CACHE_PASSWORD:?set AYE_ERRORS_CACHE_PASSWORD}@glitchtip-cache:6379/0"
       SECRET_KEY: "${AYE_ERRORS_SECRET_KEY:?set AYE_ERRORS_SECRET_KEY}"
@@ -27,18 +37,6 @@
       EMAIL_USE_SSL: {{ (mail.tls == "tls") | string | lower | tojson }}
       DEFAULT_FROM_EMAIL: {{ mail.from | tojson }}
 {% endif %}
-{% endmacro %}
-services:
-  glitchtip:
-    image: glitchtip/glitchtip:7.0.0@sha256:c245745b4179667da3aebd73fb8d4f1fd918f7d68ba07d1fd73ea688933b6e01
-{% set auth = modules.get("auth") %}
-{% set google = auth and auth.provider == "google" %}
-    command: ["sh", "-c", "python manage.py migrate --no-input --skip-checks && python manage.py maintain_partitions && python manage.py createcachetable{{ ' && python manage.py shell --no-imports < /code/google_app.py' if google }} && exec ./bin/run-web.sh"]
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    environment:
-      SERVER_ROLE: web
-{{ app_environment() }}
 {% if google %}
       AYE_AUTH_CLIENT_ID: "${AYE_AUTH_CLIENT_ID:?set AYE_AUTH_CLIENT_ID}"
       AYE_AUTH_CLIENT_SECRET: "${AYE_AUTH_CLIENT_SECRET:?set AYE_AUTH_CLIENT_SECRET}"
@@ -60,24 +58,6 @@ services:
       timeout: 10s
       retries: 5
       start_period: 300s
-  glitchtip-worker:
-    image: glitchtip/glitchtip:7.0.0@sha256:c245745b4179667da3aebd73fb8d4f1fd918f7d68ba07d1fd73ea688933b6e01
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    environment:
-      SERVER_ROLE: worker
-{{ app_environment() }}
-    volumes:
-      - "./errors/ayeops_settings.py:/code/ayeops_settings.py:ro"
-    depends_on:
-      glitchtip:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "grep -qs runworker /proc/1/cmdline"]
-      interval: 60s
-      timeout: 5s
-      retries: 3
-      start_period: 60s
   glitchtip-db:
     image: postgres:18.6-alpine3.24@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
     command: ["postgres", "-c", "shared_buffers=96MB", "-c", "max_connections=60", "-c", "max_locks_per_transaction=512"]
