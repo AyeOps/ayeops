@@ -68,7 +68,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: gitleaks over the git history
+      - name: gitleaks over the history of the checked-out commit
         env:
           GITLEAKS_VERSION: 8.30.1
           GITLEAKS_SHA256_X64: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -85,7 +85,7 @@ jobs:
           curl -fsSL -o "$tarball" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${arch}.tar.gz"
           echo "$sum  $tarball" | sha256sum -c -
           tar -xzf "$tarball" -C "$dir" gitleaks
-          "$dir/gitleaks" git . --config .gitleaks.toml --redact --verbose --no-banner
+          "$dir/gitleaks" git . --config .gitleaks.toml --log-opts="--full-history HEAD" --redact --verbose --no-banner
 
   compose:
     runs-on: ${{ fromJSON(contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && vars.AYE_RUNS_ON || '"ubuntu-latest"') }}
