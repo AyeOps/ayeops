@@ -13,6 +13,12 @@ tagged.
 
 ## [Unreleased]
 
+### Fixed
+
+- `aye deploy`: the tarball the `swap` step sends is the same bytes for the same render. Its gzip
+  header carried the time of the deploy, so two deploys of one render sent different archives;
+  the header now holds no time ([deploy](docs/deploy.md)).
+
 ## [0.4.0] - 2026-11-26
 
 ### Added
