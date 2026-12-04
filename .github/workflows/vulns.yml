@@ -1,0 +1,95 @@
+name: vulns
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "uv.lock"
+      - "pyproject.toml"
+      - "cloud/status/package.json"
+      - "cloud/status/package-lock.json"
+      - "src/ayeops/modules/*/compose.yaml.j2"
+      - "ci/image_digest.py"
+      - "ci/image_vulns.py"
+      - "ci/image_vulns_waivers.json"
+      - ".github/workflows/vulns.yml"
+  pull_request:
+    paths:
+      - "uv.lock"
+      - "pyproject.toml"
+      - "cloud/status/package.json"
+      - "cloud/status/package-lock.json"
+      - "src/ayeops/modules/*/compose.yaml.j2"
+      - "ci/image_digest.py"
+      - "ci/image_vulns.py"
+      - "ci/image_vulns_waivers.json"
+      - ".github/workflows/vulns.yml"
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vulns-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ${{ fromJSON(contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && vars.AYE_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: pip-audit over every package of uv.lock
+        run: |
+          uv export --frozen --no-emit-project --all-groups --format requirements.txt --output-file "$RUNNER_TEMP/requirements.txt"
+          uvx pip-audit==2.10.1 --requirement "$RUNNER_TEMP/requirements.txt" --require-hashes --disable-pip --progress-spinner off
+
+  npm:
+    runs-on: ${{ fromJSON(contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && vars.AYE_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: cloud/status
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      - name: npm audit over package-lock.json, dev dependencies included
+        run: npm audit --audit-level=high
+
+  images:
+    runs-on: ${{ fromJSON(contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && vars.AYE_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Trivy over the images the built-in modules pin
+        env:
+          TRIVY: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set --
+          for file in src/ayeops/modules/*/compose.yaml.j2; do
+            set -- "$@" --file "$file"
+          done
+          images=$(uv run --no-project python -I ci/image_digest.py --list "$@")
+          mkdir -p "$RUNNER_TEMP/trivy"
+          uv run --no-project python -I ci/image_vulns.py --trivy "$TRIVY" --waivers ci/image_vulns_waivers.json --cache "$RUNNER_TEMP/trivy" --shard "$SHARD/4" --summary "$GITHUB_STEP_SUMMARY" $images

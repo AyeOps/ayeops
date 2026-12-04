@@ -10,6 +10,13 @@
   "prHourlyLimit": 0,
   "prConcurrentLimit": 10,
   "labels": ["dependencies"],
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "description": "A fix for a known vulnerability, from a GitHub alert or OSV, skips the weekly schedule and the two-week wait and comes in its own pull request",
+    "labels": ["dependencies", "security"],
+    "schedule": ["at any time"],
+    "minimumReleaseAge": "0 days"
+  },
   "customManagers": [
     {
       "customType": "regex",
