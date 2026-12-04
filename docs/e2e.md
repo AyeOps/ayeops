@@ -96,7 +96,7 @@ daemon; `offline` is rendered and validated only.
 
 | Host | Modules | Started |
 |---|---|---|
-| `central` | metrics server with `backup: true`, logs server, node, probes, grafana, checks, ingress, auth, portal, objectstore, secrets, backups | everything |
+| `central` | metrics server with `backup: true`, logs server, node, probes, grafana, checks, ingress, auth, portal, objectstore, secrets, backups, errors | everything |
 | `edge` | metrics agent, logs agent, node, containers, disk-forecast, network, offsite, hygiene (`dry_run`) | everything |
 | `offline` | metrics agent, cloudflare, smart, gpu | `docker compose config -q` only |
 
@@ -129,6 +129,10 @@ rule, dashboard or datasource is covered without touching the test.
   that uid as `unmanaged`, `aye dashboards pull -o <tmp>` writes it without `id` and `version`
   and a second pull leaves it `unchanged`; the dashboard is deleted again.
 - Loki returns a line pushed to it, and holds container logs from every host that runs Alloy.
+- Errors: GlitchTip runs its migrations and the Google app step and turns healthy; an event
+  sent to `/api/<project>/store/` of a project made with `manage.py shell` becomes an issue,
+  which only the task worker inside the `glitchtip` process writes, so the run proves that
+  GlitchTip's one process serves and works its queue.
 - Offsite: the agent made a snapshot of `/tmp/aye-e2e-backups/e2e.dump` in Garage on `central`,
   its restore test passed, and `restic dump latest` gives back the same bytes.
 - Metrics store backup: two minutes after the start `victoriametrics-backup` archived a
