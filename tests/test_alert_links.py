@@ -230,6 +230,15 @@ def test_explicit_module_mappings_reach_the_rendered_rules(
     assert (probe[DASHBOARD_UID], probe[PANEL_ID]) == ("ayeops-probes", "1")
 
 
+def test_both_smart_health_alerts_link_to_the_smart_health_panel_that_draws_them(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    rules = rules_of(rendered(data, modules))
+    for uid in ("aye-smart-failing", "aye-nvme-temperature-warning"):
+        annotations = rules[uid]["annotations"]
+        assert (annotations[DASHBOARD_UID], annotations[PANEL_ID]) == ("ayeops-host", "29")
+
+
 def test_a_service_alert_links_to_a_dashboard_its_metric_is_drawn_on(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:

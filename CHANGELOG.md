@@ -75,6 +75,11 @@ tagged.
   Infisical and the Go of the docker CLI in Renovate.
 - Renovate opens a vulnerability fix, from a GitHub alert or OSV, at once with the label
   `security`, outside the weekly schedule and without the 14-day `minimumReleaseAge`.
+- The portal's Disks block and the SMART health panel of `AyeOps / Hosts` agree with that
+  alert: a drive whose health check fails only on the temperature bit shows a yellow
+  «temperature warning» (orange on the panel) instead of a red «failing». The portal now reads
+  a drive's health through the `smart-failing` and `nvme-temperature-warning` expressions of
+  the catalog, and both alerts link to the SMART health panel.
 
 ### Fixed
 

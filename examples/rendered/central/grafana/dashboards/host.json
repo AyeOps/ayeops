@@ -1072,6 +1072,11 @@
                   "color": "green",
                   "index": 1,
                   "text": "Passed"
+                },
+                "2": {
+                  "color": "orange",
+                  "index": 2,
+                  "text": "Temperature warning"
                 }
               },
               "type": "value"
@@ -1098,7 +1103,7 @@
             "type": "prometheus",
             "uid": "victoriametrics"
           },
-          "expr": "smartctl_device_smart_status{host=~\"$host\"}",
+          "expr": "smartctl_device_smart_status{host=~\"$host\"} + 2 * ((smartctl_device_smart_status{host=~\"$host\"} == bool 0) and on (host, device) (smartctl_device_critical_warning{host=~\"$host\"} == 2) or 0 * smartctl_device_smart_status{host=~\"$host\"})",
           "legendFormat": "{{device}}",
           "refId": "A"
         }
