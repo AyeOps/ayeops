@@ -24,9 +24,7 @@ LOOP = MODULE / "files" / "vulns_loop.sh"
 FIXTURES = ROOT / "tests" / "fixtures" / "vulns"
 DEBIAN = FIXTURES / "trivy-debian-buster.json"
 ALPINE = FIXTURES / "trivy-alpine-39.json"
-TRIVY = (
-    "aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c"
-)
+TRIVY = pinned("vulns", "aquasec/trivy")
 
 
 def load_agent() -> ModuleType:
@@ -606,7 +604,7 @@ def test_the_agent_gets_every_image_the_host_project_runs(
     rendered = services(data, modules)
     images = images_of(rendered)
     assert images == sorted({service["image"] for service in rendered.values()})
-    assert TRIVY in images
+    assert TRIVY in {image.split("@", 1)[0] for image in images}
     assert pinned("vulns", "python") in {image.split("@", 1)[0] for image in images}
 
 
@@ -628,7 +626,7 @@ def test_exclude_drops_an_exact_reference_or_every_tag_of_a_name(
     images = images_of(rendered)
     assert "nginx:1.29.2-alpine" not in images
     assert not any(image.startswith("python:") for image in images)
-    assert TRIVY in images
+    assert TRIVY in {image.split("@", 1)[0] for image in images}
 
 
 def test_scanned_images_skip_variables_stopped_services_and_missing_files(
@@ -776,7 +774,7 @@ def test_trivy_is_pinned_to_an_exact_version_and_its_index_digest(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
     rendered = services(data, modules)
-    assert rendered["vulns"]["image"] == TRIVY
+    assert tag_of(rendered["vulns"]["image"]) == TRIVY
     assert tag_of(rendered["vulns-agent"]["image"]) == pinned("vulns", "python")
     proxy = pinned("vulns", "tecnativa/docker-socket-proxy")
     assert tag_of(rendered["vulns-proxy"]["image"]) == proxy

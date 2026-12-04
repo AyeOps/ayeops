@@ -25,9 +25,16 @@ tagged.
 - `smart-failing` no longer pages on an NVMe drive whose only critical warning is the
   temperature bit (`smartctl_device_critical_warning == 2`); a sensor reading below 0 °C raised
   it 18 times in 7 days on a healthy drive (#23). The other bits still page critical.
+- Images: Alloy v1.21.3 -> v1.22.0, busybox 1.37.0-musl -> 1.38.0-musl, diun 4.33.1 -> 4.34.0,
+  mcp-grafana 2.1.1 -> 2.3.0, node-exporter v1.12.1 -> v1.13.1, nvidia_gpu_exporter 1.16.0 ->
+  1.19.0, restic 0.19.1 -> 0.20.0, Trivy 0.76.1 -> 0.76.2, valkey 9.1.3 -> 9.2.0, each pinned by
+  the digest of its multi-arch index.
 
 ### Fixed
 
+- `aye deploy`: the tarball the `swap` step sends is the same bytes for the same render. Its gzip
+  header carried the time of the deploy, so two deploys of one render sent different archives;
+  the header now holds no time ([deploy](docs/deploy.md)).
 - Healthchecks no longer start a second Python interpreter inside a small CPU limit, where
   importing `urllib.request` took 4 to 6 s of the 10 s timeout at 0.1 CPU (#25). The `/health`
   checks of `ai-usage-exporter`, `cloudflare-exporter`, `github-exporter`, `incidents-agent`,
