@@ -222,7 +222,13 @@ repository ships and runs:
   with Trivy, in four slices that run side by side.
 - `codeql` runs CodeQL over the Python, the TypeScript and JavaScript and the workflows on a
   push to `main`, on a pull request and every week; its job is the only one that may upload to
-  code scanning (`security-events: write`).
+  code scanning (`security-events: write`). `.github/codeql/codeql-config.yml` leaves out
+  `examples/rendered`, a generated copy of the module scripts and portal pages whose sources
+  under `src/` are scanned, and the tests (`tests/`, `cloud/status/test/`): they run only in CI
+  and on contributors' machines, where a pull request runs its own code anyway, and the first
+  scan found nothing there but assertions on URLs and fingerprints and TLS clients of local test
+  servers. An alert that is by design is dismissed with its reason in code scanning, not with a
+  comment in the code.
 - `dependency-review` fails a pull request that adds a dependency with a known vulnerability of
   high or critical severity, as GitHub's dependency graph of the repository sees it (the
   actions of the workflows included).

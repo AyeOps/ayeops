@@ -540,6 +540,7 @@ def query_fetch(url: str, timeout: float) -> tuple[int, bytes]:
 
 def certificate_expiry(host: str, port: int, timeout: float) -> float:
     context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     raw = socket.create_connection((host, port), timeout=timeout)
     try:
         with context.wrap_socket(raw, server_hostname=host) as tls:

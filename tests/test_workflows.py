@@ -339,6 +339,7 @@ def test_every_workflow_reads_the_repository_only_unless_a_job_says_more() -> No
 
 
 CODEQL = ROOT / ".github" / "workflows" / "codeql.yml"
+CODEQL_CONFIG = ROOT / ".github" / "codeql" / "codeql-config.yml"
 CODEQL_ACTION = re.compile(r"uses: github/codeql-action/(init|analyze)@([0-9a-f]{40}) # (v\d+\S*)")
 
 
@@ -357,9 +358,26 @@ def test_codeql_scans_python_typescript_and_the_workflows_on_main_pulls_and_week
         "github/codeql-action/init",
         "github/codeql-action/analyze",
     ]
-    assert job["steps"][1]["with"] == {"languages": "${{ matrix.language }}", "build-mode": "none"}
+    assert job["steps"][1]["with"] == {
+        "languages": "${{ matrix.language }}",
+        "build-mode": "none",
+        "config-file": "./.github/codeql/codeql-config.yml",
+    }
     pins = CODEQL_ACTION.findall(CODEQL.read_text(encoding="utf-8"))
     assert len(pins) == 2 and len({(sha, tag) for _, sha, tag in pins}) == 1
+
+
+def test_codeql_skips_only_the_rendered_example_and_the_tests() -> None:
+    config = load(CODEQL_CONFIG)
+    assert config == {
+        "name": "ayeops",
+        "paths-ignore": ["examples/rendered/**", "tests/**", "cloud/status/test/**"],
+    }
+    for pattern in config["paths-ignore"]:
+        assert any((ROOT / pattern.removesuffix("/**")).iterdir()), pattern
+    ignored = [pattern.removesuffix("**") for pattern in config["paths-ignore"]]
+    for shipped in ("src/ayeops/", "ci/", "cloud/status/src/", ".github/workflows/"):
+        assert not any(shipped.startswith(prefix) for prefix in ignored), shipped
 
 
 def test_only_the_codeql_job_may_upload_security_events() -> None:

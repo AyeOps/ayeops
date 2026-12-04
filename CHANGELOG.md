@@ -93,6 +93,17 @@ tagged.
 - `offsite`: the restore drill switches to the `postgres` user with `gosu` instead of
   `su-exec`. The official images ship `su-exec` only as a link to `gosu` up to 16 and not at
   all from 17 on, so a drill with `version` 17 or 18 failed at `initdb` on every run.
+- Portal: a services link whose hash names a method every JavaScript object has, such as
+  `services.html#filter=valueOf`, no longer stops the quick filters with a `TypeError`;
+  `constructor` no longer passes for a filter that shows every card. The filters are a `Map`,
+  and a name that is not one of them falls back to `all`.
+
+### Security
+
+- `sentinel`: the `tls` check sets its minimum to TLS 1.2 itself instead of relying on the
+  default of the Python in its image, which is the same today.
+- CodeQL leaves out the tests and the generated `examples/rendered`, whose sources it scans
+  under `src/` ([CONTRIBUTING](CONTRIBUTING.md#known-vulnerabilities)).
 
 ## [0.4.0] - 2026-11-26
 

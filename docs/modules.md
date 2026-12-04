@@ -1470,7 +1470,7 @@ An entry with a known name changes that check (`{name: samples, max_age_seconds:
 |---|---|---|
 | `http` | `url`, optional `contains` | 2xx without following redirects, the body contains `contains`; a redirect to a sign-in page is a failure |
 | `fresh` | `url` of `/api/v1/query`, optional `query`, `max_age_seconds` | the query returns a number at most `max_age_seconds` |
-| `tls` | `host`, optional `port` (443), `min_days` (7) | the certificate verifies and is valid for at least `min_days` |
+| `tls` | `host`, optional `port` (443), `min_days` (7) | a TLS 1.2 or newer handshake succeeds, the certificate verifies and is valid for at least `min_days` |
 
 A watched host without Grafana or a metrics server has no defaults and needs `checks` (rule
 `sentinel-checks`). The Traefik certificate is not checked by default, since the HTTPS

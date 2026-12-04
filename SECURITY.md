@@ -55,7 +55,8 @@ advisories) in what it ships:
   finding we cannot fix yet, because the upstream image has no release with the fix, is waived
   in `ci/image_vulns_waivers.json` with a reason and for at most 90 days;
 - CodeQL scans the Python, the TypeScript and the workflows on every pull request, on `main` and
-  weekly, and a dependency review fails a pull request that adds a dependency with a high or
+  weekly, all but the tests and the rendered example, a generated copy of the module files it
+  already scans; a dependency review fails a pull request that adds a dependency with a high or
   critical advisory;
 - Renovate opens a fix for a vulnerable dependency as soon as GitHub or OSV knows of one,
   outside its weekly schedule and two-week wait, labelled `security`; Dependabot alerts and
