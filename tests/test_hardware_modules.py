@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -121,6 +123,38 @@ def test_temperature_alerts_skip_a_drive_whose_sensor_is_ignored_and_smart_faili
     for name in ("disk-temperature-high", "nvme-temperature-warning"):
         assert 'temperature_sensor!="ignored"' in smart_alert(modules, name)["expr"]
     assert "temperature_sensor" not in smart_alert(modules, "smart-failing")["expr"]
+
+
+def smart_health_panel() -> dict[str, Any]:
+    board = json.loads((MODULES_DIR / "node" / "dashboards" / "host.json").read_text("utf-8"))
+    (panel,) = [panel for panel in board["panels"] if panel["id"] == 29]
+    return cast(dict[str, Any], panel)
+
+
+def test_the_smart_health_panel_sets_apart_the_warning_smart_failing_leaves_out(
+    modules: dict[str, Module],
+) -> None:
+    left_out = re.search(
+        r"\(smartctl_device_critical_warning == ([0-9]+)\)",
+        smart_alert(modules, "smart-failing")["expr"],
+    )
+    assert left_out
+    panel = smart_health_panel()
+    (target,) = panel["targets"]
+    assert target["expr"] == (
+        'smartctl_device_smart_status{host=~"$host"} + 2 * ((smartctl_device_smart_status'
+        '{host=~"$host"} == bool 0) and on (host, device) (smartctl_device_critical_warning'
+        f'{{host=~"$host"}} == {left_out.group(1)}) or 0 * smartctl_device_smart_status'
+        '{host=~"$host"})'
+    )
+    (mapping,) = panel["fieldConfig"]["defaults"]["mappings"]
+    options = mapping["options"].items()
+    shown = {value: (item["color"], item["text"]["en"]) for value, item in options}
+    assert shown == {
+        "0": ("red", "Failing"),
+        "1": ("green", "Passed"),
+        "2": ("orange", "Temperature warning"),
+    }
 
 
 def test_a_drive_with_an_ignored_temperature_sensor_is_labelled_at_scrape(

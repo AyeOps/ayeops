@@ -281,6 +281,7 @@ STRINGS: dict[str, Text] = {
     "js.smart": {"en": "SMART", "uk": "SMART"},
     "js.smart.ok": {"en": "healthy", "uk": "справний"},
     "js.smart.failing": {"en": "failing", "uk": "збій"},
+    "js.smart.heat": {"en": "temperature warning", "uk": "попередження про температуру"},
     "js.smart.reallocated": {"en": "reallocated {n}", "uk": "перепризначено {n}"},
     "js.smart.pending": {"en": "pending {n}", "uk": "очікують {n}"},
     "js.smart.growing": {"en": "growing", "uk": "зростає"},

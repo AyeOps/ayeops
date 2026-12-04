@@ -3538,6 +3538,8 @@ groups:
     title: Drive above 60 °C
     uid: aye-disk-temperature-high
   - annotations:
+      __dashboardUid__: ayeops-host
+      __panelId__: '29'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/nvme-temperature-warning.md
       summary: '{{ .Labels.device }} on {{ .Labels.host }} has raised its own temperature warning for an hour'
     condition: C

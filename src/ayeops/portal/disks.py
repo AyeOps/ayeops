@@ -9,6 +9,7 @@ COMPARISON = re.compile(r"[<>]=?\s*bool\s+([0-9]+(?:\.[0-9]+)?)")
 WINDOW = re.compile(r"\[([0-9]+[smhdw])\]")
 FSTYPE = re.compile(r'fstype!~"[^"]*"')
 ATTRIBUTES = re.compile(r'attribute_name=~"([^"]*)"')
+SMART_SERIES = re.compile(r"\b(smartctl_\w+)(?:\{([^{}]*)\})?")
 DAYS_WARN = 14
 DAYS_CRIT = 3
 TREND_SECONDS = 30 * 86400
@@ -20,6 +21,8 @@ FORECAST = "disk-full-forecast"
 SECTORS = "smart-sectors-growing"
 WEAR = "nvme-wear"
 HEAT = "disk-temperature-high"
+FAILING = "smart-failing"
+HEAT_WARNING = "nvme-temperature-warning"
 ROOT = 'mountpoint="/"'
 
 
@@ -64,6 +67,10 @@ def matchers(hosts: list[str], *extra: str | None) -> str:
     return "{" + ",".join([*found, f'host=~"{"|".join(hosts)}"']) + "}"
 
 
+def scoped(expr: str, hosts: list[str]) -> str:
+    return SMART_SERIES.sub(lambda found: found.group(1) + matchers(hosts, found.group(2)), expr)
+
+
 def days_left(where: str, window: str, by: str) -> str:
     avail = f"node_filesystem_avail_bytes{where}"
     trend = f"{avail}[{window}]"
@@ -91,18 +98,17 @@ def disk_queries(
     if smart:
         sectors = catalog_expr(modules, SECTORS)
         names = attribute_names(sectors)
-        attribute = matchers(
-            smart, f'attribute_name=~"{names}"' if names else None, 'attribute_value_type="raw"'
-        )
-        found["smart_status"] = (
-            f"max by (host, device) (smartctl_device_smart_status{matchers(smart)})"
-        )
+        for key, name in (("smart_failing", FAILING), ("smart_heat", HEAT_WARNING)):
+            expr = catalog_expr(modules, name)
+            if expr:
+                found[key] = f"max by (host, device) ({scoped(expr, smart)})"
         found["smart_wear"] = (
             f"max by (host, device) (smartctl_device_percentage_used{matchers(smart)})"
         )
         current = matchers(smart, 'temperature_type="current"')
         found["smart_temp"] = f"max by (host, device) (smartctl_device_temperature{current})"
         if names:
+            attribute = matchers(smart, f'attribute_name=~"{names}"', 'attribute_value_type="raw"')
             found["smart_sectors"] = (
                 f"max by (host, device, attribute_name) (smartctl_device_attribute{attribute})"
             )

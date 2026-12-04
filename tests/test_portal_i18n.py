@@ -23,6 +23,7 @@ from ayeops.portal.disks import (
     disk_queries,
     expr_window,
     fs_matcher,
+    scoped,
 )
 from ayeops.portal.i18n import STRINGS, attrs, both, counted, i18n_json, js_strings, tr
 from ayeops.portal.pages import portal_pages
@@ -385,7 +386,8 @@ def test_disk_queries_cover_every_filesystem_forecast_and_smart(
     assert fstype in queries["fs_size"] and fstype in queries["fs_avail"]
     assert 'host=~"central|edge"' in queries["fs_size"]
     assert "[1d]" in queries["fs_days"] and 'host=~"edge"' in queries["fs_days"]
-    assert 'host=~"edge"' in queries["smart_status"]
+    assert 'host=~"edge"' in queries["smart_failing"]
+    assert 'host=~"edge"' in queries["smart_heat"]
     assert "Reallocated_Sector_Ct|Current_Pending_Sector" in queries["smart_sectors"]
     assert "increase(" in queries["smart_growth"] and "[1d]" in queries["smart_growth"]
     assert 'temperature_type="current"' in queries["smart_temp"]
@@ -451,7 +453,12 @@ def test_disk_queries_are_exact(modules: dict[str, Module]) -> None:
         f" / (predict_linear({tile}, 0) - predict_linear({tile}, 86400)))",
         "fs_days": f"min by (host, mountpoint) (node_filesystem_avail_bytes{where}"
         f" / (predict_linear({trend}, 0) - predict_linear({trend}, 86400)))",
-        "smart_status": 'max by (host, device) (smartctl_device_smart_status{host=~"b"})',
+        "smart_failing": "max by (host, device)"
+        ' ((smartctl_device_smart_status{host=~"b"} == bool 0)'
+        ' unless on (host, device) (smartctl_device_critical_warning{host=~"b"} == 2)'
+        ' or 0 * smartctl_device_smart_status{host=~"b"})',
+        "smart_heat": "max by (host, device) (floor(smartctl_device_critical_warning"
+        '{temperature_sensor!="ignored",host=~"b"} / 2) % 2 == bool 1)',
         "smart_wear": 'max by (host, device) (smartctl_device_percentage_used{host=~"b"})',
         "smart_temp": "max by (host, device) (smartctl_device_temperature"
         '{temperature_type="current",host=~"b"})',
@@ -503,4 +510,28 @@ def test_without_catalog_windows_the_forecast_and_growth_queries_drop_out(
         alert["expr"] = "x > bool 1"
     found = disk_queries(own_modules, ["a"], [], ["a"])
     assert "smart_sectors" not in found
-    assert found["smart_status"].endswith('{host=~"a"})')
+    assert found["smart_wear"].endswith('{host=~"a"})')
+
+
+def test_the_portal_reads_a_drive_s_health_through_the_alert_expressions(
+    own_modules: dict[str, Module],
+) -> None:
+    for alert in own_modules["smart"].alerts:
+        if alert["name"] == "smart-failing":
+            alert["expr"] = "smartctl_device_smart_status == bool 0"
+        if alert["name"] == "nvme-temperature-warning":
+            alert["expr"] = ""
+    found = disk_queries(own_modules, [], [], ["a"])
+    assert found["smart_failing"] == (
+        'max by (host, device) (smartctl_device_smart_status{host=~"a"} == bool 0)'
+    )
+    assert "smart_heat" not in found
+
+
+def test_scoping_narrows_every_smartctl_selector_to_the_hosts_and_keeps_its_matchers() -> None:
+    assert scoped('smartctl_a{x="1"} / smartctl_b{} + other{y="2"} + up', ["h", "k"]) == (
+        'smartctl_a{x="1",host=~"h|k"} / smartctl_b{host=~"h|k"} + other{y="2"} + up'
+    )
+    assert scoped("max_smartctl_a + smartctl_a_2", ["h"]) == (
+        'max_smartctl_a + smartctl_a_2{host=~"h"}'
+    )

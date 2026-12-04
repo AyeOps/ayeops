@@ -217,7 +217,8 @@
       found[device] = found[device] || { device, sectors: {} };
       return found[device];
     };
-    pick(data.smart_status, mine).forEach((series) => { drive(series.metric.device).ok = valueOf(series); });
+    pick(data.smart_failing, mine).forEach((series) => { drive(series.metric.device).failing = valueOf(series) > 0; });
+    pick(data.smart_heat, mine).forEach((series) => { drive(series.metric.device).heat = valueOf(series) > 0; });
     pick(data.smart_wear, mine).forEach((series) => { drive(series.metric.device).wear = valueOf(series); });
     pick(data.smart_temp, mine).forEach((series) => { drive(series.metric.device).temp = valueOf(series); });
     pick(data.smart_growth, mine).forEach((series) => { drive(series.metric.device).growth = valueOf(series); });
@@ -229,9 +230,11 @@
     const bad = Object.values(item.sectors).some((v) => v > 0);
     const growing = item.growth > 0;
     let tone = bad ? 'warn' : '';
-    if (growing || item.ok === 0) tone = 'crit';
+    if (growing || item.failing) tone = 'crit';
+    if (item.heat && !tone) tone = 'warn';
     const part = (cls, text) => parts.push('<span class="' + cls + '">' + html(text) + '</span>');
-    if (item.ok !== undefined) part(item.ok === 0 ? 'crit' : '', T('js.smart') + ' ' + T(item.ok === 0 ? 'js.smart.failing' : 'js.smart.ok'));
+    const verdict = item.failing ? ['crit', T('js.smart.failing')] : item.heat ? ['warn', T('js.smart.heat')] : ['', T('js.smart.ok')];
+    if (item.failing !== undefined) part(verdict[0], T('js.smart') + ' ' + verdict[1]);
     const reallocated = item.sectors.Reallocated_Sector_Ct;
     const pending = item.sectors.Current_Pending_Sector;
     if (reallocated !== undefined) part(reallocated > 0 ? tone : '', T('js.smart.reallocated', { n: reallocated }));
@@ -243,7 +246,7 @@
       part(worn, T('js.smart.wear', { pct: pct(item.wear) }));
     }
     if (item.temp !== undefined) {
-      const hot = level(item.temp, limits.temp_warn, null);
+      const hot = level(item.temp, limits.temp_warn, null) || (item.heat ? 'warn' : '');
       if (hot && !tone) tone = hot;
       part(hot, T('js.smart.temp', { t: Math.round(item.temp) }));
     }
