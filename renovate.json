@@ -41,8 +41,7 @@
       "enabled": false
     },
     {
-      "description": "The restore drill keeps one PostgreSQL image per major; a major bump would turn one line into another, a new major is a new line in the template",
-      "matchFileNames": ["src/ayeops/modules/objectstore/compose.yaml.j2"],
+      "description": "No PostgreSQL major in any file, the rendered example included: a database volume of one major does not start under the next, which needs pg_upgrade or a dump and restore (docs/runbooks/postgres-major-upgrade.md), a backup service stays on its database's major, and the restore drill keeps one image per major; a new major arrives as a deliberate change",
       "matchPackageNames": ["postgres"],
       "matchUpdateTypes": ["major"],
       "enabled": false

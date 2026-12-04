@@ -661,6 +661,19 @@ def test_renovate_groups_minor_and_patch_and_leaves_majors_alone() -> None:
     assert all("major" not in r["matchUpdateTypes"] for r in rules)
 
 
+def test_renovate_never_bumps_a_postgres_major_in_any_file() -> None:
+    rules = renovate_config()["packageRules"]
+    [at] = [i for i, r in enumerate(rules) if "postgres" in r.get("matchPackageNames", [])]
+    rule = rules[at]
+    assert set(rule) == {"description", "matchPackageNames", "matchUpdateTypes", "enabled"}
+    assert (rule["matchUpdateTypes"], rule["enabled"]) == (["major"], False)
+    assert not any(r.get("enabled") is True for r in rules[at + 1 :])
+    runbook = "docs/runbooks/postgres-major-upgrade.md"
+    assert runbook in rule["description"] and (ROOT / runbook).is_file()
+    pinned = [p for p in files_the_manager_reads() if "image: postgres:" in p.read_text("utf-8")]
+    assert {p.relative_to(ROOT).parts[0] for p in pinned} == {"src", "examples"}
+
+
 def documented_render_pattern() -> str:
     docs = (ROOT / "docs" / "modules.md").read_text(encoding="utf-8")
     section = docs.split("### Post-upgrade commands", 1)[1].split("\n## ", 1)[0]

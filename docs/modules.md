@@ -1791,7 +1791,8 @@ minutes), `oncall-failing` (more than two failures of one kind in 15 minutes),
 `oncall-topics-unavailable` (the ops group cannot hold the incident topics), `target-down` of
 both jobs; `ayeops_oncall_setup_ok` is 0 while the setup has not got through, and every failed
 attempt counts as `failures_total{op="setup"}`. The module does not dump the GoAlert database;
-the bridge rebuilds everything in it except the alert history.
+the bridge rebuilds everything in it except the alert history. A new PostgreSQL major for
+`goalert-db` is a [major upgrade](runbooks/postgres-major-upgrade.md) by dump and restore.
 
 ## incidents
 
@@ -2942,7 +2943,9 @@ prints such a time (`echo 20260105T0400Z`), so a run that straddles midnight UTC
 twice, the way `AYE_DRILL_CLOCK` replaces the [restore drill](#restore-drill)'s `date +%s`.
 The volume sits on the same disk:
 copy it off the host (restic, rclone) for a disaster. The [runbook](runbooks/infisical.md) has
-the first run, the migration of existing `.env` files and the restore.
+the first run, the migration of existing `.env` files and the restore. `infisical-db` and
+`infisical-backup` stay on one PostgreSQL major; a new one is a
+[major upgrade](runbooks/postgres-major-upgrade.md) by dump and restore.
 
 **Mail.** With [`mail`](manifest.md#mail) Infisical sends its sign-up codes and invitations
 through that relay: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
@@ -3175,7 +3178,9 @@ with `AYE_SMTP_USER` and `AYE_SMTP_PASSWORD`; without it, mail is off.
 
 The dump reports as the [backup job](#backups) `errors`: `backup-missing` (no
 successful dump for 26 hours, or none since the job was declared) and `backup-failed`. First
-run, the DSN, restore and upgrades: [runbook](runbooks/glitchtip.md).
+run, the DSN, restore and upgrades: [runbook](runbooks/glitchtip.md). `glitchtip-db` and
+`glitchtip-backup` stay on one PostgreSQL major; a new one is a
+[major upgrade](runbooks/postgres-major-upgrade.md) by dump and restore.
 
 ## mcp
 
@@ -3710,7 +3715,7 @@ offsite:
 | Setting | Default | Meaning |
 |---|---|---|
 | `engine` | required | `postgres`: `source` holds `pg_dump -Fc` files (`verify: pg_dump`) |
-| `version` | required | major of the drill's PostgreSQL, `14` to `18`; use the production major, a dump never restores into an older one |
+| `version` | required | major of the drill's PostgreSQL, `14` to `19`; use the production major, a dump never restores into an older one |
 | `checks` | required | one or more `{name, query}`: a `SELECT` or `WITH` with a column `value`, read-only, one statement, as for [SQL checks](checks.md); the drill passes only when every check returns a number above 0 |
 | `every_days` | `7` | days between passing drills |
 | `schedule` | `13:00` | UTC time of day the drill starts; must not hold the store's `prune_schedule` within `max_minutes` |
@@ -3739,7 +3744,8 @@ right away on the first start), the container
    than a pipe: `pg_restore` needs a seekable archive for `-j` and for items out of archive
    order, and the file is checked against the snapshot's `sha256=` tag and the `PGDMP` header
    before anything else;
-3. runs `initdb` in `/scratch` as the `postgres` user, with `listen_addresses = ''`: the
+3. runs `initdb` in `/scratch` as the `postgres` user, through the `gosu` every official
+   `postgres` image ships, with `listen_addresses = ''`: the
    server listens on a Unix socket in the scratch space only, no port, no TCP;
 4. `pg_restore --no-owner --no-privileges --exit-on-error -j <jobs>` into a database `drill`;
 5. runs every check in a read-only transaction with a statement timeout;

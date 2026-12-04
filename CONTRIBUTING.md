@@ -283,6 +283,10 @@ than its template's.
 Official images (`postgres`, `python`, `busybox`, `traefik`)
 are rebuilt under their tag when their base image gets a fix, so a moved tag is usually that;
 check the image's release notes or build history before you take the new digest.
+Renovate proposes no `postgres` major in any file: a module's database moves to a new major
+by hand, together with its backup service and a note in the changelog, since the volume of
+one major does not start under the next
+([major upgrade](docs/runbooks/postgres-major-upgrade.md)).
 
 ### Ports on 127.0.0.1
 

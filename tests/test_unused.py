@@ -30,6 +30,7 @@ SHARED_PAGES = {
     "oauth2-proxy",
     "offsite",
     "offsite-append-only",
+    "postgres-major-upgrade",
 }
 
 
