@@ -329,7 +329,7 @@ Get the pin with the read-only script, which asks the registry for the index dig
 HEAD against its pull limit) and refuses a single-platform manifest:
 
 ```sh
-uv run python -I ci/image_digest.py grafana/grafana:13.2.3
+uv run python -I ci/image_digest.py grafana/grafana:13.2.7
 uv run python -I ci/image_digest.py --write --file src/ayeops/modules/grafana/compose.yaml.j2
 uv run python -I ci/image_digest.py --check --file examples/rendered/central/compose.yaml
 ```

@@ -42,6 +42,18 @@ tagged.
   mcp-grafana 2.1.1 -> 2.3.0, node-exporter v1.12.1 -> v1.13.1, nvidia_gpu_exporter 1.16.0 ->
   1.19.0, restic 0.19.1 -> 0.20.0, Trivy 0.76.1 -> 0.76.2, valkey 9.1.3 -> 9.2.0, each pinned by
   the digest of its multi-arch index.
+- Images moved for the critical findings with a fix that the first scan of the pinned images
+  found (81 in 15 images): Grafana 13.2.3 -> 13.2.7 (brotli), Infisical v0.166.3 -> v0.167.14
+  (handlebars, proxy-addr, brotli), mcp-victoriametrics v1.20.2 -> v1.22.0 (OpenSSL), Python
+  3.13.16 -> 3.13.18 on both its alpine3.23 and slim images (the certifi that pip carries),
+  Renovate 44.149.0 -> 44.264.1 (56 kernel CVEs on the `linux-libc-dev` headers), rest-server
+  0.14.0 -> 0.15.0 (Go, OpenSSL and `htpasswd`), each pinned by the digest of its multi-arch
+  index. rest-server 0.15.0 answers a rejected request with a `WWW-Authenticate` header; its
+  healthcheck still waits for the 401. The findings no release fixes yet are waived in
+  `ci/image_vulns_waivers.json`, each with the reason it cannot move and an expiry: the Go of
+  gosu in every PostgreSQL image, brotli in nginx-unprivileged, certifi in GlitchTip 7.0.0,
+  the Windows-only cross-spawn advisory in Renovate and Infisical, websocket-driver in
+  Infisical and the Go of the docker CLI in Renovate.
 - Renovate proposes no `postgres` major in any file, the rendered example included; before,
   only the restore drill's template held them back, and a bump of `glitchtip-db`, `goalert-db`
   or `infisical-db` would have stopped the database at the next deploy: the image of a new

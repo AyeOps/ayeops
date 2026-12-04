@@ -118,7 +118,7 @@ services:
 {% endif %}
 {% if mcp.victoriametrics %}
   mcp-victoriametrics:
-    image: ghcr.io/victoriametrics/mcp-victoriametrics:v1.20.2@sha256:bcbf84f945d6efb03fb8b2d2ccc3294420dccdc0b445752dce96f02619416dfe
+    image: ghcr.io/victoriametrics/mcp-victoriametrics:v1.22.0@sha256:d304060eaf2e104e6c90e6b68c71a0cac668b7c6aa9fedaa5b35023eaabbaa99
     read_only: true
     tmpfs: ["/tmp:size=16m"]
     cap_drop: [ALL]
@@ -138,7 +138,7 @@ services:
 {% endif %}
 {% if mcp.catalog %}
   mcp-catalog:
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     command: ["python", "-I", "/app/catalog_server.py"]
     user: "65534:65534"
     read_only: true

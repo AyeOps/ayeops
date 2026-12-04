@@ -1,3 +1,46 @@
 {
-  "waivers": []
+  "waivers": [
+    {
+      "id": "CVE-2025-68121",
+      "image": "ghcr.io/renovatebot/renovate",
+      "reason": "Go stdlib crypto/tls (session resumption with a changed Config) in the docker CLI 28.5.2, built with go1.25.3, that containerbase puts in the image; updates mounts no docker socket and sets no DOCKER_HOST, so the CLI connects nowhere. 44.264.1 is the last 44.x and still ships it; waits for the move to Renovate 45",
+      "expires": "2027-01-15"
+    },
+    {
+      "id": "CVE-2026-137199",
+      "image": "ghcr.io/renovatebot/renovate",
+      "reason": "cross-spawn 7.0.6, a dependency of Renovate itself; the advisory (2026-11-30, fixed in 7.1.0) is command injection through cmd.exe batch files on Windows only, and the image runs on Linux; no 44.x ships 7.1.0",
+      "expires": "2027-03-01"
+    },
+    {
+      "id": "CVE-2026-137199",
+      "image": "infisical/infisical",
+      "reason": "cross-spawn 7.0.6 under cross-env and foreground-child in the backend; the advisory (2026-11-30, fixed in 7.1.0) is command injection through cmd.exe batch files on Windows only, and the image runs on Linux; Infisical v0.167.22 (2026-12-04) still ships 7.0.6",
+      "expires": "2027-03-01"
+    },
+    {
+      "id": "CVE-2026-140004",
+      "image": "infisical/infisical",
+      "reason": "websocket-driver 0.7.5, reached only through jsforce -> faye -> faye-websocket, the Salesforce streaming client; the advisory (2026-11-30, fixed in 0.8.0) is in the server-side draft75/76 parser, and Infisical serves its own websockets with @fastify/websocket; v0.167.22 (2026-12-04) still ships 0.7.5",
+      "expires": "2027-02-01"
+    },
+    {
+      "id": "CVE-2026-144304",
+      "image": "glitchtip/glitchtip",
+      "reason": "certifi 2026.7.22 still trusts the emSign roots that 2026.10.18 removed (advisory 2026-12-03); GlitchTip 7.0.0 is the newest release and the uv.lock of its master still pins 2026.7.22 on 2026-12-04",
+      "expires": "2027-01-15"
+    },
+    {
+      "id": "CVE-2026-111497",
+      "image": "nginxinc/nginx-unprivileged",
+      "reason": "brotli-libs 1.2.0-r1, the decoder libcurl and freetype link, not nginx; Alpine 3.24 built the fixed 1.2.1-r0 on 2026-10-22, three days after the newest image, 1.31.7-alpine3.24 (2026-10-19), which still has 1.2.0-r1; waits for the next build",
+      "expires": "2027-01-15"
+    },
+    {
+      "id": "CVE-2025-68121",
+      "image": "postgres",
+      "reason": "Go stdlib crypto/tls in gosu 1.19 (go1.24.6), which only drops root and execs postgres at start and makes no TLS connection; gosu does not rebuild for Go CVEs in code it never calls (its SECURITY.md), and every postgres alpine build up to 19.0 of 2026-11-23 ships it",
+      "expires": "2027-03-01"
+    }
+  ]
 }

@@ -4,7 +4,7 @@ For 12 hours at least one container on this host has run an image whose floating
 a bare major such as `postgres:18`, or no tag at all) now points to a different digest in the
 registry than the image the container was created from. Usually the publisher rebuilt the tag
 for a security or patch release; the container keeps running the old one until it is pulled and
-recreated. Pinned versions such as `grafana/grafana:13.2.3` never fire this: Renovate opens a pull
+recreated. Pinned versions such as `grafana/grafana:13.2.7` never fire this: Renovate opens a pull
 request for them instead. See the [image-updates](../modules.md#image-updates) module.
 
 ## What to do

@@ -26,7 +26,7 @@ services:
       retries: 5
       start_period: 30s
   garage-admin:
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     command: ["python", "-I", "/app/objectstore_admin.py"]
     read_only: true
     tmpfs: ["/tmp:size=16m"]
@@ -53,7 +53,7 @@ services:
       start_period: 60s
 {% elif rest %}
   rest-server:
-    image: restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5
+    image: restic/rest-server:0.15.0@sha256:5922067eb6f1ed8a632bc56101677ab4968a3b88a28806423e95ebb5eeecdebb
     entrypoint: ["/bin/sh", "-c"]
     command: [{{ reststore.start | tojson }}]
     read_only: true
@@ -91,7 +91,7 @@ services:
       retries: 3
       start_period: 30s
   reststore-admin:
-    image: python:3.13.16-alpine3.23@sha256:07b20c774a247152e74f622034c1482495d299e070eec620ddff13e01264290b
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     command: ["python", "-I", "/app/reststore_admin.py"]
     init: true
     read_only: true
