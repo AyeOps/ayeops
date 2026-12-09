@@ -189,7 +189,13 @@ def test_env_values_are_masked_with_the_name_of_their_variable() -> None:
 
 
 MODULE = ROOT / "src" / "ayeops" / "modules" / "autopilot"
-OWN_SECRETS = {"AYE_AUTOPILOT_WEBHOOK_SECRET", "AYE_AUTOPILOT_API_KEY", "AYE_AUTOPILOT_OAUTH_TOKEN"}
+OWN_SECRETS = {
+    "AYE_AUTOPILOT_WEBHOOK_SECRET",
+    "AYE_AUTOPILOT_API_KEY",
+    "AYE_AUTOPILOT_OAUTH_TOKEN",
+    "AYE_AUTOPILOT_EXECUTOR_SECRET",
+    "AYE_AUTOPILOT_TELEGRAM_TOKEN",
+}
 
 
 def own_settings() -> list[str]:

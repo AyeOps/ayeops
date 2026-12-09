@@ -902,7 +902,7 @@ def read_line(connection: Any) -> bytes:
         if not chunk:
             break
         data += chunk
-    return data.split(b"\n", 1)[0]
+    return data.partition(b"\n")[0]
 
 
 def answer(connection: Any, handler: Callable[[bytes], dict[str, Any]]) -> None:

@@ -88,9 +88,17 @@ incident journal and a person's verdict, tells a run a person acknowledged in Go
 exports the hit rate per incident class and rank to the `Incidents` dashboard; the dossier holds
 the deploys of the alert's host before it with the services each changed.
 
-Next: the read-only MCP tools for a bounded agent loop, and then level 2 for each incident class whose measured hit rate earns it. A
-service that is down, as opposed to degraded, may then have its hypotheses tested one after
-another with actions that can be undone, before the person on call is awake.
+Ships too, behind `mode: act`: the first slice of level 2. Plain code restarts the container
+of the first hypothesis, for the classes the manifest allows and only while their measured hit
+rate and precision hold, through a signed request to an executor in the reconciler of the same
+host, after a confirmation in Telegram or on the host where required; it watches the health
+for 90 seconds, reports, and stops when that did not help. A pause switch holds every action
+([level 2, first slice](autopilot.md#level-2-first-slice-restart-a-container)).
+
+Next: the read-only MCP tools for a bounded agent loop, then the other actions and other hosts
+for each incident class whose measured hit rate earns it. A service that is down, as opposed to
+degraded, may then have its hypotheses tested one after another with actions that can be
+undone, before the person on call is awake.
 
 The goal, its metrics, the layers, the reversible envelope, the design of a run, the models,
 the lockdown and how runs are paid: [autopilot.md](autopilot.md).

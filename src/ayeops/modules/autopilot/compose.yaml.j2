@@ -42,9 +42,26 @@ services:
       AYE_AUTOPILOT_INCIDENTS: {{ autopilot.incidents | tojson }}
 {% endif %}
       AYE_AUTOPILOT_POST_VERDICT: {{ settings.post_verdict | string | lower | tojson }}
-{% if settings.post_verdict %}
+{% if settings.post_verdict or settings.mode == "act" %}
       AYE_ONCALL_TELEGRAM_TOKEN: "${AYE_ONCALL_TELEGRAM_TOKEN:?set AYE_ONCALL_TELEGRAM_TOKEN}"
       AYE_AUTOPILOT_CHAT_ID: {{ autopilot.chat_id | tojson }}
+{% endif %}
+{% if settings.mode == "act" %}
+      AYE_AUTOPILOT_MODE: "act"
+      AYE_AUTOPILOT_HOST: {{ host.name | tojson }}
+      AYE_AUTOPILOT_ACTIONS: {{ autopilot.actions | tojson | tojson }}
+      AYE_AUTOPILOT_ACTIONS_PER_HOUR: {{ settings.actions_per_hour | string | tojson }}
+      AYE_AUTOPILOT_ACTIONS_PER_DAY: {{ settings.actions_per_day | string | tojson }}
+      AYE_AUTOPILOT_HEALTH_WINDOW: {{ settings.health_window_seconds | string | tojson }}
+      AYE_AUTOPILOT_CONFIRM_MINUTES: {{ settings.confirm_minutes | string | tojson }}
+      AYE_AUTOPILOT_HIT_RATE_FLOOR: {{ settings.hit_rate_floor | string | tojson }}
+      AYE_AUTOPILOT_HIT_RATE_MIN_RUNS: {{ settings.hit_rate_min_runs | string | tojson }}
+      AYE_AUTOPILOT_EXECUTOR: "/executor/executor.sock"
+      AYE_AUTOPILOT_EXECUTOR_SECRET: "${AYE_AUTOPILOT_EXECUTOR_SECRET:?set AYE_AUTOPILOT_EXECUTOR_SECRET}"
+{% if settings.confirm_bot %}
+      AYE_AUTOPILOT_TELEGRAM_TOKEN: "${AYE_AUTOPILOT_TELEGRAM_TOKEN:?set AYE_AUTOPILOT_TELEGRAM_TOKEN}"
+      AYE_AUTOPILOT_CONFIRM_USERS: {{ settings.confirm_users | map("string") | list | tojson | tojson }}
+{% endif %}
 {% endif %}
 {% if settings.mask %}
       AYE_AUTOPILOT_MASK: {{ settings.mask | tojson | tojson }}
@@ -63,6 +80,9 @@ services:
 {% if autopilot.incidents %}
       - "incidents-journal:/incidents:ro"
 {% endif %}
+{% if settings.mode == "act" %}
+      - "autopilot-executor:/executor:ro"
+{% endif %}
 {% if settings.runner == "claude-code" %}
       - {{ (settings.claude_binary ~ ":/usr/local/bin/claude:ro") | tojson }}
 {% endif %}
@@ -78,3 +98,6 @@ services:
       start_period: 20s
 volumes:
   autopilot-state: {}
+{% if settings.mode == "act" %}
+  autopilot-executor: {}
+{% endif %}

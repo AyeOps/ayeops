@@ -202,19 +202,30 @@ TRIVIAL = frozenset(
 )
 PLAIN_ENV = frozenset(
     {
+        "AYE_AUTOPILOT_ACTIONS",
+        "AYE_AUTOPILOT_ACTIONS_PER_DAY",
+        "AYE_AUTOPILOT_ACTIONS_PER_HOUR",
         "AYE_AUTOPILOT_AUTH",
         "AYE_AUTOPILOT_CATALOG",
         "AYE_AUTOPILOT_CHAT_ID",
+        "AYE_AUTOPILOT_CONFIRM_MINUTES",
+        "AYE_AUTOPILOT_CONFIRM_USERS",
         "AYE_AUTOPILOT_CRITICAL_SERVICES",
         "AYE_AUTOPILOT_DAY_USD",
         "AYE_AUTOPILOT_DOSSIER_TOKENS",
         "AYE_AUTOPILOT_ESCALATION_MODEL",
+        "AYE_AUTOPILOT_EXECUTOR",
+        "AYE_AUTOPILOT_HEALTH_WINDOW",
+        "AYE_AUTOPILOT_HIT_RATE_FLOOR",
+        "AYE_AUTOPILOT_HIT_RATE_MIN_RUNS",
+        "AYE_AUTOPILOT_HOST",
         "AYE_AUTOPILOT_INCIDENTS",
         "AYE_AUTOPILOT_LOKI_URL",
         "AYE_AUTOPILOT_LOOKBACK_MINUTES",
         "AYE_AUTOPILOT_MASK",
         "AYE_AUTOPILOT_MASK_ENV",
         "AYE_AUTOPILOT_METRICS_URL",
+        "AYE_AUTOPILOT_MODE",
         "AYE_AUTOPILOT_MODEL",
         "AYE_AUTOPILOT_NIGHT_USD",
         "AYE_AUTOPILOT_POST_VERDICT",
@@ -1619,15 +1630,16 @@ class Journal:
                 found.append(record)
         return found
 
-    def keep_dossier(self, run_id: str, dossier: Mapping[str, Any], now: float) -> None:
+    def keep_dossier(self, run_id: str, dossier: Mapping[str, Any], now: float) -> bool:
         if self.directory is None:
-            return
+            return False
         folder = self.directory / "dossiers"
         folder.mkdir(exist_ok=True)
         (folder / f"{run_id}.json").write_text(json.dumps(dossier, ensure_ascii=False), "utf-8")
         for old in folder.glob("*.json"):
             if now - old.stat().st_mtime > KEEP_DOSSIERS:
                 old.unlink(missing_ok=True)
+        return True
 
 
 @dataclass
@@ -1638,6 +1650,7 @@ class Run:
     received_at: float
     repeats: int = 0
     done: bool = False
+    kept: bool = False
 
 
 @dataclass(frozen=True)
@@ -2297,7 +2310,7 @@ class Engine:
 
     def keep(self, run: Run, dossier: Mapping[str, Any]) -> None:
         try:
-            self.journal.keep_dossier(run.run_id, dossier, self.clock())
+            run.kept = self.journal.keep_dossier(run.run_id, dossier, self.clock())
         except OSError:
             self.counters.add("failures_total", stage="journal")
 
@@ -2674,6 +2687,8 @@ class Actor:
         target = str(first.get("target") or "")
         text = self.collector.masker.text(str(first.get("cause") or ""), {})
         reason, plan = self.check(run, cause, action, target, text)
+        if plan is not None and not run.kept:
+            reason, plan = "no-evidence", None
         if plan is None:
             self.refuse(run.run_id, cause, action, target, reason)
             return None

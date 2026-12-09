@@ -16,7 +16,8 @@ error [service-alerts] services.web: service has no alert
 A warning is printed the same way, with `warning` in front, and does not fail `aye check`,
 `aye render` or `aye deploy`; `aye check --strict` fails on warnings too, for a pipeline that
 wants a clean manifest. Warnings are for what breaks nothing at run time: leftovers, waivers
-about to end and data nothing backs up yet.
+about to end, data nothing backs up yet, and the actions an autopilot in act mode may run on
+its own (`autopilot-act`, see [modules](modules.md#act-mode)).
 
 ## Unused entries
 

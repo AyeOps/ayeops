@@ -15,11 +15,13 @@ import yaml
 
 from ayeops import downtime, grafana_reader
 from ayeops.alert_links import Board, board_from, link_annotations, pick_link
+from ayeops.autopilot import ACTIONS_ENV as AUTOPILOT_ACTIONS
 from ayeops.autopilot import CATALOG_FILE as AUTOPILOT_CATALOG
 from ayeops.autopilot import NAME as AUTOPILOT
 from ayeops.autopilot import RECEIVER as AUTOPILOT_RECEIVER
 from ayeops.autopilot import ROUTE as AUTOPILOT_ROUTE
-from ayeops.autopilot import autopilot_catalog, autopilot_context
+from ayeops.autopilot import acts as autopilot_acts
+from ayeops.autopilot import autopilot_catalog, autopilot_context, executor_policy
 from ayeops.backups import backup_units, backups_context
 from ayeops.baseline import DASHBOARD_UID as BASELINE_UID
 from ayeops.baseline import dashboard as baseline_dashboard
@@ -545,6 +547,10 @@ def with_desired(
     return {**service, "environment": environment}
 
 
+def with_env(service: dict[str, Any], name: str, value: str) -> dict[str, Any]:
+    return {**service, "environment": {**(service.get("environment") or {}), name: value}}
+
+
 VULNS_AGENT = "vulns-agent"
 VULNS_IMAGES = "AYE_VULNS_IMAGES"
 
@@ -636,6 +642,9 @@ def host_compose(
         desired = desired_projects(manifest, host, project, services, all_settings[RECONCILER])
         declared = declared_projects(manifest, host)
         services[RECONCILER] = with_desired(services[RECONCILER], desired, declared)
+        if autopilot_acts(all_settings):
+            policy = executor_policy(manifest, host, desired, all_settings[AUTOPILOT])
+            services[RECONCILER] = with_env(services[RECONCILER], AUTOPILOT_ACTIONS, policy)
     if VULNS_AGENT in services:
         images = scanned_images(manifest, host, services, all_settings["vulns"])
         services[VULNS_AGENT] = with_images(services[VULNS_AGENT], images)
@@ -1176,6 +1185,7 @@ def grafana_tree(
     settings: dict[str, Any],
     oncall: bool = False,
     autopilot: bool = False,
+    host: str = "",
 ) -> dict[str, str]:
     tree = {
         "grafana/provisioning/datasources/victoriametrics.yaml": dump_yaml(
@@ -1201,7 +1211,7 @@ def grafana_tree(
     rules = grafana_rules(manifest, modules, grafana_boards(manifest, modules, settings))
     tree["grafana/provisioning/alerting/rules.yaml"] = dump_yaml(rules)
     if autopilot:
-        tree[AUTOPILOT_CATALOG] = autopilot_catalog(manifest, modules, rules)
+        tree[AUTOPILOT_CATALOG] = autopilot_catalog(manifest, modules, rules, host)
     contact = contact_points(manifest, grafana_locale(manifest, settings), oncall, autopilot)
     if contact:
         tree["grafana/provisioning/alerting/contact-points.yaml"] = dump_yaml(contact)
@@ -1332,6 +1342,7 @@ def host_tree(
                 all_settings["grafana"],
                 ONCALL in all_settings,
                 AUTOPILOT in all_settings,
+                host,
             )
         )
         tree.update(loki_datasource(manifest, host))
