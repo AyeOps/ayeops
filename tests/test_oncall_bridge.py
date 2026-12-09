@@ -265,6 +265,38 @@ def test_only_web_links_are_shown_and_html_in_the_alert_is_escaped() -> None:
     assert text.startswith("🚨 <b>Alert: ")
 
 
+@pytest.mark.parametrize(("severity", "language"), [("critical", "en"), ("page", "uk")])
+def test_a_drill_that_pages_says_it_is_a_drill(severity: str, language: str) -> None:
+    clock = Clock(at(20, 12))
+    telegram = FakeTelegram()
+    eng = engine(clock, telegram=telegram, language=language)
+    alert = payload(severity=severity, rows={"drill": "true"})
+    alert["Summary"] = "Alert drill, nothing is broken"
+    eng.on_alert(alert)
+    text = telegram.sent()[0]["text"]
+    head = TEXTS[language]["drill"]
+    assert text.startswith(f"🧪 <b>{head}: Alert drill, nothing is broken</b>")
+    assert head == {"en": "Drill", "uk": "Навчання"}[language]
+    assert eng.alerts[7].drill is True
+
+
+@pytest.mark.parametrize("value", ["false", "", "TRUE"])
+def test_only_drill_true_is_a_drill(value: str) -> None:
+    assert bridge.alert_from(payload(rows={"drill": value})).drill is False
+    assert bridge.alert_from(payload()).drill is False
+    assert bridge.alert_from(payload(rows={"drill": "true"})).drill is True
+
+
+def test_a_drill_survives_a_restart_of_the_bridge(tmp_path: Path) -> None:
+    clock = Clock(at(20, 12))
+    state = tmp_path / "state.json"
+    eng = engine(clock, state=state)
+    eng.on_alert(payload(rows={"drill": "true"}))
+    again = engine(clock, state=state)
+    again.load()
+    assert again.alerts[7].drill is True
+
+
 def test_details_rows_unescape_pipes_and_breaks_and_skip_headers() -> None:
     text = "\n".join(
         [
