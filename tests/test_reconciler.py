@@ -873,7 +873,7 @@ def test_host_drift_alerts_after_an_hour_without_paging(modules: dict[str, Modul
     assert (ROOT / "docs" / "runbooks" / "host-drift.md").is_file()
 
 
-SECRET = "executor-secret"
+SECRET = "executor-secret-0123456789abcdef"
 POLICY_TEXT = json.dumps(
     {
         "actions": ["restart-container"],
@@ -1381,6 +1381,20 @@ def start(
 def test_no_executor_without_actions(tmp_path: Path) -> None:
     started, spawned, lines, opened, _ = start({}, tmp_path)
     assert (started, spawned.work, lines, opened) == (False, [], [], [])
+
+
+def test_the_executor_refuses_to_start_with_a_short_secret(tmp_path: Path) -> None:
+    short = SECRET[: agent.MIN_SECRET - 1]
+    environ = {"AYE_RECONCILER_ACTIONS": POLICY_TEXT, "AYE_AUTOPILOT_EXECUTOR_SECRET": short}
+    started, spawned, lines, opened, _ = start(environ, tmp_path)
+    assert (started, spawned.work, opened) == (False, [], [])
+    assert lines == [
+        {"event": "executor-error", "error": "AYE_AUTOPILOT_EXECUTOR_SECRET is shorter than 32"}
+    ]
+    environ["AYE_AUTOPILOT_EXECUTOR_SECRET"] = SECRET[: agent.MIN_SECRET]
+    assert start(environ, tmp_path)[0] is True
+    del environ["AYE_AUTOPILOT_EXECUTOR_SECRET"]
+    assert start(environ, tmp_path)[0] is False
 
 
 def test_the_executor_keeps_the_reconciler_running_when_its_socket_fails(

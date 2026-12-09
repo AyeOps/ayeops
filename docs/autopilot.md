@@ -122,7 +122,8 @@ docker compose exec autopilot python -I /app/autopilot.py resume
 ```
 
 Both commands, and `confirm`, post to the agent's own endpoints (`/pause`, `/resume`,
-`/confirm`) with the webhook secret. Those endpoints exist in act mode only.
+`/confirm`) with the executor secret, not the webhook secret, which Grafana holds too. Those
+endpoints exist in act mode only.
 
 ### Trust model
 
@@ -147,7 +148,7 @@ not on the network, and checks every request on its own:
 - its own hourly and daily rate limits per service, kept in its volume.
 
 It refuses anything else and logs why; it never reads a command, an image or a path from the
-request. So a forged or replayed request does nothing, and a model that names another service,
+request, and it does not start with a secret shorter than 32 characters. So a forged or replayed request does nothing, and a model that names another service,
 another host or a module of the kit gets a refusal from the agent first and from the executor
 second.
 

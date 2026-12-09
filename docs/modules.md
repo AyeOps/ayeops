@@ -832,8 +832,9 @@ With the [autopilot](#act-mode) in `mode: act` on the same host, the render open
 executor in this agent, so the autopilot needs no Docker socket of its own. A thread listens on
 the Unix socket `/executor/executor.sock` in the volume `autopilot-executor`, which only the
 autopilot mounts besides, read-only. Each request is one JSON line with a body and its
-HMAC-SHA256 signature under `AYE_AUTOPILOT_EXECUTOR_SECRET`, and the executor refuses, with the
-reason in its answer and in its log line (`action-refused`):
+HMAC-SHA256 signature under `AYE_AUTOPILOT_EXECUTOR_SECRET` (the executor does not start with
+a secret shorter than 32 characters; `aye secrets` generates 64), and the executor refuses,
+with the reason in its answer and in its log line (`action-refused`):
 
 | Reason | When |
 |---|---|
@@ -2342,7 +2343,7 @@ and which services of other hosts stay proposals.
 
 The journal gets action lines (`"kind": "action"`): `refused` with `reason`, `pending`,
 `confirmed` with `by`, `expired`, `cancelled`, and the result, `done` or `failed`, with
-`sent_at`, `before`, `after` and `restarted` from the executor, `healthy`,
+`sent_at`, `before`, `after`, `restarted` and `errors` from the executor, `healthy`,
 `healthy_after_seconds`, `window_seconds` and `evidence`, the kept dossier. Pause and resume are
 control lines (`"kind": "control"`). Commands, from the host:
 

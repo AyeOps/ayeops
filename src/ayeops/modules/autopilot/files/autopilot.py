@@ -2936,7 +2936,7 @@ class Actor:
             failure = "unreachable"
         else:
             failure = "" if reply.get("ok") is True else "refused"
-        for key in ("before", "after", "restarted"):
+        for key in ("before", "after", "restarted", "errors"):
             if key in reply:
                 record[key] = reply[key]
         if failure:
@@ -3085,6 +3085,7 @@ class Settings:
     mask_env: tuple[str, ...] = ()
     policy: Policy | None = None
     executor: str = ""
+    control_secret: str = ""
 
 
 def flag(text: str | None) -> bool:
@@ -3157,6 +3158,7 @@ def settings_from(environ: Mapping[str, str]) -> Settings:
         ),
         policy=policy,
         executor=environ.get("AYE_AUTOPILOT_EXECUTOR", "/executor/executor.sock"),
+        control_secret=environ["AYE_AUTOPILOT_EXECUTOR_SECRET"] if policy else "",
     )
 
 
@@ -3229,7 +3231,8 @@ def make_handler(settings: Settings, engine: Engine) -> type[BaseHTTPRequestHand
             if self.path not in paths:
                 self.reply(404)
                 return
-            if not authorized(self.headers.get("Authorization") or "", settings.secret):
+            secret = settings.control_secret if self.path in CONTROL_PATHS else settings.secret
+            if not secret or not authorized(self.headers.get("Authorization") or "", secret):
                 self.reply(401)
                 return
             try:
@@ -3429,7 +3432,7 @@ def send_control(
     port = environ.get("AYE_AUTOPILOT_LISTEN", "8080")
     headers = {
         "Content-Type": "application/json",
-        "Authorization": "Bearer " + environ["AYE_AUTOPILOT_WEBHOOK_SECRET"],
+        "Authorization": "Bearer " + environ["AYE_AUTOPILOT_EXECUTOR_SECRET"],
     }
     try:
         raw = http(f"http://127.0.0.1:{port}{path}", json.dumps(payload).encode(), headers, 10.0)

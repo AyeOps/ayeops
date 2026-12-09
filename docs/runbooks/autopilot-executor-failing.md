@@ -18,7 +18,8 @@ refused it (`reason="refused"`). Nothing ran either way; the original alert keep
    - `docker compose ps reconciler`: is it running and healthy?
    - `docker compose logs --tail 50 reconciler | grep executor`: at start it logs
      `executor-start` with the socket, the actions and the targets; `executor-error` says why the
-     socket could not be opened. Without `executor-start` the reconciler did not get
+     socket could not be opened, or that `AYE_AUTOPILOT_EXECUTOR_SECRET` is missing or shorter
+     than 32 characters (`aye secrets` generates one). Without `executor-start` the reconciler did not get
      `AYE_RECONCILER_ACTIONS`: render and deploy again (`aye render`, `aye deploy`).
    - The reconciler with `dry_run: true` refuses act mode in `aye check`; a hand-edited compose
      file may still have it.
@@ -35,6 +36,7 @@ refused it (`reason="refused"`). Nothing ran either way; the original alert keep
    | `rate-limit-hour`, `rate-limit-day` | the executor already ran `actions_per_hour` or `actions_per_day` actions on that service; the autopilot counts the same, so this means its own count was lost (a new volume) |
    | `bad-request` | not a well-formed request: something else than the autopilot writes to the socket |
    | `no-container` | the service has no container to restart; the reconciler's own pass starts exited ones, and `aye deploy` creates missing ones |
+   | `restart-failed` | Docker refused the restart of at least one container; the `errors` of the journal line say why |
 
 4. A request that someone else sent (`bad-signature`, `bad-request`, `replay`) is a reason to
    look at who can mount the `autopilot-executor` volume on this host.

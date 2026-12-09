@@ -950,6 +950,7 @@ def test_act_restarts_watches_and_reports_healthy(tmp_path: Path) -> None:
         "before": DONE["before"],
         "after": DONE["after"],
         "restarted": ["acme-apps-web-1"],
+        "errors": [],
         "status": "done",
         "executor_seconds": 12.0,
         "healthy": True,
@@ -1017,6 +1018,17 @@ def test_a_refused_request_fails_without_a_watch(tmp_path: Path) -> None:
     assert rig.metric("actions_total", result="failed", **labels) == 1
     assert rig.reports[0].endswith("it failed, executor rate-limit-hour. A person is needed.")
     assert rig.actor.busy == set()
+
+
+def test_a_failed_restart_keeps_the_executors_errors_and_states(tmp_path: Path) -> None:
+    reply = {**DONE, "ok": False, "reason": "restart-failed", "errors": ["web-1: boom"]}
+    rig = acted(tmp_path, reply=reply)
+    rig.drain()
+    [line] = rig.actions("failed")
+    assert line["reason"] == "executor restart-failed"
+    assert line["errors"] == ["web-1: boom"]
+    assert line["before"] == DONE["before"] and line["after"] == DONE["after"]
+    assert rig.sleeps == []
 
 
 def test_an_unreachable_executor_fails_and_still_counts_against_the_rate(tmp_path: Path) -> None:
@@ -1249,7 +1261,12 @@ class ControlHttp:
         return b'{"paused": true}'
 
 
-CONTROL_ENV = {"AYE_AUTOPILOT_WEBHOOK_SECRET": SECRET, "AYE_AUTOPILOT_LISTEN": "8181"}
+CONTROL_SECRET = "executor-secret-0123456789abcdef"
+CONTROL_ENV = {
+    "AYE_AUTOPILOT_WEBHOOK_SECRET": SECRET,
+    "AYE_AUTOPILOT_EXECUTOR_SECRET": CONTROL_SECRET,
+    "AYE_AUTOPILOT_LISTEN": "8181",
+}
 
 
 def test_run_control_posts_to_the_local_endpoint(capsys: pytest.CaptureFixture[str]) -> None:
@@ -1258,7 +1275,7 @@ def test_run_control_posts_to_the_local_endpoint(capsys: pytest.CaptureFixture[s
     assert autopilot.run_control(CONTROL_ENV, ["confirm", "run-1"], http) == 0
     assert autopilot.run_control(CONTROL_ENV, ["confirm", "run-1", "restart-container"], http) == 0
     assert autopilot.run_control(CONTROL_ENV, ["resume"], http) == 0
-    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {SECRET}"}
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {CONTROL_SECRET}"}
     assert http.calls == [
         ("http://127.0.0.1:8181/pause", {"reason": "deploy window", "by": "cli"}, headers, 10.0),
         ("http://127.0.0.1:8181/confirm", {"run": "run-1", "action": ""}, headers, 10.0),
@@ -1301,6 +1318,7 @@ ACT_ENV = {
     "AYE_AUTOPILOT_CONFIRM_USERS": "[42, 43]",
     "AYE_AUTOPILOT_CHAT_ID": "-100",
     "AYE_AUTOPILOT_EXECUTOR": "/executor/other.sock",
+    "AYE_AUTOPILOT_EXECUTOR_SECRET": CONTROL_SECRET,
 }
 
 
@@ -1308,6 +1326,7 @@ def test_settings_read_the_act_policy() -> None:
     settings = autopilot.settings_from(ACT_ENV)
     assert settings.config.mode == "act"
     assert settings.executor == "/executor/other.sock"
+    assert settings.control_secret == CONTROL_SECRET
     assert settings.policy == autopilot.Policy(
         actions=ALLOWED,
         host="central",
@@ -1327,11 +1346,13 @@ def test_settings_default_to_shadow_without_a_policy() -> None:
     assert settings.config.mode == "shadow"
     assert settings.policy is None
     assert settings.executor == "/executor/executor.sock"
+    assert settings.control_secret == ""
     minimal = {
         "AYE_AUTOPILOT_WEBHOOK_SECRET": SECRET,
         "AYE_AUTOPILOT_MODE": "act",
         "AYE_AUTOPILOT_HOST": "central",
         "AYE_AUTOPILOT_ACTIONS": json.dumps(ALLOWED),
+        "AYE_AUTOPILOT_EXECUTOR_SECRET": CONTROL_SECRET,
     }
     assert autopilot.settings_from(minimal).policy == autopilot.Policy(ALLOWED, "central")
 
@@ -1487,7 +1508,7 @@ def test_the_verdict_text_says_nothing_ran_only_in_shadow_mode() -> None:
 @pytest.fixture
 def served_act(tmp_path: Path) -> Iterator[tuple[ActEngine, str]]:
     act = ActEngine(tmp_path, confirm="always")
-    settings = autopilot.settings_from({"AYE_AUTOPILOT_WEBHOOK_SECRET": SECRET})
+    settings = autopilot.settings_from(ACT_ENV)
     server = ThreadingHTTPServer(("127.0.0.1", 0), autopilot.make_handler(settings, act.engine))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -1508,16 +1529,20 @@ def post(url: str, body: dict[str, Any], token: str | None) -> tuple[int, bytes]
         return int(error.code), error.read()
 
 
-def test_the_control_endpoints_need_the_secret(served_act: Any) -> None:
+def test_the_control_endpoints_need_the_executor_secret_not_grafanas(served_act: Any) -> None:
     act, base = served_act
-    assert post(f"{base}/pause", {"reason": "x"}, None)[0] == 401
-    assert post(f"{base}/pause", {"reason": "x"}, "wrong")[0] == 401
+    for path in ("/pause", "/resume", "/confirm"):
+        assert post(f"{base}{path}", {"run": "nope"}, None)[0] == 401
+        assert post(f"{base}{path}", {"run": "nope"}, "wrong")[0] == 401
+        assert post(f"{base}{path}", {"run": "nope"}, SECRET)[0] == 401
     assert not act.rig.actor.paused
-    assert post(f"{base}/pause", {"reason": "x"}, SECRET) == (200, b'{"paused": true}')
+    assert post(f"{base}/pause", {"reason": "x"}, CONTROL_SECRET) == (200, b'{"paused": true}')
     assert act.rig.actor.paused
-    assert post(f"{base}/resume", {}, SECRET) == (200, b'{"paused": false}')
-    code, body = post(f"{base}/confirm", {"run": "nope"}, SECRET)
+    assert post(f"{base}/resume", {}, CONTROL_SECRET) == (200, b'{"paused": false}')
+    code, body = post(f"{base}/confirm", {"run": "nope"}, CONTROL_SECRET)
     assert code == 409 and json.loads(body)["message"] == "nothing to confirm"
+    assert post(f"{base}/grafana", payload(), CONTROL_SECRET)[0] == 401
+    assert post(f"{base}/grafana", payload(), SECRET)[0] == 200
 
 
 def test_the_control_endpoints_do_not_exist_in_shadow_mode(tmp_path: Path) -> None:

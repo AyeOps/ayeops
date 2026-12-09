@@ -41,6 +41,7 @@ EXECUTABLE = frozenset({"restart-container"})
 EXECUTOR_SOCKET = "/executor/executor.sock"
 EXECUTOR_BOOK = "executor.json"
 SOCKET_MODE = 0o666
+MIN_SECRET = 32
 REQUEST_BYTES = 65536
 RECEIVE_BYTES = 4096
 READ_TIMEOUT = 10.0
@@ -959,6 +960,11 @@ def start_executor(
     policy = parse_policy(environ.get("AYE_RECONCILER_ACTIONS", ""))
     if policy is None:
         return False
+    secret = environ.get("AYE_AUTOPILOT_EXECUTOR_SECRET")
+    if secret is None or len(secret) < MIN_SECRET:
+        error = f"AYE_AUTOPILOT_EXECUTOR_SECRET is shorter than {MIN_SECRET}"
+        emit({"event": "executor-error", "error": error})
+        return False
     path = Path(environ.get("AYE_RECONCILER_EXECUTOR_SOCKET", EXECUTOR_SOCKET))
     try:
         server = open_socket(path)
@@ -969,7 +975,7 @@ def start_executor(
     handler = partial(
         execute,
         api,
-        environ["AYE_AUTOPILOT_EXECUTOR_SECRET"],
+        secret,
         policy,
         settings.projects,
         load_book(book_path),
