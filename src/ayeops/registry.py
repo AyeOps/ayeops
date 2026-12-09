@@ -6,9 +6,12 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+import jinja2
+
 from ayeops.yamlkeys import load_strict
 
 MODULES_DIR = Path(__file__).parent / "modules"
+CONDITIONS = jinja2.Environment(autoescape=False, undefined=jinja2.ChainableUndefined)
 
 RESOURCES_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -39,6 +42,12 @@ class Module:
         return {
             name: dict(match or {}) for name, match in (self.spec.get("requires") or {}).items()
         }
+
+    def required(self, settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        when = self.spec.get("requires_when")
+        if when and not CONDITIONS.compile_expression(str(when))(settings=settings):
+            return {}
+        return self.requires
 
     @property
     def defaults(self) -> dict[str, Any]:
