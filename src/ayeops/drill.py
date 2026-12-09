@@ -117,7 +117,7 @@ def drill_at(day: date, spec: dict[str, Any]) -> datetime:
 
 
 def next_drill(spec: dict[str, Any], now: datetime) -> datetime:
-    now = now.astimezone(UTC)
+    now = datetime.fromtimestamp(now.timestamp(), UTC)
     weekday = iso_weekday(str(spec["day"]))
     if spec["every"] == "week":
         day = now.date() + timedelta(days=(weekday - now.weekday()) % len(DAYS))
