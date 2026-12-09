@@ -564,3 +564,6 @@ def test_board_readers_take_the_metric_queries_of_every_panel_and_nested_row() -
         Reader("dashboard b panel 6", "w"),
     ]
     assert board_readers("dashboard b", {}) == []
+    junk = [1, {"id": 7, "targets": "up", "panels": {"a": 1}}, {"id": 8, "targets": [2]}]
+    assert board_readers("dashboard j", {"panels": junk}) == []
+    assert board_readers("dashboard j", {"panels": "x"}) == []

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ayeops.alert_links import board_from, dashboard_problems, walk_panels
+from ayeops.alert_links import board_from, dashboard_problems
 from ayeops.autopilot import autopilot_problems
 from ayeops.backups import backups_problems, metrics_backup_problems, metrics_backup_warnings
 from ayeops.baseline import DASHBOARD_UID as BASELINE_UID
@@ -425,11 +425,23 @@ def reads_metrics(panel: dict[str, Any], target: dict[str, Any]) -> bool:
     return bool(target.get("expr")) and kind == "prometheus"
 
 
+def dicts(items: Any) -> list[dict[str, Any]]:
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+def board_panels(panels: Any) -> list[dict[str, Any]]:
+    found = []
+    for panel in dicts(panels):
+        found.append(panel)
+        found += board_panels(panel.get("panels"))
+    return found
+
+
 def board_readers(where: str, board: dict[str, Any]) -> list[Reader]:
     return [
         Reader(f"{where} panel {panel.get('id')}", str(target["expr"]))
-        for panel in walk_panels(board.get("panels") or [])
-        for target in panel.get("targets") or []
+        for panel in board_panels(board.get("panels"))
+        for target in dicts(panel.get("targets"))
         if reads_metrics(panel, target)
     ]
 
@@ -443,8 +455,12 @@ def dashboard_readers(manifest: Manifest, modules: dict[str, Module]) -> list[Re
     for _, _, board in built_dashboards(manifest, modules, grafana):
         readers += board_readers(f"dashboard {board['uid']}", board)
     for path in project_dashboard_files(manifest, grafana):
-        board = json.loads(path.read_text(encoding="utf-8"))
-        readers += board_readers(f"dashboard {path.name}", board)
+        try:
+            board = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if isinstance(board, dict):
+            readers += board_readers(f"dashboard {path.name}", board)
     return readers
 
 
