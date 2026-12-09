@@ -122,6 +122,7 @@ FUNCTIONS = AGGREGATIONS | frozenset(
         "irate",
         "label_join",
         "label_replace",
+        "label_value",
         "lag",
         "last_over_time",
         "ln",

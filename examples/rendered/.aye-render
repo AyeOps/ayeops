@@ -35,6 +35,7 @@ central/logs/loki.yaml
 central/mcp-catalog/catalog.json
 central/mcp-catalog/catalog_server.py
 central/mcp/agentgateway.yaml
+central/metrics/relabel.yaml
 central/objectstore/garage.toml
 central/objectstore/objectstore_admin.py
 central/oncall/goalert_init.sh

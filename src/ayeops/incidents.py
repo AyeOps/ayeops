@@ -6,7 +6,10 @@ from typing import Any
 from ayeops.i18n import is_reserved
 from ayeops.local_modules import with_local_modules
 from ayeops.manifest import DEFAULT_TIMEZONE, Manifest
+from ayeops.promql import PromQLError, parse
 from ayeops.registry import Module, all_alerts, load_modules
+
+Problem = tuple[str, str, str]
 
 WEIGHTS = {"critical": 100.0, "high": 10.0, "normal": 1.0, "low": 0.1}
 DEFAULT = "normal"
@@ -14,6 +17,7 @@ PUBLIC_DEFAULT = "high"
 NIGHT = {"start": "23:00", "end": "08:00"}
 INTERVAL = re.compile(r"^([0-9]+)([sm])$")
 DEFAULT_SCRAPE_SECONDS = 30
+COST_RULE = "service-cost"
 
 
 def criticality(service: dict[str, Any]) -> str:
@@ -32,6 +36,46 @@ def service_criticality(manifest: Manifest) -> dict[str, str]:
         for name, entry in sorted(manifest.services.items())
         if not is_reserved(entry)
     }
+
+
+def service_costs(manifest: Manifest) -> dict[str, dict[str, Any]]:
+    found: dict[str, dict[str, Any]] = {}
+    for name, entry in sorted(manifest.services.items()):
+        cost = entry.get("cost")
+        if is_reserved(entry) or not cost:
+            continue
+        if "value_query" in cost:
+            found[name] = {"value_query": str(cost["value_query"]).strip()}
+        else:
+            found[name] = {"monthly_revenue": float(cost["monthly_revenue"])}
+    return found
+
+
+def cost_problems(name: str, cost: dict[str, Any]) -> list[Problem]:
+    path = f"services.{name}.cost"
+    if len(cost) > 1:
+        message = "set monthly_revenue or value_query, not both: a minute down has one price"
+        return [(path, COST_RULE, message)]
+    if "monthly_revenue" in cost:
+        revenue = cost["monthly_revenue"]
+        if revenue <= 0:
+            message = f"monthly_revenue {revenue} is not above 0: drop cost to count tiers only"
+            return [(f"{path}.monthly_revenue", COST_RULE, message)]
+        return []
+    try:
+        parse(str(cost["value_query"]))
+    except PromQLError as error:
+        return [(f"{path}.value_query", COST_RULE, f"value_query does not parse: {error}")]
+    return []
+
+
+def costs_problems(manifest: Manifest) -> list[Problem]:
+    return [
+        problem
+        for name, entry in sorted(manifest.services.items())
+        if entry.get("cost")
+        for problem in cost_problems(name, entry["cost"])
+    ]
 
 
 def night_hours(
@@ -122,9 +166,9 @@ def request_routes(manifest: Manifest) -> dict[str, list[dict[str, Any]]]:
     return {service: list(hosts.values()) for service, hosts in sorted(found.items())}
 
 
-def incidents_problems(manifest: Manifest) -> list[tuple[str, str, str]]:
+def incidents_problems(manifest: Manifest) -> list[Problem]:
     alerts = all_alerts(known_modules(manifest))
-    problems = []
+    problems = costs_problems(manifest)
     for host in sorted(manifest.hosts):
         settings = manifest.host_modules(host).get("incidents")
         if settings is None:
@@ -152,4 +196,5 @@ def incidents_context(manifest: Manifest, all_settings: dict[str, Any]) -> dict[
         "host_modules": host_module_names(manifest),
         "host_alerts": host_alert_matchers(manifest, settings),
         "routes": request_routes(manifest),
+        "costs": service_costs(manifest),
     }

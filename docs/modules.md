@@ -113,7 +113,7 @@ every one is published for `linux/amd64` and `linux/arm64`, which CI verifies.
 
 ## metrics
 
-VictoriaMetrics `v1.153.0` single-node and vmagent `v1.153.0`.
+VictoriaMetrics `v1.157.0` single-node and vmagent `v1.157.0`.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -128,6 +128,8 @@ VictoriaMetrics `v1.153.0` single-node and vmagent `v1.153.0`.
 | `backup_keep_days` | `2` | archives older than this many days are deleted after a new one is written |
 | `backup_dir` | `/var/backups/ayeops/metrics` | host directory of the archives, mounted at `/backups`; host-init creates it, root only |
 | `restore_test_days` | `7` | days between passing restore tests |
+| `budget` | `{}` | `server` only: `disk` (`20GB`, powers of ten as VictoriaMetrics reads sizes) for the store's size and `series` for its active series, see [store budget](#store-budget-and-drop-list) |
+| `drop` | `[]` | metric name patterns, or `{metric, labels}` entries, whose series or labels never reach the store, see [drop list](#store-budget-and-drop-list) |
 
 vmagent labels every sample with `host=<host name>` and `project=<manifest project>`, and with
 `group=<group>` when the host has a [group](manifest.md#host) (its `group`, else its `profile`).
@@ -154,7 +156,81 @@ host holds more than 30 minutes of its own traffic, compressed bytes as
 room; `metrics-shipping-dropped` (critical) when in the last hour the full queue dropped blocks
 or storage rejected one with `400` or `409`. The queue's own gauges travel through the queue:
 while a host cannot reach storage at all, `host-down` fires and holds both back, and the drops
-of such an outage show once the host reports again.
+of such an outage show once the host reports again. The store's own alerts,
+`metrics-store-budget` and `metrics-store-forecast`, are described below.
+
+### Store budget and drop list
+
+A metrics store fills its disk slowly and then all at once: one exporter that puts a request
+path, a user id or a pod name into a label adds series on every scrape, and the store's size and
+memory follow. The module gives the store a declared room and a way to keep such series out.
+
+```yaml
+metrics:
+  role: server
+  retention: 90d
+  budget:
+    disk: 40GB
+    series: 300000
+  drop:
+    - "go_.*"
+    - metric: http_request_duration_seconds_bucket
+      labels: [path]
+```
+
+**What the store reports.** The vmagent of a `role: server` host renames the store's own
+`vm_app_version` series, by `metric_relabel_configs` of the `victoriametrics` scrape job, to
+`ayeops_metrics_store_info`, with the labels `retention_seconds` (`retention` in seconds, a year
+as 365 days like VictoriaMetrics), `budget_disk_bytes` and `budget_series` when declared, next
+to its `version` and `short_version`. The declared numbers live in the store, so alerts and
+panels read them with MetricsQL's `label_value()` and need no render-time constants; no extra
+scrape and no extra container. Usage comes from VictoriaMetrics `v1.153.0` itself, as its own
+Grafana dashboard reads it: `vm_data_size_bytes` summed over its types (the disk the store
+uses), `vm_cache_entries{type="storage/hour_metric_ids"}` (series that got a sample in the
+current hour, the active series), `vm_new_timeseries_created_total` (churn),
+`vm_rows{type!~"indexdb.*"}` and `vm_rows_added_to_storage_total` (stored and ingested samples)
+and `vm_free_disk_space_bytes` minus `vm_free_disk_space_limit_bytes` (room left on its disk).
+
+**Alerts.** `metrics-store-budget` (warning, for 30 minutes) fires per declared budget, with the
+label `budget="disk"` or `budget="series"`, while usage is above it. It is rendered only when
+some host declares a `budget`. `metrics-store-forecast` (warning, for 6 hours) runs on every
+fleet with a metrics server and needs nothing declared: the store's bytes per stored sample
+times its ingest rate over the last day times `retention` plus 31 days is the size it reaches
+at its peak (VictoriaMetrics deletes a monthly partition only on the first day of the next
+month, so it holds up to `retention` plus one month); the alert fires when that is more than
+the disk budget, or, with no `disk` budget, more than the store's size plus the free room on its
+disk. It is the estimate the VictoriaMetrics capacity guidance makes (size after a day times
+the days of retention), early in the store's life a little high, since the index of the first
+day weighs more than it will later. Both link the "Store size and its room" panel of the
+health dashboard. Runbooks: [metrics-store-budget](runbooks/metrics-store-budget.md),
+[metrics-store-forecast](runbooks/metrics-store-forecast.md).
+
+**Dashboard.** The row "Metrics store" of the health dashboard draws the store size, the disk
+budget, the room on disk and the peak at full retention; active series against the series
+budget; and new series per hour. The top metric names by series count are not drawn: they come
+from `/api/v1/status/tsdb`, which the Prometheus datasource of Grafana cannot query, and the
+PromQL alternative, `count by (__name__)` over every series, is too heavy for a panel that
+refreshes every minute; VictoriaMetrics' own vmui shows them under "Explore cardinality" at
+`http://<server>:8428/vmui/`.
+
+**The drop list.** Each entry is a regular expression that must match a metric name in full,
+the way relabeling anchors it, or `{metric, labels}`: with `labels`, the series stay and lose
+those labels, only on metrics `metric` matches, or on every series without `metric`. A string
+or a `metric` alone becomes `action: drop` on `__name__`, an entry with labels becomes
+`action: labeldrop` with `if: '{__name__=~"<metric>"}'`. The rules go to `metrics/relabel.yaml`:
+
+- on `role: server`, VictoriaMetrics reads it with `-relabelConfig` and applies it to every
+  sample it ingests: from every host's vmagent, from `aye report` and from the GitHub importer;
+- on `role: agent`, its vmagent reads it with `-remoteWrite.relabelConfig` and drops before it
+  ships, which also spares the link and the queue.
+
+A server's list therefore covers the whole fleet; an agent's covers what it ships. A series
+dropped never existed for the store: what it held before stays until retention ends. Dropping
+a label merges series that differed only in it into one, whose samples then interleave, so drop
+a label only from a metric where that is meant (a histogram bucket per path), or drop the
+metric. `aye check` refuses an entry that drops a metric, or a label, an alert, a dashboard
+panel or a portal query of the fleet reads, and a pattern RE2 reads otherwise than Python (rule
+[`metrics-drop`](rules.md#host-and-module-rules)).
 
 ### Backup of the store
 
@@ -247,7 +323,7 @@ healthcheck watches. Its variables: `AYE_BACKUP_DIR`, `AYE_STORAGE_DIR`, `AYE_TE
 
 ## logs
 
-Loki `3.7.8` single binary on local disk and Alloy `v1.22.0`. Needs `metrics` on the same host,
+Loki `3.7.10` single binary on local disk and Alloy `v1.22.0`. Needs `metrics` on the same host,
 which scrapes both.
 
 | Setting | Default | Meaning |
@@ -345,7 +421,9 @@ against cores, pressure (PSI) and hardware temperatures; memory, swap and OOM ki
 fill, free space now and in 7 days at the pace of the last day, disk throughput and busy time.
 Rows that need another module appear only when that module runs on some host: network traffic
 and errors with [network](#network), drives with [smart](#smart), the battery with `battery`, the
-reboot flag with `reboot`.
+reboot flag with `reboot`, pending images with [image-updates](#image-updates), vulnerabilities
+with [vulns](#vulns) and the days left of support with [eol](#eol). On a host that does not run
+vulns or eol, the panels of its row say so instead of showing no data.
 
 `memory-low` misses a host that keeps enough memory available by swapping out; a large host with
 a database sized close to its RAM does exactly that, which is what `swap-out-sustained` catches.
@@ -353,7 +431,7 @@ Host network interfaces are the job of the [network](#network) module.
 
 ## containers
 
-cAdvisor `v0.60.6` from `ghcr.io/google/cadvisor`, privileged, docker containers only.
+cAdvisor `v0.61.1` from `ghcr.io/google/cadvisor`, privileged, docker containers only.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -395,11 +473,12 @@ fails only on the NVMe temperature bit, «Temperature warning» in orange.
 
 ## gpu
 
-[nvidia_gpu_exporter](https://github.com/utkuozdemir/nvidia_gpu_exporter) `1.19.0` from
-`utkuozdemir/nvidia_gpu_exporter`. It runs `nvidia-smi`, which the NVIDIA Container Toolkit
-injects into the container through a device reservation with the `utility` capability; the host
-needs the NVIDIA driver and the toolkit (`nvidia-ctk runtime configure --runtime=docker`). The
-healthcheck runs `nvidia-smi -L` in the container, so it fails when the driver is out of reach.
+[nvidia_gpu_exporter](https://github.com/utkuozdemir/nvidia_gpu_exporter) `2.0.0` from
+`utkuozdemir/nvidia_gpu_exporter`, started with `--collect.backend=exec`. It runs `nvidia-smi`,
+which the NVIDIA Container Toolkit injects into the container through a device reservation with
+the `utility` capability; the host needs the NVIDIA driver and the toolkit
+(`nvidia-ctk runtime configure --runtime=docker`). The healthcheck runs `nvidia-smi -L` in the
+container, so it fails when the driver is out of reach.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -407,10 +486,14 @@ healthcheck runs `nvidia-smi -L` in the container, so it fails when the driver i
 
 Why not `dcgm-exporter`: DCGM supports data-center GPUs; on GeForce cards most of its fields are
 unsupported, and consumer GPUs are the common case in a small fleet. `nvidia-smi` answers the
-same way on every card. The exporter's NVML backend also counts XID errors; since `1.16.0` the
-`-nvml` variant of its image is no longer experimental and is published for `linux/amd64` and
-`linux/arm64`, but the module still runs the `nvidia-smi` backend, so XIDs are not collected
-yet; `gpu-collect-failing` covers the worst of them (XID 79 makes `nvidia-smi` fail).
+same way on every card. Since `2.0.0` the exporter reads the driver library through NVML by
+default, which also counts XID errors; the module passes `--collect.backend=exec` to stay on
+`nvidia-smi`. With NVML an exporter that cannot load `libnvidia-ml.so.1` exits at startup,
+so a host that lost its driver would show a restarting container instead of
+`nvidia_smi_last_collect_success 0`, and the collection status metric would change from
+`nvidia_smi_command_exit_code` to `nvidia_smi_nvml_return_code`. The other metrics keep their
+names on both backends. XIDs are therefore not collected yet; `gpu-collect-failing` covers the
+worst of them (XID 79 makes `nvidia-smi` fail).
 AMD GPUs are planned; `aye discover` lists them as suggested, not enabled.
 
 Alerts: `gpu-temperature-high` (above 85 °C for 10m), `gpu-memory-full` (above 95 % for 15m),
@@ -874,7 +957,7 @@ Which containers are watched:
 
 | Image reference | Watched |
 |---|---|
-| tag with a full version, `13.2.7`, `v0.60.6`, `3.13.18-alpine3.23` | no, Renovate's |
+| tag with a full version, `13.2.7`, `v0.61.1`, `3.13.18-alpine3.23` | no, Renovate's |
 | any `@sha256:` digest | no |
 | `latest`, no tag, a bare major or major.minor (`18`, `18-alpine`, `3.13`), a word (`stable`) | yes |
 | an image that only exists locally (no repo digest, a local build) | no, counted as `local` |
@@ -935,7 +1018,8 @@ volume:
 
 What a run does is up to each repository's own `renovate.json`: managers, grouping,
 `minimumReleaseAge`, schedule, automerge. A repository without one gets Renovate's onboarding
-pull request first. The schedule in a repository's config is read in its `timezone`; set the
+pull request first, which since Renovate 45 proposes a config that extends `config:recommended`.
+The schedule in a repository's config is read in its `timezone`; set the
 module's `schedule` inside that window, or the daily run only refreshes the metrics and the
 dependency dashboard issue.
 
@@ -1109,11 +1193,16 @@ Metrics, in `ayeops_vulns.prom` in the [node](#node) textfile directory:
 |---|---|
 | `ayeops_vulns_vulnerabilities{image,severity,fixed}` | findings of the last scan of the image by `critical`, `high`, `medium`, `low`, `unknown` and `fixed` `true` or `false`; every combination is written, 0 included; absent for an image whose scan failed |
 | `ayeops_vulns_image_scan_success{image}` | 1 when the last run wrote a report for the image, 0 when it did not |
+| `ayeops_vulns_image_os{image,family,version}` | 1 per scanned image whose report names the system inside it (Trivy's `Metadata.OS`: `debian` `12.7`, `alpine` `3.20.3`); [eol](#eol) on the same host reads it |
 | `ayeops_vulns_images{result}` | images of the last run by `ok` and `failed` |
 | `ayeops_vulns_last_run_timestamp_seconds` | end of the last run, good or not; a fresh agent starts the clock at its first start |
 | `ayeops_vulns_last_success_timestamp_seconds` | last run with the database refreshed and every image scanned |
 | `ayeops_vulns_last_run_success`, `_run_duration_seconds` | the last run |
 | `ayeops_vulns_db_update_success`, `_db_updated_timestamp_seconds` | the database step of the last run, and when the database in the cache was built |
+
+The Vulnerabilities row of `AyeOps / Hosts` lists each image with its critical and high findings,
+how many of them have a fix and whether its scan worked, the totals of the host and the age of
+the last scan; each alert of the module links to the panel that draws it.
 
 Alerts: `vulns-critical-fixable` (an image with a critical finding that has a fix, for 1h, one
 alert per image), `vulns-scan-failed` (the last run wrote no report for an image, one alert per
@@ -1165,6 +1254,19 @@ What it tracks:
   24.04. Images that map to nothing are listed in `ayeops_eol_unmapped`. `aye render` writes the
   result into `AYE_EOL_COMPONENTS` and `AYE_EOL_UNMAPPED` of `eol-agent`, so a deploy that
   changes the images recreates it.
+- **The base inside an image.** Where [vulns](#vulns) runs on the same host, `aye render` points
+  `AYE_EOL_VULNS` at its textfile, `ayeops_vulns.prom` in the same directory, and the agent reads
+  the `ayeops_vulns_image_os` lines of it: the system Trivy found inside each image it scanned.
+  An image of the agent's own list (by its reference without the digest) gets that system as a
+  second component under its name: `alpine` 3.20.3 is `alpine-linux` 3.20, `debian` 12.7
+  `debian` 12, `ubuntu` 24.04, `redhat` (as `rhel`), `centos`, `rocky`, `alma`, `oracle`,
+  `fedora`, `amazon` (major), `opensuse-leap` 15.6. So `redis:7` and `nginx:latest`, whose tags
+  say nothing, still count down to the end of their Debian base, and an image that mapped to
+  nothing leaves `ayeops_eol_unmapped`. A base the tag already names (`-alpine3.23`) is not
+  added twice. A product found this way is fetched at the next hourly rewrite. Without vulns, or
+  before its first scan, nothing changes; Trivy does not see the version of a product built from
+  source (the `redis` of `redis:7`), so the cycle of the product itself still needs a tag that
+  carries it.
 - **The host OS.** With `os: true` the host's `/etc/os-release` is mounted read-only and its
   `ID` and `VERSION_ID` become `component="os"`: `ubuntu` 22.04, `debian` and `raspbian` 12,
   `alpine` 3.20 (from 3.20.3), `rhel`, `rocky`, `almalinux`, `centos`, `fedora`, `amzn` (major),
@@ -1225,6 +1327,11 @@ Metrics, in `ayeops_eol.prom` in the [node](#node) textfile directory:
 | `ayeops_eol_fetch_success{product}`, `ayeops_eol_data_timestamp_seconds{product}` | the last fetch of the product, and when its cached data was last confirmed |
 | `ayeops_eol_last_fetch_timestamp_seconds`, `ayeops_eol_last_fetch_success` | the last attempt over every product |
 | `ayeops_eol_last_success_timestamp_seconds` | last attempt in which every product was fetched; a fresh agent starts the clock at its first start |
+
+The End of support row of `AyeOps / Hosts` lists each component with the days left of security
+support and of support and whether endoflife.date knows its cycle, soonest first, next to the
+soonest end on the host, the components past security support, of an unknown cycle or not
+mapped, and the age of the data; each alert of the module links to the panel that draws it.
 
 Alerts, all `warning` (an end of support is daytime work, nobody is paged for it at night):
 `eol-soon` (security support of a component ends in under 90 days, one alert per component and
@@ -1317,7 +1424,7 @@ time a day earlier, 30m, info), `cloudflare-free-limit` (any resource above 80 %
 
 ## delivery
 
-Optional, on the host that runs the metrics server. vmalert `v1.153.0` evaluates recording rules
+Optional, on the host that runs the metrics server. vmalert `v1.157.0` evaluates recording rules
 over the samples that [`aye report`](delivery.md) pushes from CI and deploy scripts and writes
 the results back to storage, so dashboards and alerts read cheap pre-computed series. It does
 not notify anyone itself (`-notifier.blackhole`); the alerts are Grafana rules like every other.
@@ -1471,6 +1578,7 @@ Without `checks`, the watched host's own modules give the defaults:
 | `grafana` | `http` | `grafana.root_url` over HTTPS, else `http://<address>:3000` if exposed | `/api/health` answers 2xx with `"database": "ok"` |
 | `victoriametrics` | `http` | `metrics` server exposing `8428` | `/health` answers 2xx |
 | `samples` | `fresh` | the same | `time() - max(timestamp(up))` is at most `max_age_seconds` (180): vmagent still writes into storage |
+| `delivery` | `fresh` | the same, with a grafana [`drill`](#alert-drill) on the watched host | `time() - max(ayeops_grafana_reader_delivery_last_success_timestamp_seconds)` is at most the drill period (36 or 8 days): Grafana still delivers to its contact point |
 
 An entry with a known name changes that check (`{name: samples, max_age_seconds: 300}`),
 `enabled: false` drops it, and a new name adds one. Kinds:
@@ -1851,6 +1959,12 @@ it fires joins the open incident. `Pending` that never fires is no incident; `Re
 `Error` keep an incident open. The start is when the alert fired, so the duration is the time
 to restore as the [design](autopilot.md) defines it, alert to healthy.
 
+**A drill is no incident.** A state change of an instance labelled `drill="true"`, the
+[alert drill](#alert-drill), is read and skipped: no record, no open incident, no downtime or
+degraded minutes, no lost requests, no money and no time to restore, so a fleet that runs the
+drill monthly keeps its downtime at zero. Each change of a drill to `Alerting` counts in
+`ayeops_incidents_drills_total` instead. Only the exact value `true` marks a drill.
+
 | Field | Meaning |
 |---|---|
 | `service` | the `service` label of a service alert; for a module alert the `module` label, e.g. `node` |
@@ -1867,7 +1981,8 @@ to restore as the [design](autopilot.md) defines it, alert to healthy.
 | `acknowledged_by`, `acknowledged_via` | the person (`null` when GoAlert names nobody) and how: `telegram`, `web`, a contact method, or `api-key` |
 | `goalert_alert` | the id of the GoAlert alert the incident was matched to |
 | `lost_requests` | the requests the incident cost its services behind the ingress, see below; `null` when none of them is behind the ingress or none could be measured |
-| `requests` | per service behind the ingress: `served`, `expected`, `lost` and the `weeks` of baseline, or `lost: null` with a `reason` |
+| `requests` | per service behind the ingress: `served`, `expected`, `lost` and the `weeks` of baseline, or `lost: null` with a `reason`; for a service priced by `monthly_revenue` also the `traffic` of the four weeks before, see [downtime in money](#downtime-in-money) |
+| `cost` | for a downtime incident, per service of `services` with a [`cost`](manifest.md#cost): `basis` (`estimated` or `measured`), `money` and for an estimate `by` (`requests` or `minutes`), or `money: null` with a `reason`; empty otherwise |
 | `id`, `fingerprint`, `alert`, `rule_id`, `labels`, `timeline` | identity, the rule title, all labels and the state changes in between (at most 50) |
 
 Each closed incident is appended as one JSON line (`schema: 1`, `source: grafana-annotations`)
@@ -1960,7 +2075,7 @@ same way: the union per service of the incidents in `degraded_severities`, host 
 with the manifest services of the host. A service that is down and degraded at once has the
 minutes in both; the two are separate measures, not parts of one sum.
 
-**Lost requests** need no input. Traefik of the [ingress](#ingress) (`traefik:v3.7.14`) counts
+**Lost requests** need no input. Traefik of the [ingress](#ingress) (`traefik:v3.7.20`) counts
 every answer of a route in `traefik_service_requests_total{service="<route>@file", code}`
 (service labels are on by default in Traefik 3, router labels are not); the `metrics` module
 scrapes it with the `host` label of its host. A route targets a compose service a module
@@ -1985,6 +2100,52 @@ service overlap, a later-starting one adds only the share of its lost requests t
 outside the earlier ones, assuming the loss spread evenly over its window, so the shared minutes
 count once.
 
+### Downtime in money
+
+A service with a [`cost`](manifest.md#cost) gets the money its downtime cost, next to the
+weighted minutes, for each incident in `downtime_severities`; a host outage prices every
+service of its host by that service's own cost. A degraded incident costs no money: a slow
+service still earns, and pricing its minutes as full minutes of revenue would overstate them,
+so what it lost stays in its lost requests. The design is in
+[What downtime costs](autopilot.md#what-downtime-costs); the kit converts no currency, every
+figure is in the currency of the manifest's `cost` entries and the dashboards show plain
+numbers.
+
+**Estimated**, from `monthly_revenue`, at the close. When the incident's lost requests were
+measured (above), the same query also asks for the successful requests of the four weeks
+before the incident (`increase(...[4w] offset <duration>s)`), and the money is the revenue of
+those four weeks times the share of their requests the incident lost:
+`monthly_revenue * 28 days / month * lost / traffic`, a month being a twelfth of 365.25 days.
+A minute at the evening peak loses more requests than one at 4 a.m. and so costs more, and an
+alert that fired while the requests kept coming costs nothing. Without that share (a service
+outside the ingress, a lost count of `null`, no traffic in the four weeks) every minute costs
+the same, `monthly_revenue / 43830` (the minutes of a month), times the duration. `by` in the
+record says which: `requests` or `minutes`.
+
+**Measured**, from `value_query`, the money per minute the service earns, such as
+`sum(rate(shop_paid_amount_total[5m])) * 60`. Some customers come back and pay after the
+recovery, so the agent waits two hours after the end, plus a minute for the last scrape, then
+asks VictoriaMetrics once: `sum(sum_over_time((<value_query>)[<duration>s:60s]))` over the
+incident and over the two hours after it, each also `offset 1w` to `offset 4w`. `earned` is
+the incident's own window, `expected` the median of the weeks that have data (the median for
+the reason above), `comeback` what the two hours after earned above the median of their own
+weeks, never below 0 and 0 when those weeks have no data, and `money` is
+`expected - earned - comeback`, never below 0: the loss that did not come back. It is `null`
+with a `reason` when the incident is shorter than one minute (one step of the subquery), when
+no week has data, or when the query fails; a failed query is not repeated. The record is
+written at the close and the journal is append-only, so the record says
+`reason: measured two hours after the end, in costs.jsonl`, the wait is kept in `state.json`
+(a restart loses nothing), and the result is one line per incident and service in
+`costs.jsonl` next to the journal: `schema`, the record's `id`, `service`, `basis`, `start_ts`,
+`end_ts`, `earned`, `expected`, `comeback`, `money` and `weeks`, or `money: null` and a
+`reason`. A line that appears twice counts once.
+
+`ayeops_incident_cost_total` sums the money per service and basis, closed incidents only, with
+overlapping incidents of one service sharing their minutes as the lost requests do;
+`ayeops_incident_priced_total` counts the incidents that got a figure, so the dashboard
+divides the two for the cost per incident. Every incident's own figure is in its record and
+its line.
+
 Metrics (job `incidents`; the `host` label is the host that scrapes the agent, so the incident's
 own host is `alert_host`):
 
@@ -2003,21 +2164,28 @@ own host is `alert_host`):
 | `ayeops_incidents_step_success` | `step` (`read`, `journal`, with `oncall` `acks`) | 1 when the last read of Grafana, write of the journal or read of the acknowledgements worked |
 | `ayeops_incidents_last_round_timestamp_seconds`, `ayeops_incidents_last_sync_timestamp_seconds` | | the last round, and the last one that got through |
 | `ayeops_incidents_journal_records`, `ayeops_incidents_transitions_total` | | records in the journal, state changes read |
+| `ayeops_incidents_drills_total` | | state changes of a drill to `Alerting`, read and kept out of the journal; never lower than before |
 | `ayeops_incident_lost_requests_total` | `service`, `criticality` | lost requests of closed incidents, for services behind the ingress; never lower than before |
 | `ayeops_incidents_request_queries_total` | `result` (`ok`, `error`) | queries for lost requests and how they ended |
 | `ayeops_incidents_ack_reads_total` | `result` (`ok`, `error`) | with `oncall`: reads of the acknowledgements from the bridge |
+| `ayeops_incident_cost_total` | `service`, `criticality`, `basis` (`estimated`, `measured`) | money downtime cost, for services with a `cost`, see [downtime in money](#downtime-in-money); never lower than before |
+| `ayeops_incident_priced_total` | `service`, `criticality`, `basis` | incidents that got a money figure |
+| `ayeops_service_cost_basis` | `service`, `basis` (`estimated`, `measured`, `tier only`) | 1 for each manifest service: how a minute of its downtime is priced |
+| `ayeops_incidents_cost_pending` | | measurements of a `value_query` waiting for the two hours after their incident |
+| `ayeops_incidents_value_queries_total` | `result` (`ok`, `error`) | with a `cost` in the manifest: queries of a `value_query` and how they ended |
 
 The `AyeOps / Incidents` dashboard shows the weighted downtime in the range and per week by
 service (the north star in tier units), raw downtime minutes, degraded minutes in the range
-and per week by service, lost requests in the range and per service, the modules affected by
+and per week by service, lost requests in the range and per service, the money downtime cost
+in the range by basis, per week by service and per service with how it is priced, the priced
+incidents and the cost per incident, the modules affected by
 host outages (minutes, unweighted), incidents per service, open incidents, night incidents, the
 median, 90th percentile and per-service mean time to restore, with `oncall` next to it the
 median and 90th percentile time to acknowledge, its median per criticality by day and night
 and the incidents closed without an acknowledgement, the weights, the agent itself,
 and, when the [autopilot](#autopilot) is enabled, the hit rate of its hypotheses. Alerts: `incidents-failing` (a step failing for 10 minutes),
-`incidents-stale` (no round for 10 minutes, or no metrics), and `target-down`.
-
-Money (`cost: {monthly_revenue}`, `cost: {value_query}`) is the next slice.
+`incidents-stale` (no round for 10 minutes, or no metrics), and `target-down`. With the
+journal, `AyeOps / Reliability` shows the downtime cost per service over 30 days.
 
 ## status
 
@@ -2326,6 +2494,7 @@ one host.
 | `dashboards` | none | a directory, relative to the manifest, whose `*.json` dashboards go into a folder named after `project`, next to the `AyeOps` folder |
 | `datasources` | `[]` | extra datasources for those dashboards, see below |
 | `locale` | `portal.locale` | language of the titles and legends of the AyeOps dashboards, `en` or `uk` |
+| `drill` | none | `{at, day, every, severity}`: the [alert drill](#alert-drill), `at` (`HH:MM`, UTC) is required, `day` defaults to `mon`, `every` to `month` (`week` or `month`), `severity` to `warning` |
 
 Provisioned: the VictoriaMetrics datasource (uid `victoriametrics`), the dashboards and alert
 rules of every module enabled on any host plus the alerts of your services and, with
@@ -2405,6 +2574,7 @@ at 0 instead of vanishing:
 | `host-gone` | none from the hold: it judges the volatile hosts itself, by `1 - ((max by (host) (max_over_time(<up>[<volatile>])) + on (host) group_right () (0 * last_over_time(<up>[<volatile> + 7d]))) or 0 * last_over_time(<up>[<volatile> + 7d]))` with `<up>` `up{job="node", host=~"<hosts>"}`, one term per duration |
 | every rule, both of these included, but `duty-overdue` | `unless on (host) (label_replace(<windows>, "host", "<host>", "", "") or ...)` for every host with a window |
 | `duty-overdue` | none, neither from the hold nor from a window: a [duty](manifest.md#duties) is done by a person, not on a host, and its series carry no `host` label, so a host guard could never match them |
+| `alert-drill` | none, for the same reason: the [drill](#alert-drill) is about the alert path, not a host |
 | a service rule of a service whose `host` is volatile | also `unless on () (max by (host) (<node up of that host over <volatile> + 7d>) == 0)` |
 | a service rule of a service whose `host` has windows | also `unless on () (<windows of that host>)` |
 
@@ -2455,7 +2625,8 @@ declare), `AyeOps / Services` (every scrape target by host and job:
 up, a timeline, scrape duration and series, and with `containers` per-container CPU, memory,
 traffic and starts) and `AyeOps / Reliability` (30-day availability and minutes down of the
 probed URLs and of each host's internet, alerts over time, the age of the last off-site copy and
-restore test with `offsite`, and of the secrets dump with `secrets`).
+restore test with `offsite`, of the secrets dump with `secrets`, and with `incidents` the
+money downtime cost per service).
 
 The dashboards that pick hosts (`AyeOps / Hosts`, `AyeOps / Services`, `AyeOps / Internet`)
 first offer a `Group` picker from the `group` label of the hosts, `All` by default; it narrows
@@ -2506,6 +2677,61 @@ With [`auth`](#auth) on the same host Grafana signs people in itself with the sa
 (`GF_AUTH_GOOGLE_*` for `google`, `GF_AUTH_GENERIC_OAUTH_*` for `oidc`): sign-up is allowed, the
 `admins` get `GrafanaAdmin`, the other `emails` get `Viewer`, and `role_attribute_strict` refuses
 every other account. The admin password form stays as break-glass.
+
+### Alert drill
+
+Every rule above ends in a notification that nobody checks until the night it matters: a bot
+removed from the chat, a revoked webhook, a silence left over, Grafana no longer evaluating
+rules. An alert path that broke this way stays silent, and silence reads as a quiet fleet.
+`drill` makes the path prove itself on a schedule and turns a missing proof into an alert:
+
+```yaml
+grafana:
+  drill:
+    at: "10:00"
+```
+
+| Part | What it does |
+|---|---|
+| rule `alert-drill` (group `drill`) | fires for 10 minutes on the first `day` of every month (every `day` with `every: week`) at `at` UTC, with the label `drill="true"` and the declared `severity`, and goes through the notification policy like any alert: the contact point, GoAlert with `critical` or `page` and [oncall](#oncall); never the [autopilot](#autopilot), whose route skips `drill="true"`. Its message says it is a drill ([runbook](runbooks/alert-drill.md)) |
+| a drill by hand | the rule also fires for 15 minutes after a sample of `ayeops_alert_drill_requested` above 0 arrives in VictoriaMetrics; `aye drill` prints the schedule, the next drill and the `curl` line that pushes it, on the Grafana host or from the private network when the store exposes `8428`. The sample takes the whole path, push, store, rule, policy and contact point, so it is also the check after a new bot token or chat |
+| record of the last delivery | `grafana-reader`, rendered for the drill even without another consumer, reads the contact point's last delivery attempt and its error from Grafana every 5 minutes, with the admin password (`GET /api/alertmanager/grafana/config/api/v1/receivers`, what the contact point page shows), and keeps the newest attempt without an error in `/tmp/delivery.json` of its volume, so a restart of Grafana, which forgets its attempts, or of the reader keeps it; until the first delivery it counts from the reader's first start |
+| `alert-delivery-stale` (warning, 1h) | no delivery recorded for longer than the longest gap between two drills plus a day: 36 days with `every: month`, 8 with `week` ([runbook](runbooks/alert-delivery-stale.md)) |
+| `alert-delivery-failing` (critical, 10m) | the newest attempt failed; critical, so with oncall it reaches GoAlert through its own webhook while the chat leg is broken ([runbook](runbooks/alert-delivery-failing.md)) |
+| sentinel check `delivery` | a [sentinel](#sentinel) watching the Grafana host adds a `fresh` check of the same record with the same period, so a lost path is also reported by the sentinel's own message and by its dead-man ping stopping |
+
+Any delivered notification counts, not only the drill's: the question is whether the path
+works, and a busy fleet proves it every day. The drill is there for the quiet fleet, so that a
+month without a notification means the path is broken rather than that nothing happened.
+`aye check` refuses a drill with `alerting.contact: none` (rule
+[`alert-drill`](rules.md#host-and-module-rules)), which has nowhere to deliver.
+
+The metrics of the reader: `ayeops_grafana_reader_delivery_last_success_timestamp_seconds`,
+`ayeops_grafana_reader_delivery_last_attempt_ok` (only while Grafana remembers an attempt) and
+`ayeops_grafana_reader_delivery_max_age_seconds`, each with the label `receiver`, the contact
+point. A failed read of the contact points is logged once (`delivery: ...`) and leaves the
+record as it was, so it ends in `alert-delivery-stale` if it lasts.
+
+The pipeline of the metrics themselves already has its own checks: `target-down` per scrape
+job, the `metrics-shipping-*` alerts of vmagent's queue, and the sentinel's `samples` check,
+which asks the store from another host whether `up` is fresh. The drill does not repeat them;
+its sample by hand adds the push path that `aye report` uses.
+
+What it does not prove: that someone reads the channel. A muted chat accepts the message as
+well as a watched one. Run the drill with `severity: critical` and oncall to cover that too:
+GoAlert repeats it until someone presses the button, and its alert log holds who
+acknowledged it and when.
+
+A drill is an alert like any other on its way out and is marked as a drill wherever it would
+be taken for a real one:
+
+| Consumer | A drill |
+|---|---|
+| [incidents](#incidents) | read and skipped: no record, downtime, cost or time to restore; counted in `ayeops_incidents_drills_total` |
+| [oncall](#oncall) bridge | the Telegram message of a drill that pages starts with `🧪 Drill` (`Навчання` in Ukrainian) instead of `🚨 Alert` or `🚨 Page` |
+| [autopilot](#autopilot) | never sees it: its route skips `drill="true"`, and its webhook ignores a drill that reaches it another way, so no run, dossier or deploy label |
+| [status](#status) page | never shows it: the reporter maps only rules with a `service` label to components, and the drill has none |
+| Grafana's `Health` and `Reliability` dashboards | count it as one firing alert for its 10 minutes: `grafana_alerting_alerts` has no label of the rule |
 
 ### Dashboards drawn in Grafana
 
@@ -2586,7 +2812,7 @@ token reads what any `Viewer` reads.
 
 The reader is rendered only when it has a consumer: an enabled module on the Grafana host whose
 catalog declares a service with `grafana_reader: true` (`status` and `incidents` among the
-built-in ones). Without one there is no `grafana-reader` service, volume, script, scrape job or
+built-in ones), or a grafana [`drill`](#alert-drill), whose delivery record the reader keeps. Without one there is no `grafana-reader` service, volume, script, scrape job or
 `grafana-reader-failing` alert, so an install that reads Grafana with nothing does not pay its
 32 MB; a consumer on another host does not count, it fails `grafana-reader-mount` instead.
 
@@ -2682,7 +2908,7 @@ without declaring it is an error too.
 
 ## ingress
 
-Traefik `v3.7.14` serving human HTTPS names for the internal services of a host over a private
+Traefik `v3.7.20` serving human HTTPS names for the internal services of a host over a private
 network, e.g. `https://grafana.ops.acme.example` instead of `http://10.8.0.1:3000`.
 
 | Setting | Default | Meaning |
@@ -2719,7 +2945,7 @@ A route that targets `victoriametrics` redirects `/` to `/vmui/`, so the bare na
 
 ## auth
 
-oauth2-proxy `v7.15.5` (the `-alpine` image, which has `wget` for the healthcheck) in front of
+oauth2-proxy `v7.15.6` (the `-alpine` image, which has `wget` for the healthcheck) in front of
 the ingress routes. Requires `ingress` on the same host.
 
 | Setting | Default | Meaning |
@@ -2766,7 +2992,7 @@ The gate covers the names below the ingress domain only. A port a module publish
 ## portal
 
 Two static pages generated from the manifest, served by `nginxinc/nginx-unprivileged`
-`1.31.5-alpine3.24` (32 MiB, port `8080` on `127.0.0.1`, one worker per CPU of its limit). Route
+`1.31.7-alpine3.24` (32 MiB, port `8080` on `127.0.0.1`, one worker per CPU of its limit). Route
 it through ingress on the same host, `routes: {portal: portal:8080}` (rule `portal-route`), and
 it answers at `https://portal.<domain>`. `aye render` writes the pages to `<host>/portal/` and
 the nginx config to `<host>/portal-nginx/default.conf`; `aye portal <manifest> -o <dir>` writes
@@ -2895,11 +3121,13 @@ with its own machine identity and fetches its folder at deploy time with
 [`aye secrets pull`](#aye-secrets). The default provider is [Infisical](https://infisical.com)
 `v0.167.14` (`infisical/infisical`), with its own PostgreSQL `18.6-alpine3.24` and Valkey
 `9.2.0-alpine3.24`. Requires `metrics`, `node` and [`backups`](#backups) on the same host.
+With `provider: sops` there is no server at all: each host's `.env` is a SOPS-encrypted file
+in the manifest's repository, see [SOPS with age](#sops-with-age).
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `url` | required | the address people and hosts use, e.g. `https://secrets.ops.acme.example`; Infisical's `SITE_URL`, no path |
-| `provider` | `infisical` | the only provider so far, see [providers](#providers) |
+| `url` | required with Infisical | the address people and hosts use, e.g. `https://secrets.ops.acme.example`; Infisical's `SITE_URL`, no path |
+| `provider` | `infisical` | `infisical` or `sops`, see [providers](#providers); `sops` takes no other setting |
 | `backup_hour` | `3` | UTC hour from which the daily dump runs |
 | `backup_keep_days` | `14` | dumps older than this are deleted |
 | `google_login` | `false` | sign-in with Google; needs `AYE_SECRETS_GOOGLE_CLIENT_ID` and `AYE_SECRETS_GOOGLE_CLIENT_SECRET`, redirect URI `<url>/api/v1/sso/google`, see the [runbook](runbooks/infisical.md#google-sign-in) |
@@ -2922,6 +3150,13 @@ Route it through ingress on the same host, `routes: {secrets: infisical:8080}`, 
 route in `probes.http` so `probe-failing` and `tls-expiring` watch it. Keep the route reachable
 without a browser sign-in in front of it: hosts call `/api/` through it with their machine
 identity.
+
+A MongoDB app connection, dynamic secret or credential rotation in Infisical needs the port of
+its host, and a host without a `mongodb+srv://` prefix. Otherwise Infisical looks the host up
+as `mongodb+srv://`, and the MongoDB driver
+of `v0.167.14` (6.8.1, CVE-2026-126837, fixed in 7.8.0 that no Infisical release ships yet)
+can follow a forged SRV answer to another host, TLS included. With a port it connects to the
+host it was given.
 
 Variables, all required. The passwords are hex because they end up inside connection URLs.
 
@@ -2984,16 +3219,118 @@ creating keys, and an audit log of who read what.
 | Infisical (default) | machine identity, Universal Auth with trusted IPs | one self-hosted service with a UI, folders, imports and an audit log for a small fleet |
 | OpenBao or HashiCorp Vault | AppRole on a KV v2 mount | you already run Vault, or need dynamic database credentials and leases |
 | 1Password | service account or Connect server | the team lives in 1Password and accepts a hosted dependency |
-| SOPS with age | an age key per host | no server at all: encrypted files in git, rotation is a commit |
+| SOPS with age (`provider: sops`) | an age key per host | no server at all: encrypted files in git, rotation is a commit; see [below](#sops-with-age) |
 
 Adding one is a branch in `compose.yaml.j2` keyed on `provider` and a class implementing
 `SecretsProvider` in `src/ayeops/secrets.py`; the CLI, the file format and the settings stay.
+
+### SOPS with age
+
+```yaml
+hosts:
+  edge:
+    modules:
+      secrets: {provider: sops}
+```
+
+On a host with `provider: sops` the module renders no container, volume, file, scrape job or
+dump, and needs neither `metrics`, `node` nor `backups`. What it adds is a promise that
+`aye check` holds: the host's `.env` lives in the manifest's repository, encrypted.
+
+**Layout.** One file per host, `secrets/<host>.env` next to the manifest, a
+[SOPS](https://getsops.io) dotenv file: the keys stay in plaintext, each value is
+`ENC[AES256_GCM,...]`, and the `sops_*` lines are SOPS's metadata (the data key encrypted to
+each age recipient, the MAC, the version). One file per host rather than per project, so each
+file is encrypted to its own host's age key and the operators' and to no other host: a host that
+leaks gives away its own `.env` and nothing more, the boundary an Infisical machine identity
+that reads one folder draws. Dotenv rather than YAML, because the file is the `.env` it becomes,
+one key per line, and a git diff names the keys that changed.
+
+The recipients come from `.sops.yaml` at the root of the repository; SOPS looks for it from its
+working directory upwards, and `aye` runs `sops` in `secrets/`:
+
+```yaml
+creation_rules:
+  - path_regex: (^|/)secrets/edge\.env$
+    age: age1edge...,age1alice...,age1bob...
+  - path_regex: (^|/)secrets/central\.env$
+    age: age1central...,age1alice...,age1bob...
+```
+
+Each host makes its key once with `age-keygen` from the [age](https://age-encryption.org)
+release, which prints the public key for its line in `.sops.yaml`:
+
+```sh
+install -d -m 700 ~/.config/sops/age
+age-keygen -o ~/.config/sops/age/keys.txt
+```
+
+SOPS finds the key there (`$XDG_CONFIG_HOME/sops/age/keys.txt` when that is set, on macOS
+`~/Library/Application Support/sops/age/keys.txt`), or through `SOPS_AGE_KEY_FILE`,
+`SOPS_AGE_KEY` or `SOPS_AGE_KEY_CMD`. After a change of recipients,
+`sops updatekeys secrets/<host>.env` re-encrypts the data key; rotation is a commit.
+
+**Where it decrypts: on the host.** `aye secrets pull --provider sops` runs where and when the
+Infisical pull runs, on the host right before compose reads `.env`, with the host's own key:
+
+```sh
+aye secrets pull --provider sops --file /srv/ops/secrets/edge.env -o /opt/ayeops/edge/.env || exit 1
+```
+
+That keeps the module's trust model: a host holds a credential that opens its own secrets and
+nothing else, and the machine that deploys never needs the values. Decrypting on the operator's
+machine would need a key that opens every host and would send plaintext over ssh. The
+ciphertext reaches the host however the repository does, a read-only checkout or a copy of the
+one file; it is safe to copy. `pull` runs
+`sops decrypt --input-type dotenv --output-type dotenv <file>` in the file's directory, reads
+the plaintext from its standard output into memory and writes `.env` exactly as it does from
+Infisical: sorted, bare or single-quoted, mode 600, one rename, nothing written on a failure.
+Exit code 128 of `sops` (no key of the machine opens the file) is reported with the places SOPS
+looks for one, 51 as a file changed without SOPS.
+
+**Creating and changing.** On the operator's machine, with `sops` and an age key among the
+file's recipients:
+
+```sh
+aye secrets gen --provider sops --manifest ops/ayeops.yaml --host edge
+aye secrets set AYE_TELEGRAM_BOT_TOKEN --provider sops --file ops/secrets/edge.env
+aye secrets push --provider sops --file ops/secrets/edge.env /srv/edge/.env
+```
+
+`gen` without `--file` writes `secrets/<host>.env` next to the manifest and creates `secrets/`.
+Each command decrypts the file into memory when it exists, adds its keys and pipes the whole
+plaintext on standard input to
+`sops encrypt --input-type dotenv --output-type dotenv --filename-override <file>`, which picks
+the recipients from the matching rule of `.sops.yaml`. Its output replaces the file, through a
+temporary file and one rename, only when it is a SOPS file whose every value is encrypted and
+that holds exactly the keys sent; otherwise nothing is written, so no plaintext lands in the
+repository. Listing the keys, which is all `gen` and `push` need to know what to keep, reads
+the plaintext key names and needs no key. `run` takes `--file` the same way. SOPS dotenv
+neither unquotes nor escapes: a value is stored as written, and one with a line break or a
+literal `\n` is refused, as `pull` refuses a line break in a `.env`. `--file` with Infisical
+and `--identity`, `--url`, `--project`, `--environment` or `--path` with SOPS exit 2.
+
+**Checks.** `aye check` reads the file without `sops` or a key: rule
+[`secrets-sops-file`](rules.md#host-and-module-rules) (it exists, is UTF-8 and every value is
+encrypted), `secrets-sops-keys` (every variable the host's compose requires is in it),
+`secrets-provider` (no Infisical setting with SOPS) and the warning `secrets-sops-unused` (a key
+no rendered file reads). `aye secrets gen` and `aye permissions` run despite the first two,
+since `gen` is what fixes them. On the host, [`aye doctor`](deploy.md#doctor) adds a `sops` and
+an `age key` row, and [`aye diff`](deploy.md#env-drift) compares the pulled `.env` like any
+other.
+
+**Binaries.** `sops` 3.9 or newer, the first with the `encrypt` and `decrypt` subcommands, on
+the operator's machine for `gen`, `set` and `push` and on the host for `pull`. SOPS reads age
+keys itself; the `age` binary is needed once per host, for `age-keygen`. AyeOps vendors neither:
+install them from the releases of getsops/sops and FiloSottile/age or from your distribution.
 
 ### aye secrets
 
 `aye secrets pull` signs in as a machine identity and writes one folder to a `.env`;
 `aye secrets push <.env>` imports an existing `.env` into a folder, for the migration. Both use
-the REST API with the standard library only, no provider CLI on the host.
+the REST API with the standard library only, no provider CLI on the host. With
+`--provider sops` and `--file <encrypted .env>` every command reads and writes that file
+instead, see [SOPS with age](#sops-with-age).
 
 | Variable | Flag | Meaning |
 |---|---|---|
@@ -3475,7 +3812,9 @@ arrives.
 
 A job with a `command` is installed by the kit: `aye render` writes a systemd timer and service
 for it, and `aye deploy` puts them in place, so the schedule is written once, in the manifest.
-A job without one is only declared, for a dump that cron or your own unit already runs.
+A job with a `database` instead names a PostgreSQL datasource of [grafana](#grafana), and the
+kit writes the `pg_dump` too, see [database jobs](#database-jobs). A job without either is only
+declared, for a dump that cron or your own unit already runs.
 
 ```yaml
 node:
@@ -3499,6 +3838,11 @@ backups:
 | `jobs.<name>.grace` | `2h` | minutes or hours (`30m`, `2h`) a run may take and start late; the missing threshold is the longest gap between two scheduled starts plus `grace` |
 | `jobs.<name>.command` | none | one line of `sh` that writes the dump, run as root by the job's systemd service; with it, `output` is required |
 | `jobs.<name>.output` | none | absolute path of the file or directory the command writes, the wrapper's `-o`. `sh` expands it at the start of each run inside double quotes, so `$(date ...)` works and `"`, `\` and a backquote are refused; the command finds the result in `$AYE_BACKUP_OUTPUT` |
+| `jobs.<name>.database` | none | instead of `command`: the `uid` of a `postgres` entry under `grafana.datasources` of any host, dumped with `pg_dump` (rule `backup-database`); with it, `version` is required, see [database jobs](#database-jobs) |
+| `jobs.<name>.version` | required with `database` | major of the `pg_dump`, `14` to `19`: the server's major, so the dump restores into it; the database jobs of one host share it |
+| `jobs.<name>.user`, `jobs.<name>.password_env` | the datasource's | the login of the dump instead of the datasource's, whose role usually reads only what the dashboards query; `password_env` names the variable that holds the password and needs `user` |
+| `jobs.<name>.directory` | `/var/backups/<name>` | absolute directory the dumps go to, `<name>-<YYYYmmddTHHMMZ>.dump`; no `$`, `:`, `"`, `\` or backquote |
+| `jobs.<name>.keep_days` | `14` | dumps of the job older than this many days are deleted after each successful dump |
 | `timezone` | the manifest's [`timezone`](manifest.md#top-level) | IANA zone of the schedules: the zone of the rendered timers, and of the host's cron for a job without a `command` |
 | `interval` | `300` | seconds between rewrites of the declaration file |
 
@@ -3592,7 +3936,8 @@ renamed, so a scrape never reads half of it.
 `when`, a setting that must be true for the job to exist), and its dump container runs
 `pg_dump`, or `tar` of a snapshot for the metrics store, through the same wrapper, mounted from
 `backups/backup_run.sh`.
-So `secrets` and `errors` require `backups` on their host (`backups: {}` is enough), as does
+So `secrets` with Infisical and `errors` require `backups` on their host (`backups: {}` is
+enough), as does
 `metrics` with `backup: true` (rule `metrics-backup`), and their dumps report under the label
 of the module:
 
@@ -3625,6 +3970,71 @@ succeeded, from its declaration, for 10m). Runbooks: [backup-failed](runbooks/ba
 dump afterwards; put its `schedule` after the dump's end plus `settle_minutes`. The Reliability
 dashboard shows the time since the last success of every job, and next to the `rpo` of the jobs
 a service declares one for.
+
+### Database jobs
+
+The manifest already knows the PostgreSQL databases Grafana reads: each `postgres` entry of
+[`grafana.datasources`](#grafana) has an address, a database, a login and the variable with its
+password. A job names one by its `uid`, and the kit writes the dump:
+
+```yaml
+backups:
+  jobs:
+    acme-orders:
+      schedule: "0 3 * * *"
+      database: acme-orders
+      version: 18
+      user: acme_dump
+      password_env: AYE_ACME_DUMP_PASSWORD
+```
+
+It becomes a job with a timer like one with a `command` (the schedule, `grace`, the wrapper, its
+metrics and both alerts are the same), whose `output` is
+`<directory>/<name>-$(date -u +%Y%m%dT%H%MZ).dump`, `/var/backups/<name>` by default. The job
+script runs, through the wrapper,
+
+```sh
+docker compose -f /opt/ayeops/<host>/compose.yaml exec -T backup-dumps \
+  sh /backups/db_dump.sh "$AYE_BACKUP_OUTPUT" <address> <port> <database> <user> <password_env> <sslmode> <keep_days>
+```
+
+so the dump runs in `backup-dumps`, a container of the host's compose project on the official
+`postgres:<version>-alpine` image (the same pins as the [restore drill](#restore-drill)) that
+does nothing but wait for it. `db_dump.sh` runs
+`pg_dump --format=custom --no-password` with `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`,
+`PGSSLMODE` (`require` with the datasource's `tls`, else `prefer`) and `PGPASSWORD` read from the
+container's environment under the name `password_env`, umask `077`, into
+`.<file>.tmp` beside the dump, renamed into place only after `pg_dump` exits 0, so
+[offsite](#offsite) never picks up half a dump; then it deletes the job's dumps (exactly
+`<name>-<YYYYmmddTHHMMZ>.dump`) older than `keep_days`. Its errors and its exit code are in
+`journalctl -u ayeops-<host>-backup-<name>.service`, with the wrapper's.
+
+The credentials go the way the datasource's do: compose requires each `password_env` from the
+host's `.env` (`${VAR:?}`) and passes it into `backup-dumps`, so no password lands in a rendered
+file, and the variable shows up in the host's `.env.example` and in
+[`aye permissions`](host-init.md#aye-permissions) with the grant a dump needs: membership in
+`pg_read_all_data` (PostgreSQL 14 and later). The datasource's own role usually reads only the
+tables the dashboards query, hence `user` and `password_env` on the job: with `user` the job takes
+both from itself, without it both from the datasource.
+
+`backup-dumps` joins the compose network of the host like Grafana does on its own host, so the
+datasource's `url` must be reachable from the job's host as written (rule `backup-database`): an
+address or a DNS name works from any host, a bare name such as `shop-db:5432` is a service on the
+compose network of the Grafana host and works only for a job there, and `localhost` or `127.x`
+is the container itself. The rule also refuses a `uid` no grafana declares, a datasource that is
+not `postgres`, and two database jobs of one host with different `version`s, since they share the
+container. The dump directories are mounted into it at the same paths and belong to root (docker
+creates a missing one so); point an [offsite](#offsite) `source` at `<directory>/*.dump` to copy
+the newest dump off the host.
+
+| Service | Limit | Role |
+|---|---|---|
+| `backup-dumps` | 256 MiB, 1 CPU | only with a database job on the host: `postgres:<version>-alpine` running `sleep`, read-only root, a 16 MiB `/tmp`, no capabilities, `no-new-privileges`, 64 processes; healthy while `pg_dump --version` answers |
+
+`pg_dump` of a newer major reads an older server, but its archive restores only into its own
+major or a newer one: take the server's major, and the same one for a
+[restore drill](#restore-drill) of the copy. Like every timer job, a database job needs systemd
+on its host.
 
 ## offsite
 
@@ -4041,6 +4451,8 @@ dashboards: [queue.json]
 files: []
 ```
 
+`requires_when`, a Jinja expression over `settings`, applies `requires` only while it holds, as
+the `secrets` module requires `backups` for Infisical and nothing for SOPS.
 `compose.yaml.j2` renders `services:` and `volumes:` with `settings`, `host`, `project` and
 `remote_write_url` in scope, `scrape.yaml.j2` renders a list of vmagent jobs. The renderer adds
 limits, platform, restart policy and labels exactly as for built-ins.

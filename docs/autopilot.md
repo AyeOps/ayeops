@@ -185,7 +185,9 @@ not.
 **Measured money** works the same way on `value_query`: what the service earned during the
 incident against the same minutes of the past four weeks, minus the surplus over that baseline
 in the two hours after recovery, because some customers come back and pay later. What is left is
-the loss that did not come back.
+the loss that did not come back. Both ship in the [incidents](modules.md#downtime-in-money)
+module; a service outside the ingress, whose traffic the kit does not count, spreads its
+`monthly_revenue` evenly over the minutes of the month.
 
 After every incident, and per service per month, the [journal](#the-incident-journal) and the
 `Incidents` dashboard show the downtime in minutes, the lost requests and the money when there

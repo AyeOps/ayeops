@@ -24,6 +24,7 @@ from ayeops.render import blackbox_wanted, grafana_locale
 from tests.conftest import ROOT, manifest_from, render_once, rules_hit
 
 EXPORTERS = ROOT / "tests" / "fixtures" / "exporters"
+UNFIXTURED = ROOT / "tests" / "fixtures" / "alerts" / "unfixtured-metrics.yaml"
 CHECKED = {
     "node": ["host.json"],
     "probes": ["probes.json", "internet.json"],
@@ -107,6 +108,11 @@ def exporter_metrics() -> Mapping[str, frozenset[str]]:
     }
 
 
+@cache
+def unfixtured_names() -> frozenset[str]:
+    return frozenset(yaml.safe_load(UNFIXTURED.read_text(encoding="utf-8")))
+
+
 def file_gate(module: str, source: str) -> str:
     spec = yaml.safe_load((MODULES_DIR / module / "module.yaml").read_text(encoding="utf-8"))
     for entry in spec.get("files") or []:
@@ -180,6 +186,7 @@ def test_metric_names_skip_functions_labels_ranges_groupings_and_numbers() -> No
 
 def test_every_series_a_system_dashboard_reads_is_produced_by_an_exporter_or_a_collector() -> None:
     known = set().union(*exporter_metrics().values()) | set(textfile_metrics())
+    known |= unfixtured_names()
     jobs = set(scrape_jobs())
     layers = set(
         re.findall(

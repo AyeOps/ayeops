@@ -11,7 +11,9 @@ writes start, end, success, size and duration of every run, and `backup-failed` 
 `backup-missing` fire on a failed run and on a run that did not succeed within the longest gap
 of the schedule plus a grace. A job with a `command` becomes a systemd timer that `aye deploy`
 installs, so the schedule is written once, and the built-in dumps of `secrets` and `errors`
-report through the same wrapper. [`offsite`](modules.md#offsite) copies a host's newest dump
+report through the same wrapper. A job may name a PostgreSQL datasource of Grafana instead of a
+`command`, and the kit writes the `pg_dump`, its credentials and its retention
+([database jobs](modules.md#database-jobs)). [`offsite`](modules.md#offsite) copies a host's newest dump
 with restic to an [`objectstore`](modules.md#objectstore) on another host, applies the
 retention, tests a restore every week and alerts on a stale copy, a failed restore test and a
 full bucket; with `provider: rest-server` the store is append-only, so a taken-over host cannot
@@ -24,8 +26,6 @@ Reliability dashboard shows the age of the last good dump next to the `rpo`.
 
 Next:
 
-- A dump job for the databases the manifest already knows (the Grafana datasources), so a host
-  gets its dump without writing the `pg_dump` line.
 - The age of the newest off-site copy next to the `rpo` (the copy's age is measured, the age of
   the dump inside it at copy time is not yet).
 - `data.copies` beyond one off-site target per host, and an `rto` checked against the measured
@@ -105,37 +105,51 @@ Ships: the baseline. The [`incidents`](modules.md#incidents) module records ever
 Grafana's alert state history and shows downtime weighted by service `criticality`, degraded
 minutes, requests lost behind the ingress against a four-week baseline, time to restore and
 night incidents, and with `oncall` who acknowledged each paged incident in GoAlert and the time
-to acknowledge by criticality, day and night.
+to acknowledge by criticality, day and night. A service with a [`cost`](manifest.md#cost) also
+gets the money its downtime cost, per incident and per period: estimated from
+`monthly_revenue`, spread by the service's traffic where it is behind the ingress, or measured
+from a `value_query` against the same four weeks, minus what came back in the two hours after.
 
-Next: downtime in money from `cost: {monthly_revenue}` or `cost: {value_query}`, then the
-`priority`, `failover` and `state` fields of a service and the checks of the
+Next: the `priority`, `failover` and `state` fields of a service and the checks of the
 [design](failover.md#what-aye-check-proves-in-advance).
 
 ## Packaging and infrastructure
 
 Ships: docker compose per host, secrets from a self-hosted Infisical with `aye secrets pull` at
-deploy time, or a local `.env` from `aye secrets gen --env-file`.
+deploy time, from a [SOPS](modules.md#sops-with-age) file per host encrypted with age that the
+host decrypts with its own key, or a local `.env` from `aye secrets gen --env-file`.
 
 Next:
 
 - Helm chart rendering the same modules for Kubernetes.
 - OpenTofu for Cloudflare: DNS, tunnels and the status page Worker from the manifest.
-- More providers of the [`secrets`](modules.md#providers) module: OpenBao or Vault, 1Password,
-  SOPS with age.
+- More providers of the [`secrets`](modules.md#providers) module: OpenBao or Vault, 1Password.
 
 ## More signals
 
 Ships: vulnerability monitoring of the images in the rendered compose projects as
 [`vulns`](modules.md#vulns), with Trivy, and end of support of what runs as
-[`eol`](modules.md#eol), from endoflife.date: the cycles the image tags carry, the host OS and
-listed components.
+[`eol`](modules.md#eol), from endoflife.date: the cycles the image tags carry, the base system
+Trivy finds inside each image (so `redis:7` and `latest` count down to their Debian or Alpine
+base), the host OS and listed components; both draw a row of `AyeOps / Hosts` that their alerts
+link to. The alert path proves itself: the grafana
+[alert drill](modules.md#alert-drill) fires on a schedule or by hand through the real contact
+point, and `alert-delivery-stale`, `alert-delivery-failing` and the sentinel's `delivery` check
+say when Grafana stopped delivering.
 
 Next:
 
-- A row of the vulnerability findings and of the days left on `AyeOps / Hosts`, and images whose
-  tag is only known on the host (`${TAG}`).
-- The cycle of images whose tag says nothing (`redis:7`, `latest`) from the version inside the
-  image, which Trivy's package list of [`vulns`](modules.md#vulns) knows.
-- AMD GPUs in the `gpu` module, and XID errors of NVIDIA GPUs once the NVML image of the
-  exporter is published for `arm64` and leaves its experimental status.
+- The drill's acknowledgement as its own record (who saw it, in which channel), beyond the
+  delivery Grafana reports.
+- Images whose tag is only known on the host (`${TAG}`). Neither agent sees which containers
+  run: the socket proxy of `vulns` answers image reads only, and the local image list does not
+  say which tag of a repository a container uses. It needs the container list, which a
+  read-only proxy also opens to container inspect and so to every container's environment.
+- The cycle of the product itself in an image whose tag says nothing (the Redis of `redis:7`).
+  Trivy's report names it only for what a package manager installed or a Go binary carries,
+  and only with `--list-all-pkgs`; a product built from source, as in the official `redis` and
+  `python` images, has no version there.
+- AMD GPUs in the `gpu` module, and XID errors of NVIDIA GPUs from the exporter's NVML backend,
+  its default since `2.0.0`, once `gpu-collect-failing` has an equal for a driver library the
+  exporter cannot load.
 - `aye discover` for macOS and Windows hosts, and for podman containers.

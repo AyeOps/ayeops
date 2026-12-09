@@ -82,6 +82,24 @@ if [ "$M" != plain ]; then
     esac
   done
 fi
+case ",$B," in
+  *,sops,*)
+    if command -v sops >/dev/null 2>&1; then
+      echo "sops $(sops --version --disable-version-check 2>/dev/null | head -n 1)"
+    else
+      echo "sops absent"
+    fi
+    G=${SOPS_AGE_KEY_FILE:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/sops/age/keys.txt}
+    if [ -f "$G" ] && [ -r "$G" ]; then
+      echo "agekey present $G"
+    else
+      echo "agekey absent $G"
+    fi
+    ;;
+esac
+case ",$B," in
+  *,timers,*) B=timers ;;
+esac
 if [ "$B" = timers ]; then
   if command -v systemctl >/dev/null 2>&1; then
     echo "systemd yes"
@@ -162,10 +180,10 @@ if command -v docker >/dev/null 2>&1; then
     fi
     echo "manifest $i $C $(printf '%s' "$O" | tr -d '\r\n')"
   done
-  if [ -n "${G:-}" ]; then
+  if [ -n "${Y:-}" ]; then
     echo "configcompose $(DOCKER_CONFIG=$X docker compose version --short 2>/dev/null)"
   fi
-  for g in ${G:-}; do
+  for g in ${Y:-}; do
     case $g in
       *[!A-Za-z0-9._/:@=-]* | *=*=*) continue ;;
     esac

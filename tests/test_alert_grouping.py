@@ -125,6 +125,7 @@ def test_a_down_host_holds_back_every_other_alert_of_that_host_in_the_rendered_r
     host_down = rules.pop("aye-host-down")
     duty = rules.pop("aye-duty-overdue")
     assert HOSTS_DOWN not in rule_expr(duty)
+    assert HOSTS_DOWN not in rule_expr(rules.pop("aye-alert-drill"))
     assert rule_expr(host_down) == sources["aye-host-down"]
     assert f"1 - (max by (host) ({NODE_UP})" in rule_expr(host_down)
     assert f"max by (host) ({NODE_UP}) == 0" == HOSTS_DOWN

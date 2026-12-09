@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ayeops.drill import DELIVERY_QUERY, spec_of, stale_seconds
 from ayeops.manifest import Manifest
 from ayeops.registry import load_modules
 
@@ -55,6 +56,17 @@ def default_checks(manifest: Manifest, watch: str) -> list[dict[str, Any]]:
                 "max_age_seconds": 180,
             }
         )
+        drill = spec_of(grafana)
+        if drill is not None:
+            checks.append(
+                {
+                    "name": "delivery",
+                    "kind": "fresh",
+                    "url": f"{base}/api/v1/query",
+                    "query": DELIVERY_QUERY,
+                    "max_age_seconds": stale_seconds(drill),
+                }
+            )
     return checks
 
 

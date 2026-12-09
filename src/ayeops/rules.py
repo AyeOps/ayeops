@@ -10,15 +10,24 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ayeops import sopsfile
 from ayeops.alert_links import board_from, dashboard_problems
 from ayeops.autopilot import autopilot_problems
 from ayeops.backups import backups_problems, metrics_backup_problems, metrics_backup_warnings
 from ayeops.baseline import DASHBOARD_UID as BASELINE_UID
 from ayeops.baseline import dashboard as baseline_dashboard
 from ayeops.baseline import is_baseline, rule_names, spec_problems
-from ayeops.checks import check_alerts, check_problems, service_checks, sql_baseline
+from ayeops.checks import (
+    check_alerts,
+    check_problems,
+    service_alerts,
+    service_checks,
+    sql_baseline,
+)
 from ayeops.datastores import datastore_problems, datastore_warnings
 from ayeops.downtime import downtime_problems
+from ayeops.drill import ALERT as DRILL_ALERT
+from ayeops.drill import drill_problems, grafana_place, spec_of
 from ayeops.duties import ALERT as DUTY_ALERT
 from ayeops.duties import duty_problems
 from ayeops.grafana_reader import SERVICE as READER_SERVICE
@@ -27,7 +36,7 @@ from ayeops.i18n import is_reserved
 from ayeops.incidents import incidents_problems
 from ayeops.links import link_problems
 from ayeops.local_modules import load_local_modules, with_local_modules
-from ayeops.logins import registry_problems, registry_warnings
+from ayeops.logins import credential_keys, host_logins, registry_problems, registry_warnings
 from ayeops.logs import LOKI_DATASOURCE_UID, loki_url, push_problems
 from ayeops.manifest import (
     Manifest,
@@ -37,6 +46,7 @@ from ayeops.manifest import (
     version_problems,
 )
 from ayeops.mcp import mcp_problems
+from ayeops.metricstore import Reader, budget_problems, drop_problems
 from ayeops.offsite import objectstore_problems, offsite_problems
 from ayeops.portal.brand import brand_problems
 from ayeops.portal.graph import reference_findings
@@ -51,9 +61,13 @@ from ayeops.render import (
     SLACK_WEBHOOK_ENV,
     FleetRender,
     all_baseline_sources,
+    applied_alerts,
+    built_dashboards,
     compose_entries,
     compose_file_services,
+    grafana_host,
     host_units,
+    module_rules,
     module_silence,
     project_dashboard_files,
     service_owners,
@@ -248,7 +262,7 @@ def check_modules(
                 findings.append(Finding(where, "module-settings", error.message))
         settings = renders.settings(host)
         for name in sorted(settings):
-            for required, match in sorted(modules[name].requires.items()):
+            for required, match in sorted(modules[name].required(settings[name]).items()):
                 actual = settings.get(required)
                 if actual is None or any(actual.get(k) != v for k, v in match.items()):
                     wanted = f"{required} {match}" if match else required
@@ -394,6 +408,101 @@ def check_remote_write(
     return [Finding(path, "remote-write-target", problem) for problem in problems]
 
 
+def alert_readers(manifest: Manifest, modules: dict[str, Module]) -> list[Reader]:
+    readers = [
+        Reader(f"alert {rule['name']}", str(rule["expr"]), str(rule.get("summary") or ""))
+        for name in sorted(manifest.enabled_modules() & set(modules))
+        for alert in applied_alerts(manifest, modules, modules[name])
+        for rule in module_rules(alert)
+    ]
+    readers += [
+        Reader(f"alert {alert['name']}", str(alert["expr"]), str(alert.get("summary") or ""))
+        for service_name, service in sorted(manifest.active_services.items())
+        for alert in service_alerts(manifest, service_name, service)
+    ]
+    return readers
+
+
+def reads_metrics(panel: dict[str, Any], target: dict[str, Any]) -> bool:
+    source = target.get("datasource") or panel.get("datasource") or {}
+    kind = source.get("type", "prometheus") if isinstance(source, dict) else "prometheus"
+    return bool(target.get("expr")) and kind == "prometheus"
+
+
+def dicts(items: Any) -> list[dict[str, Any]]:
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+def board_panels(panels: Any) -> list[dict[str, Any]]:
+    found = []
+    for panel in dicts(panels):
+        found.append(panel)
+        found += board_panels(panel.get("panels"))
+    return found
+
+
+def board_readers(where: str, board: dict[str, Any]) -> list[Reader]:
+    return [
+        Reader(f"{where} panel {panel.get('id')}", str(target["expr"]))
+        for panel in board_panels(board.get("panels"))
+        for target in dicts(panel.get("targets"))
+        if reads_metrics(panel, target)
+    ]
+
+
+def dashboard_readers(manifest: Manifest, modules: dict[str, Module]) -> list[Reader]:
+    settings = grafana_host(manifest, modules)
+    if settings is None:
+        return []
+    grafana = settings["grafana"]
+    readers = []
+    for _, _, board in built_dashboards(manifest, modules, grafana):
+        readers += board_readers(f"dashboard {board['uid']}", board)
+    for path in project_dashboard_files(manifest, grafana):
+        try:
+            board = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if isinstance(board, dict):
+            readers += board_readers(f"dashboard {path.name}", board)
+    return readers
+
+
+def portal_readers(
+    manifest: Manifest, modules: dict[str, Module], renders: FleetRender
+) -> list[Reader]:
+    if not any("portal" in renders.settings(host) for host in manifest.hosts):
+        return []
+    from ayeops.portal.live import live_spec
+
+    spec = live_spec(manifest, modules, [], 0, renders)
+    readers = [Reader(f"portal query {key}", query) for key, query in spec["queries"].items()]
+    ranges = spec["ranges"].items()
+    readers += [Reader(f"portal range {key}", item["query"]) for key, item in ranges]
+    return readers
+
+
+def check_metrics_store(
+    manifest: Manifest, modules: dict[str, Module], renders: FleetRender
+) -> list[Finding]:
+    findings = [Finding(*problem) for problem in budget_problems(manifest)]
+    drops = [
+        (host, list(settings["metrics"]["drop"]))
+        for host in sorted(manifest.hosts)
+        for settings in [renders.settings(host)]
+        if (settings.get("metrics") or {}).get("drop")
+    ]
+    if not drops:
+        return findings
+    readers = alert_readers(manifest, modules)
+    readers += dashboard_readers(manifest, modules)
+    readers += portal_readers(manifest, modules, renders)
+    for host, drop in drops:
+        path = f"hosts.{host}.modules.metrics.drop"
+        findings += [Finding(*problem) for problem in drop_problems(path, drop, readers)]
+    return findings
+
+
 def compose_services(manifest: Manifest, host: str) -> set[str]:
     return set(compose_file_services(manifest, host))
 
@@ -466,6 +575,9 @@ def check_services(
         for alert in replication_alerts(manifest, name, service)
     ]
     duty_alerts = [DUTY_ALERT] if manifest.data.get("duties") else []
+    place = grafana_place(manifest)
+    if place is not None and spec_of(place[1]) is not None:
+        duty_alerts.append(DRILL_ALERT)
     for alert, count in sorted(Counter(module_alerts + service_alerts + duty_alerts).items()):
         if count > 1:
             findings.append(
@@ -961,13 +1073,80 @@ def check_duties(manifest: Manifest, today: date | None = None) -> list[Finding]
     return [Finding(*problem) for problem in duty_problems(manifest, day)]
 
 
+def sops_hosts(manifest: Manifest, renders: FleetRender) -> list[str]:
+    return [
+        host
+        for host in sorted(manifest.hosts)
+        if sopsfile.uses_sops(renders.settings(host).get("secrets"))
+    ]
+
+
+def sops_logins(manifest: Manifest, renders: FleetRender, host: str) -> list[str]:
+    return credential_keys(host_logins(manifest, host, renders.compose(host)))
+
+
+def sops_keys(manifest: Manifest, host: str) -> tuple[list[str], list[str]]:
+    path = sopsfile.host_file(manifest.base_dir, host)
+    if not path.is_file():
+        return [], [
+            f"{sopsfile.shown(host)} does not exist next to the manifest; aye secrets gen"
+            f" --provider sops --host {host} creates it"
+        ]
+    try:
+        text = path.read_bytes().decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return [], [f"{sopsfile.shown(host)} is not UTF-8"]
+    problems = sopsfile.file_problems(text)
+    if problems:
+        return [], [f"{sopsfile.shown(host)}: {problem}" for problem in problems]
+    return sopsfile.encrypted_keys(text), []
+
+
+def check_sops(manifest: Manifest, renders: FleetRender) -> list[Finding]:
+    findings = []
+    for host in sorted(manifest.hosts):
+        path = f"hosts.{host}.modules.secrets"
+        overrides = manifest.host_modules(host).get("secrets") or {}
+        for message in sopsfile.provider_problems(overrides):
+            findings.append(Finding(path, "secrets-provider", message))
+    for host in sops_hosts(manifest, renders):
+        path = f"hosts.{host}.modules.secrets"
+        keys, problems = sops_keys(manifest, host)
+        findings += [Finding(path, "secrets-sops-file", message) for message in problems]
+        if problems:
+            continue
+        compose = json.dumps(renders.compose(host))
+        missing, _ = sopsfile.key_problems(
+            keys, compose, sopsfile.shown(host), sops_logins(manifest, renders, host)
+        )
+        findings += [Finding(path, "secrets-sops-keys", message) for message in missing]
+    return findings
+
+
+def sops_warnings(manifest: Manifest, modules: dict[str, Module]) -> list[tuple[str, str, str]]:
+    renders = FleetRender(manifest, modules)
+    problems = []
+    for host in sops_hosts(manifest, renders):
+        keys, broken = sops_keys(manifest, host)
+        if broken:
+            continue
+        compose = json.dumps(renders.compose(host))
+        _, unused = sopsfile.key_problems(
+            keys, compose, sopsfile.shown(host), sops_logins(manifest, renders, host)
+        )
+        problems += [
+            (f"hosts.{host}.modules.secrets", "secrets-sops-unused", message) for message in unused
+        ]
+    return problems
+
+
 def unused_warnings(manifest: Manifest, modules: dict[str, Module]) -> list[tuple[str, str, str]]:
     problems = unused_profiles(manifest.raw)
     if unknown_profiles(manifest.raw) or check_local_modules(manifest, modules):
         return problems
     known = with_local_modules(manifest, modules)
     problems += registry_warnings(manifest, FleetRender(manifest, known).compose)
-    return problems + unused_problems(manifest, known)
+    return problems + unused_problems(manifest, known) + sops_warnings(manifest, known)
 
 
 def check_warnings(
@@ -1009,11 +1188,13 @@ def check_manifest(
     findings += check_grafana(manifest, modules, renders)
     findings += check_grafana_reader(manifest, modules, renders)
     findings += check_alert_dashboards(manifest, modules, renders)
+    findings += check_metrics_store(manifest, modules, renders)
     findings += check_baselines(manifest, modules)
     findings += check_auth(manifest, modules, renders)
     findings += check_icons(manifest)
     findings += check_mail(manifest)
     findings += check_slack(manifest)
+    findings += check_sops(manifest, renders)
     findings += check_oncall(manifest)
     findings += check_timezones(manifest)
     findings += [Finding(*problem) for problem in incidents_problems(manifest)]
@@ -1034,6 +1215,7 @@ def check_manifest(
     findings += [Finding(*problem) for problem in status_problems(manifest)]
     findings += [Finding(*problem) for problem in reporter_problems(manifest)]
     findings += [Finding(*problem) for problem in sentinel_problems(manifest)]
+    findings += [Finding(*problem) for problem in drill_problems(manifest)]
     findings += [Finding(*problem) for problem in link_problems(manifest)]
     findings += [Finding(*problem) for problem in autopilot_problems(manifest)]
     findings += [Finding(*problem) for problem in manifest_problems(manifest.raw)]

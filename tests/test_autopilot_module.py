@@ -52,7 +52,7 @@ def test_critical_alerts_reach_the_autopilot_first_without_waiting(
     assert [r["receiver"] for r in routes] == ["autopilot", "oncall", "telegram"]
     assert routes[0] == {
         "receiver": "autopilot",
-        "object_matchers": [["severity", "=~", "critical|page"]],
+        "object_matchers": [["severity", "=~", "critical|page"], ["drill", "!=", "true"]],
         "continue": True,
         "group_wait": "0s",
     }

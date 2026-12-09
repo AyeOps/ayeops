@@ -13,14 +13,14 @@ from typing import Any
 import jinja2
 import yaml
 
-from ayeops import downtime, grafana_reader
+from ayeops import downtime, grafana_reader, metricstore
 from ayeops.alert_links import Board, board_from, link_annotations, pick_link
 from ayeops.autopilot import CATALOG_FILE as AUTOPILOT_CATALOG
 from ayeops.autopilot import NAME as AUTOPILOT
 from ayeops.autopilot import RECEIVER as AUTOPILOT_RECEIVER
 from ayeops.autopilot import ROUTE as AUTOPILOT_ROUTE
 from ayeops.autopilot import autopilot_catalog, autopilot_context
-from ayeops.backups import backup_units, backups_context
+from ayeops.backups import backup_units, backups_context, known_databases
 from ayeops.baseline import DASHBOARD_UID as BASELINE_UID
 from ayeops.baseline import dashboard as baseline_dashboard
 from ayeops.baseline import expand, is_baseline
@@ -28,6 +28,8 @@ from ayeops.checks import baseline_sources, checks_context, service_alerts
 from ayeops.dashboards import build, localize, requirement_met
 from ayeops.datastores import job_rpos, offsite_max_age
 from ayeops.downtime import Downtime
+from ayeops.drill import LABEL as DRILL_LABEL
+from ayeops.drill import alert_drill_context, drill_alert, spec_of
 from ayeops.duties import SCOPE as DUTY_SCOPE
 from ayeops.duties import overdue_alert, runbook_annotation
 from ayeops.eol import tracked as eol_tracked
@@ -402,12 +404,15 @@ def host_context(
         "contact": manifest.contact,
         "mail": mail_context(manifest),
         "remote_write_url": remote_write_url(manifest, metrics) if metrics else "",
+        "metrics_store": metricstore.context(metrics),
         "checks": checks_context(manifest, host, all_settings.get("checks") or {}),
         "textfile": textfile_source(all_settings),
         "logs": logs_context(manifest, host, all_settings.get("logs")),
         "offsite": offsite_context(manifest, host, all_settings.get("offsite"))
         | {"max_age": offsite_max_age(manifest, host)},
-        "backups": backups_context(all_settings, job_rpos(manifest, host)),
+        "backups": backups_context(
+            all_settings, job_rpos(manifest, host), known_databases(manifest)
+        ),
         "reststore": reststore_context(manifest, host, all_settings.get("objectstore")),
         "drill": drill_context(manifest, host, all_settings.get("objectstore")),
         "sentinel": sentinel_context(manifest, all_settings.get("sentinel")),
@@ -418,6 +423,7 @@ def host_context(
         "mcp": mcp_context(manifest, host, all_settings.get("mcp")),
         "autopilot": autopilot_context(manifest, host, all_settings),
         "grafana_reader": grafana_reader.context(reader and "grafana" in all_settings),
+        "alert_drill": alert_drill_context(all_settings.get("grafana"), manifest.contact),
     }
 
 
@@ -447,7 +453,7 @@ def host_render(
     settings: dict[str, Any] | None = None,
 ) -> HostRender:
     all_settings = host_settings(manifest, host, modules) if settings is None else settings
-    reader = grafana_reader.consumed(all_settings, modules)
+    reader = grafana_reader.wanted(all_settings, modules)
     return HostRender(all_settings, host_context(manifest, host, all_settings, reader))
 
 
@@ -592,6 +598,7 @@ def with_images(service: dict[str, Any], images: list[str]) -> dict[str, Any]:
 
 
 EOL_AGENT = "eol-agent"
+EOL_VULNS = "AYE_EOL_VULNS"
 
 
 def with_eol(
@@ -604,6 +611,9 @@ def with_eol(
         [component.as_json() for component in components], separators=(",", ":")
     )
     environment["AYE_EOL_UNMAPPED"] = json.dumps(unmapped, separators=(",", ":"))
+    vulns = (services.get(VULNS_AGENT) or {}).get("environment") or {}
+    if vulns.get("AYE_VULNS_TEXTFILE"):
+        environment[EOL_VULNS] = vulns["AYE_VULNS_TEXTFILE"]
     return {**services[EOL_AGENT], "environment": environment}
 
 
@@ -826,7 +836,7 @@ def held_module_alert(
 
 def reader_rendered(manifest: Manifest, modules: dict[str, Module]) -> bool:
     return any(
-        "grafana" in names and grafana_reader.consumed(names, modules)
+        "grafana" in names and grafana_reader.wanted(names, modules)
         for names in (manifest.host_modules(host) for host in manifest.hosts)
     )
 
@@ -933,6 +943,14 @@ def grafana_rules(
         rule["annotations"]["runbook_url"] = escape_provisioning(runbook_annotation(manifest))
         groups.append(
             {"orgId": 1, "name": "duties", "folder": FOLDER, "interval": "1m", "rules": [rule]}
+        )
+    drill = spec_of((grafana_host(manifest, modules) or {}).get("grafana"))
+    if drill is not None:
+        rule = grafana_rule(
+            drill_alert(drill), MODULE_RUNBOOK_BASE, {DRILL_LABEL: "true"}, ("OK", "Error")
+        )
+        groups.append(
+            {"orgId": 1, "name": "drill", "folder": FOLDER, "interval": "1m", "rules": [rule]}
         )
     return {"apiVersion": 1, "groups": groups}
 
@@ -1337,7 +1355,7 @@ def host_tree(
         )
         tree.update(loki_datasource(manifest, host))
     tree.update(mcp_files(manifest, host, modules, renders))
-    tree.update(backup_units(host, all_settings))
+    tree.update(backup_units(host, all_settings, known_databases(manifest)))
     if "portal" in all_settings:
         from ayeops.portal.pages import portal_pages
 

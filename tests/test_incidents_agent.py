@@ -365,6 +365,43 @@ def test_time_to_restore_is_a_histogram_of_closed_incidents(tmp_path: Path) -> N
     assert "# TYPE ayeops_incidents_open gauge" in text
 
 
+def test_a_drill_is_counted_but_never_becomes_an_incident_or_downtime(tmp_path: Path) -> None:
+    grafana = FakeGrafana()
+    clock = FakeClock()
+    agent = a.Agent(config(tmp_path), grafana, clock)
+    outage(grafana, START - 50 * MINUTE, 10, drill="true")
+    grafana.change(START - 5 * MINUTE, "Pending", "Alerting", {**WEB, "drill": "true"})
+    assert agent.tick() == 0
+    assert journal(tmp_path) == []
+    assert agent.tracker.open == {}
+    assert sample(agent, "ayeops_incidents_drills_total") == 2
+    assert sample(agent, "ayeops_incident_downtime_minutes_total", service="web") == 0
+    names = {metric for metric, _, value in agent.samples() if value}
+    assert names & {"ayeops_incidents_total", "ayeops_incident_restore_seconds_count"} == set()
+    assert "# TYPE ayeops_incidents_drills_total counter" in agent.metrics()
+    restarted = a.Agent(config(tmp_path), grafana, clock)
+    assert sample(restarted, "ayeops_incidents_drills_total") == 2
+
+
+@pytest.mark.parametrize("value", ["false", "True", "yes", ""])
+def test_only_drill_true_marks_a_drill(tmp_path: Path, value: str) -> None:
+    grafana = FakeGrafana()
+    agent = a.Agent(config(tmp_path), grafana, FakeClock())
+    outage(grafana, START - 50 * MINUTE, 10, drill=value)
+    assert agent.tick() == 1
+    assert len(journal(tmp_path)) == 1
+    assert sample(agent, "ayeops_incidents_drills_total") == 0
+    assert sample(agent, "ayeops_incident_downtime_minutes_total", service="web") == 10
+
+
+def test_a_state_written_before_drills_were_counted_loads_with_none() -> None:
+    state = a.Tracker(cursor_ms=0).to_state()
+    assert state["drills"] == 0
+    del state["drills"]
+    assert a.Tracker.from_state(state).drills == 0
+    assert a.Tracker.from_state({**state, "drills": 3}).drills == 3
+
+
 def test_pages_are_read_until_the_window_is_complete(tmp_path: Path) -> None:
     grafana = FakeGrafana()
     for index in range(7):
@@ -1486,3 +1523,454 @@ def test_utc_works_on_a_host_without_a_time_zone_database(
     assert datetime(2026, 11, 6, 12, tzinfo=zone).isoformat() == "2026-11-06T12:00:00+00:00"
     with pytest.raises(a.ZoneInfoNotFoundError):
         a.time_zone("Europe/Kyiv")
+
+
+COST = "ayeops_incident_cost_total"
+PRICED = "ayeops_incident_priced_total"
+BASIS = "ayeops_service_cost_basis"
+PAID = "sum(shop_paid_total) * 60"
+
+
+def test_a_month_is_a_twelfth_of_a_julian_year_and_the_traffic_four_weeks() -> None:
+    assert a.MONTH_SECONDS == 2_629_800
+    assert a.TRAFFIC_SECONDS == 28 * 86400
+    assert (a.COMEBACK, a.SCRAPE_LAG, a.VALUE_STEP) == (7200, 60, 60)
+
+
+def test_monthly_revenue_prices_a_minute_down_at_its_share_of_the_month(tmp_path: Path) -> None:
+    grafana = FakeGrafana()
+    costs = {"web": a.Cost(monthly_revenue=43830)}
+    agent = a.Agent(config(tmp_path, costs=costs), grafana, FakeClock())
+    outage(grafana, START - 30 * MINUTE, 10)
+    agent.tick()
+    [record] = journal(tmp_path)
+    assert record["cost"] == {"web": {"basis": "estimated", "money": 10.0, "by": "minutes"}}
+    assert sample(agent, COST, service="web", criticality="critical", basis="estimated") == 10
+    assert sample(agent, PRICED, service="web", basis="estimated") == 1
+    assert sample(agent, "ayeops_incidents_cost_pending") == 0
+    assert not (tmp_path / "costs.jsonl").exists()
+
+
+def test_a_warning_costs_no_money_and_a_service_without_cost_counts_in_tiers_only(
+    tmp_path: Path,
+) -> None:
+    grafana = FakeGrafana()
+    costs = {"web": a.Cost(monthly_revenue=43830), "mcp": a.Cost(value_query=PAID)}
+    agent = a.Agent(config(tmp_path, costs=costs), grafana, FakeClock())
+    outage(grafana, START - 30 * MINUTE, 10, severity="warning")
+    outage(grafana, START - 15 * MINUTE, 5, service="docs")
+    agent.tick()
+    assert [record["cost"] for record in journal(tmp_path)] == [{}, {}]
+    assert sample(agent, COST, service="web", basis="estimated") == 0
+    assert sample(agent, PRICED, service="web", basis="estimated") == 0
+    assert sample(agent, COST, service="mcp", basis="measured") == 0
+    assert samples_named(agent, BASIS) == {
+        (("basis", "estimated"), ("service", "web")): 1,
+        (("basis", "measured"), ("service", "mcp")): 1,
+        (("basis", "tier only"), ("service", "docs")): 1,
+    }
+    assert {dict(pairs)["service"] for pairs in samples_named(agent, COST)} == {"web", "mcp"}
+
+
+def test_a_host_outage_prices_every_service_of_the_host_by_its_own_cost(tmp_path: Path) -> None:
+    grafana = FakeGrafana()
+    costs = {"web": a.Cost(monthly_revenue=43830), "mcp": a.Cost(monthly_revenue=87660)}
+    agent = a.Agent(hosted(tmp_path, costs=costs), grafana, FakeClock())
+    host_down(grafana, START - 30 * MINUTE, 10)
+    agent.tick()
+    [record] = journal(tmp_path)
+    assert record["cost"] == {
+        "web": {"basis": "estimated", "money": 10.0, "by": "minutes"},
+        "mcp": {"basis": "estimated", "money": 20.0, "by": "minutes"},
+    }
+    assert sample(agent, COST, service="mcp", criticality="high", basis="estimated") == 20
+
+
+class FakeTraffic(FakeVictoria):
+    def __init__(self, weeks: dict[int, float], traffic: float | None) -> None:
+        super().__init__(weeks)
+        self.traffic = traffic
+
+    def __call__(self, url: str, timeout: float) -> tuple[int, bytes]:
+        status, body = super().__call__(url, timeout)
+        answer = json.loads(body)
+        if self.traffic is not None:
+            metric = {"aye_week": "traffic", "aye_service": self.service, "aye_host": "c"}
+            answer["data"]["result"].append({"metric": metric, "value": [0, str(self.traffic)]})
+            answer["data"]["result"].append({"metric": metric, "value": [0, "0"]})
+        return status, json.dumps(answer).encode()
+
+
+def test_behind_the_ingress_the_month_is_spread_by_the_traffic_of_the_service(
+    tmp_path: Path,
+) -> None:
+    grafana = FakeGrafana()
+    victoria = FakeTraffic({0: 100, 1: 900, 2: 1000, 3: 1100, 4: 5000}, 2_419_200)
+    costs = {"web": a.Cost(monthly_revenue=2_629_800)}
+    agent = a.Agent(routed(tmp_path, costs=costs), grafana, FakeClock(), victoria)
+    outage(grafana, START - 30 * MINUTE, 10)
+    agent.tick()
+    [record] = journal(tmp_path)
+    assert record["requests"]["web"]["traffic"] == 2_419_200
+    assert record["cost"] == {"web": {"basis": "estimated", "money": 950.0, "by": "requests"}}
+    [asked] = victoria.queries
+    assert asked["query"].count("label_set(") == 6
+    assert '[4w] offset 600s)), "aye_week", "traffic", "aye_service", "web"' in asked["query"]
+
+
+def test_the_traffic_is_asked_only_for_services_priced_by_monthly_revenue(tmp_path: Path) -> None:
+    routes = {
+        "web": (a.Routes("central", ("shop@file",), 30.0),),
+        "mcp": (a.Routes("central", ("mcp@file",), 30.0),),
+        "docs": (a.Routes("central", ("docs@file",), 30.0),),
+    }
+    costs = {"web": a.Cost(monthly_revenue=10), "mcp": a.Cost(value_query=PAID)}
+    cfg = routed(tmp_path, routes=routes, costs=costs)
+    victoria = FakeVictoria({0: 0, 1: 10})
+    a.lost_of(["web", "mcp", "docs"], START, START + 600, cfg, victoria)
+    [asked] = victoria.queries
+    assert asked["query"].count('"traffic"') == 1
+    assert '"traffic", "aye_service", "web"' in asked["query"]
+    assert a.revenue_services(cfg) == {"web"}
+    windows = a.request_windows(600, False)
+    assert windows == [
+        ("[600s]", "0"),
+        ("[600s] offset 1w", "1"),
+        ("[600s] offset 2w", "2"),
+        ("[600s] offset 3w", "3"),
+        ("[600s] offset 4w", "4"),
+    ]
+    assert a.request_windows(600, True) == [*windows, ("[4w] offset 600s", "traffic")]
+
+
+@pytest.mark.parametrize(
+    ("weeks", "traffic"),
+    [({0: 100, 1: 900}, 0), ({0: 100, 1: 900}, None), ({0: 50}, 1000)],
+)
+def test_without_lost_requests_or_traffic_the_estimate_falls_back_to_minutes(
+    tmp_path: Path, weeks: dict[int, float], traffic: float | None
+) -> None:
+    grafana = FakeGrafana()
+    costs = {"web": a.Cost(monthly_revenue=43830)}
+    victoria = FakeTraffic(weeks, traffic)
+    agent = a.Agent(routed(tmp_path, costs=costs), grafana, FakeClock(), victoria)
+    outage(grafana, START - 30 * MINUTE, 10)
+    agent.tick()
+    [record] = journal(tmp_path)
+    assert record["cost"] == {"web": {"basis": "estimated", "money": 10.0, "by": "minutes"}}
+
+
+def test_the_estimate_follows_the_lost_requests_not_the_minutes() -> None:
+    cost = a.Cost(monthly_revenue=2_629_800)
+    peak = a.estimated(cost, 600, {"lost": 950, "traffic": 2_419_200})
+    night = a.estimated(cost, 600, {"lost": 95, "traffic": 2_419_200})
+    assert (peak["money"], night["money"]) == (950.0, 95.0)
+    assert a.estimated(cost, 600, {"lost": 0, "traffic": 2_419_200})["money"] == 0
+    assert a.estimated(cost, 600, None) == {"basis": "estimated", "money": 600.0, "by": "minutes"}
+    assert a.estimated(a.Cost(monthly_revenue=1), 1, {})["money"] == 0
+
+
+class FakeValue:
+    def __init__(self, during: dict[int, float], after: dict[int, float]) -> None:
+        self.spans = {"during": during, "after": after}
+        self.status = 200
+        self.queries: list[dict[str, str]] = []
+
+    def __call__(self, url: str, timeout: float) -> tuple[int, bytes]:
+        parsed = urllib.parse.urlsplit(url)
+        assert f"{parsed.scheme}://{parsed.netloc}{parsed.path}" == f"{VM}/api/v1/query"
+        self.queries.append(dict(urllib.parse.parse_qsl(parsed.query)))
+        if self.status != 200:
+            return self.status, b""
+        result = [
+            {"metric": {"aye_week": str(week), "aye_span": span}, "value": [0, str(value)]}
+            for span, weeks in self.spans.items()
+            for week, value in sorted(weeks.items())
+        ]
+        return 200, json.dumps({"status": "success", "data": {"result": result}}).encode()
+
+
+def valued(tmp_path: Path, **overrides: Any) -> Any:
+    values: dict[str, Any] = {"victoriametrics": VM, "costs": {"web": a.Cost(value_query=PAID)}}
+    values.update(overrides)
+    return config(tmp_path, **values)
+
+
+def cost_lines(tmp_path: Path) -> list[dict[str, Any]]:
+    path = tmp_path / "costs.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_a_value_query_measures_the_loss_two_hours_after_the_end(tmp_path: Path) -> None:
+    grafana = FakeGrafana()
+    clock = FakeClock()
+    value = FakeValue({0: 200, 1: 900, 2: 1000, 3: 1100}, {0: 1500, 1: 1200, 2: 1200, 3: 1300})
+    agent = a.Agent(valued(tmp_path), grafana, clock, value)
+    outage(grafana, START - 30 * MINUTE, 10)
+    agent.tick()
+    [record] = journal(tmp_path)
+    assert record["cost"] == {"web": {"basis": "measured", "money": None, "reason": a.WAITING}}
+    assert sample(agent, "ayeops_incidents_cost_pending") == 1
+    assert sample(agent, COST, service="web", basis="measured") == 0
+    assert value.queries == []
+    clock.advance(6059)
+    agent.tick()
+    assert value.queries == []
+    clock.advance(1)
+    agent.tick()
+    assert cost_lines(tmp_path) == [
+        {
+            "schema": 1,
+            "id": record["id"],
+            "service": "web",
+            "basis": "measured",
+            "start_ts": START - 30 * MINUTE,
+            "end_ts": START - 20 * MINUTE,
+            "earned": 200,
+            "expected": 1000,
+            "comeback": 300,
+            "money": 500,
+            "weeks": 3,
+        }
+    ]
+    assert sample(agent, COST, service="web", criticality="critical", basis="measured") == 500
+    assert sample(agent, PRICED, service="web", basis="measured") == 1
+    assert sample(agent, "ayeops_incidents_cost_pending") == 0
+    assert sample(agent, "ayeops_incidents_value_queries_total", result="ok") == 1
+    assert sample(agent, "ayeops_incidents_value_queries_total", result="error") == 0
+    [asked] = value.queries
+    assert float(asked["time"]) == START + 100 * MINUTE
+    query = asked["query"]
+    assert query.count("label_set(") == 10
+    assert f'sum(sum_over_time(({PAID})[600s:60s] offset 7200s)), "aye_week", "0"' in query
+    assert f'(({PAID})[7200s:60s])), "aye_week", "0", "aye_span", "after"' in query
+    assert '[600s:60s] offset 612000s)), "aye_week", "1", "aye_span", "during"' in query
+    assert '[7200s:60s] offset 2419200s)), "aye_week", "4", "aye_span", "after"' in query
+    agent.tick()
+    assert len(cost_lines(tmp_path)) == 1
+
+
+def test_a_waiting_measurement_survives_a_restart_and_is_written_once(tmp_path: Path) -> None:
+    grafana = FakeGrafana()
+    clock = FakeClock()
+    value = FakeValue({0: 0, 1: 40}, {})
+    agent = a.Agent(valued(tmp_path), grafana, clock, value)
+    outage(grafana, START - 30 * MINUTE, 10)
+    agent.tick()
+    restarted = a.Agent(valued(tmp_path), grafana, clock, value)
+    assert [entry["service"] for entry in restarted.tracker.pending] == ["web"]
+    assert restarted.tracker.pending[0]["query"] == PAID
+    assert sample(restarted, "ayeops_incidents_cost_pending") == 1
+    clock.advance(3 * 3600)
+    restarted.tick()
+    [line] = cost_lines(tmp_path)
+    assert (line["money"], line["comeback"]) == (40, 0)
+    path = tmp_path / "costs.jsonl"
+    path.write_text(path.read_text(encoding="utf-8") * 2, encoding="utf-8")
+    again = a.Agent(valued(tmp_path), grafana, clock, value)
+    assert again.tracker.pending == []
+    assert sample(again, COST, service="web", basis="measured") == 40
+    assert sample(again, PRICED, service="web", basis="measured") == 1
+
+
+def test_without_victoriametrics_a_value_query_is_not_measured(tmp_path: Path) -> None:
+    grafana = FakeGrafana()
+    agent = a.Agent(valued(tmp_path, victoriametrics=""), grafana, FakeClock(), FakeValue({}, {}))
+    outage(grafana, START - 30 * MINUTE, 10)
+    agent.tick()
+    [record] = journal(tmp_path)
+    assert record["cost"]["web"]["reason"] == a.UNMEASURED
+    assert agent.tracker.pending == []
+    (tmp_path / "x").mkdir()
+    plain = a.Agent(valued(tmp_path / "x"), grafana, FakeClock())
+    assert plain.measurable() is False
+
+
+def test_a_failed_value_query_is_written_as_null_and_counted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    grafana = FakeGrafana()
+    clock = FakeClock()
+    value = FakeValue({1: 10}, {})
+    value.status = 503
+    agent = a.Agent(valued(tmp_path), grafana, clock, value)
+    outage(grafana, START - 30 * MINUTE, 10)
+    agent.tick()
+    clock.advance(3 * 3600)
+    capsys.readouterr()
+    agent.tick()
+    [line] = cost_lines(tmp_path)
+    assert (line["money"], line["reason"]) == (None, "query failed")
+    logged = [json.loads(text) for text in capsys.readouterr().out.splitlines()]
+    assert [entry["event"] for entry in logged] == ["value_failed", "cost_measured"]
+    assert logged[1] == {
+        "event": "cost_measured",
+        "id": line["id"],
+        "service": "web",
+        "basis": "measured",
+        "money": None,
+    }
+    assert sample(agent, "ayeops_incidents_value_queries_total", result="error") == 1
+    assert sample(agent, "ayeops_incidents_value_queries_total", result="ok") == 0
+    assert sample(agent, PRICED, service="web", basis="measured") == 0
+
+
+def test_an_incident_under_a_minute_is_not_measured_and_asks_nothing(tmp_path: Path) -> None:
+    value = FakeValue({1: 10}, {})
+    entry = {"id": "f-1", "service": "web", "query": PAID, "start_ts": 0, "end_ts": 59.5}
+    line = a.value_of(entry, valued(tmp_path), value)
+    assert line == {
+        "schema": 1,
+        "id": "f-1",
+        "service": "web",
+        "basis": "measured",
+        "start_ts": 0,
+        "end_ts": 59.5,
+        "money": None,
+        "reason": "shorter than one minute",
+    }
+    assert value.queries == []
+    assert a.value_of({**entry, "end_ts": 60}, valued(tmp_path), value)["money"] == 10
+    assert a.is_due({"end_ts": 0}, 7260) is True
+    assert a.is_due({"end_ts": 0}, 7259) is False
+
+
+def series(span: str, week: int, value: float) -> tuple[dict[str, str], float]:
+    return {"aye_span": span, "aye_week": str(week)}, value
+
+
+def test_the_loss_is_the_baseline_minus_what_was_earned_and_what_came_back() -> None:
+    assert a.loss_of([]) == {"money": None, "reason": "no baseline"}
+    assert a.loss_of([series("during", 0, 5), series("after", 1, 5)])["money"] is None
+    found = a.loss_of(
+        [
+            series("during", 0, 100.004),
+            series("during", 1, 400),
+            series("during", 1, 600),
+            series("during", 2, 900),
+            series("during", 3, 2000),
+            series("after", 0, 1500),
+            series("after", 1, 1000),
+            series("after", 2, 1400),
+            ({"aye_week": "1"}, 99999),
+            ({"aye_span": "before", "aye_week": "1"}, 99999),
+        ]
+    )
+    assert found == {
+        "earned": 100.0,
+        "expected": 1000,
+        "comeback": 300,
+        "money": 600.0,
+        "weeks": 3,
+    }
+    assert a.loss_of([series("during", 1, 1000), series("after", 0, 100)]) == {
+        "earned": 0,
+        "expected": 1000,
+        "comeback": 0,
+        "money": 1000,
+        "weeks": 1,
+    }
+    below = a.loss_of([series("during", 0, 0), series("during", 1, 100), series("after", 1, 80)])
+    assert (below["comeback"], below["money"]) == (0, 100)
+    more = a.loss_of([series("during", 0, 1200), series("during", 1, 1000)])
+    assert (more["comeback"], more["money"]) == (0, 0)
+    back = a.loss_of([series("during", 1, 100), series("after", 0, 500), series("after", 4, 100)])
+    assert (back["comeback"], back["money"]) == (400, 0)
+
+
+def test_overlapping_priced_incidents_share_their_minutes_and_a_line_counts_once() -> None:
+    records = [
+        {"start_ts": 0, "end_ts": 600, "cost": {"web": {"basis": "estimated", "money": 10}}},
+        {"start_ts": 300, "end_ts": 900, "cost": {"web": {"basis": "estimated", "money": 10}}},
+        {"start_ts": 950, "end_ts": 950, "cost": {"web": {"basis": "estimated", "money": 3}}},
+        {"start_ts": 0, "end_ts": 600, "cost": {"web": {"basis": "measured", "money": None}}},
+        {"start_ts": 0, "end_ts": 600, "cost": {"web": "broken"}},
+        {"start_ts": 0, "end_ts": 600, "cost": None},
+        {"start_ts": 0, "end_ts": 600},
+    ]
+    lines = [
+        {"id": "a", "service": "api", "start_ts": 0, "end_ts": 60, "money": 7},
+        {"id": "a", "service": "api", "start_ts": 0, "end_ts": 60, "money": 7},
+        {"id": "a", "service": "web", "start_ts": 0, "end_ts": 60, "money": 2},
+        {"id": "b", "service": "api", "start_ts": 100, "end_ts": 160, "money": None},
+    ]
+    cfg = a.Config(
+        grafana=GRAFANA,
+        token_file=Path("token"),
+        services={"web": "critical", "api": "normal"},
+        night=a.Night(0, 0, ZoneInfo("UTC")),
+        downtime_severities=frozenset(),
+        state_dir=Path(),
+        costs={"web": a.Cost(monthly_revenue=1), "shop": a.Cost(value_query=PAID)},
+    )
+    found = a.cost_samples(records, lines, cfg)
+    assert found == [
+        (COST, (("basis", "measured"), ("criticality", "normal"), ("service", "api")), 7),
+        (PRICED, (("basis", "measured"), ("criticality", "normal"), ("service", "api")), 1),
+        (COST, (("basis", "measured"), ("criticality", "normal"), ("service", "shop")), 0),
+        (PRICED, (("basis", "measured"), ("criticality", "normal"), ("service", "shop")), 0),
+        (COST, (("basis", "estimated"), ("criticality", "critical"), ("service", "web")), 15),
+        (PRICED, (("basis", "estimated"), ("criticality", "critical"), ("service", "web")), 3),
+        (COST, (("basis", "measured"), ("criticality", "critical"), ("service", "web")), 2),
+        (PRICED, (("basis", "measured"), ("criticality", "critical"), ("service", "web")), 1),
+        (BASIS, (("basis", "tier only"), ("service", "api")), 1),
+        (BASIS, (("basis", "estimated"), ("service", "web")), 1),
+    ]
+    assert a.shared_total([(0, 100, 10), (50, 150, 10), (300, 400, 1)]) == 16
+
+
+def test_money_never_goes_down_and_is_kept_per_basis(tmp_path: Path) -> None:
+    pairs = (("basis", "estimated"), ("criticality", "critical"), ("service", "web"))
+    assert a.peak_key(COST, pairs) == "cost/estimated/web"
+    assert a.peak_key(COST, (("basis", "measured"), ("service", "web"))) == "cost/measured/web"
+    agent = a.Agent(config(tmp_path), FakeGrafana(), FakeClock())
+    agent.peaks["cost/estimated/web"] = 12.5
+    assert agent.never_lower([(COST, pairs, 3.0)]) == [(COST, pairs, 12.5)]
+    assert agent.never_lower([(COST, pairs, 20.0)]) == [(COST, pairs, 20.0)]
+
+
+def test_value_queries_are_counted_only_with_a_cost(tmp_path: Path) -> None:
+    plain = a.Agent(config(tmp_path), FakeGrafana(), FakeClock())
+    assert samples_named(plain, "ayeops_incidents_value_queries_total") == {}
+    assert samples_named(plain, COST) == {}
+    (tmp_path / "v").mkdir()
+    priced = a.Agent(valued(tmp_path / "v"), FakeGrafana(), FakeClock())
+    assert samples_named(priced, "ayeops_incidents_value_queries_total") == {
+        (("result", "error"),): 0,
+        (("result", "ok"),): 0,
+    }
+
+
+def test_costs_come_from_the_environment_and_a_broken_one_is_refused(tmp_path: Path) -> None:
+    built = a.config_from(
+        {
+            "AYE_GRAFANA_READER_TOKEN_FILE": "/run/grafana-reader/token",
+            "AYE_INCIDENTS_STATE": str(tmp_path),
+            "AYE_INCIDENTS_COSTS": json.dumps(
+                {"web": {"monthly_revenue": 40000}, "shop": {"value_query": PAID}}
+            ),
+        }
+    )
+    assert built.costs == {
+        "web": a.Cost(monthly_revenue=40000.0),
+        "shop": a.Cost(value_query=PAID),
+    }
+    assert built.costs["web"].basis == "estimated"
+    assert built.costs["shop"].basis == "measured"
+    assert a.parse_costs("") == {}
+    assert a.parse_costs('{"web": {"monthly_revenue": 0.5}}') == {"web": a.Cost(0.5)}
+    with pytest.raises(ValueError, match="JSON object"):
+        a.parse_costs("[]")
+    for broken in ({}, {"monthly_revenue": 1, "value_query": PAID}, "x"):
+        with pytest.raises(ValueError, match="needs one of"):
+            a.parse_costs(json.dumps({"web": broken}))
+    for spec in (
+        {"monthly_revenue": 0},
+        {"monthly_revenue": -5},
+        {"monthly_revenue": True},
+        {"monthly_revenue": "100"},
+        {"value_query": ""},
+        {"other": 1},
+    ):
+        with pytest.raises(ValueError, match="no usable cost"):
+            a.parse_costs(json.dumps({"web": spec}))

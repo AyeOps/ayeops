@@ -257,6 +257,7 @@ def test_parse_reads_every_label_list(expr: str, grouping: set[str]) -> None:
         "x[1h:5m] + y[5m:]",
         "-x + 2 * y % 3 ^ 4 - 0x10",
         'label_replace(x, "a", "$1", "b", "(.*)") + y',
+        'label_value(x, "a") + y',
         "sum(x) + max(y)",
     ],
 )
@@ -309,6 +310,7 @@ def test_parse_of_nothing_is_an_empty_query() -> None:
         "irate",
         "label_join",
         "label_replace",
+        "label_value",
         "lag",
         "last_over_time",
         "limitk",

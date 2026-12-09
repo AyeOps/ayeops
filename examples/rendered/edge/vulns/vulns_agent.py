@@ -80,6 +80,17 @@ def counts(report: Mapping[str, Any]) -> Counter[tuple[str, bool]]:
     return Counter((severity, fixed) for _, _, _, severity, fixed in findings(report))
 
 
+def os_of(report: Mapping[str, Any]) -> tuple[str, str] | None:
+    metadata = report.get("Metadata")
+    found = metadata.get("OS") if isinstance(metadata, Mapping) else None
+    if not isinstance(found, Mapping):
+        return None
+    family, name = found.get("Family"), found.get("Name")
+    if not isinstance(family, str) or not isinstance(name, str) or not family or not name:
+        return None
+    return family, name
+
+
 @dataclass(frozen=True)
 class Run:
     started: float
@@ -103,6 +114,7 @@ class Scan:
     ok: bool
     exit_code: int
     counts: Counter[tuple[str, bool]] = field(default_factory=Counter)
+    os: tuple[str, str] | None = None
 
 
 def parse_results(text: str) -> dict[str, tuple[str, int]]:
@@ -141,7 +153,7 @@ def scans(reports: Path, images: Iterable[str]) -> list[Scan]:
         if report is None:
             found.append(Scan(image, False, code))
         else:
-            found.append(Scan(image, True, code, counts(report)))
+            found.append(Scan(image, True, code, counts(report), os_of(report)))
     return found
 
 
@@ -176,6 +188,9 @@ def render_metrics(run: Run, found: list[Scan], success_at: float, db_updated: f
         lines.append(metric("image_scan_success", int(scan.ok), image=scan.image))
         if not scan.ok:
             continue
+        if scan.os is not None:
+            family, version = scan.os
+            lines.append(metric("image_os", 1, image=scan.image, family=family, version=version))
         for severity in SEVERITIES:
             for fixed in (True, False):
                 lines.append(

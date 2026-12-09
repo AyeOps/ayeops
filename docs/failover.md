@@ -1,7 +1,8 @@
 # Failover
 
-Design. Of it, only the service `criticality` ships, which the
-[incident journal](modules.md#incidents) weighs downtime by; the rest does not yet. A host is
+Design. Of it, the service `criticality` and `cost` ship, which the
+[incident journal](modules.md#incidents) weighs downtime by and
+[prices it with](modules.md#downtime-in-money); the rest does not yet. A host is
 gone: its disk died, its data center lost power, or it was destroyed. A standby host exists. The kit brings the services of the lost host back on
 the standby in the order of what their downtime costs, and `aye check` proves long before that
 day that the plan fits.

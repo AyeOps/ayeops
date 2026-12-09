@@ -1206,8 +1206,8 @@ def test_the_registries_travel_in_the_one_ssh_call() -> None:
     assert pull_words(PULLS) == f"ghcr.io={TOOL} quay.io=quay.io/acme/db:2"
     assert pull_words([]) == ""
     script = doctor_script("/opt/ayeops/edge", "plain", [], pulls=PULLS)
-    assert script.splitlines()[1] == f"G='ghcr.io={TOOL} quay.io=quay.io/acme/db:2'"
-    assert doctor_script("/opt/ayeops/edge", "plain", []).splitlines()[1] == "G=''"
+    assert script.splitlines()[1] == f"Y='ghcr.io={TOOL} quay.io=quay.io/acme/db:2'"
+    assert doctor_script("/opt/ayeops/edge", "plain", []).splitlines()[1] == "Y=''"
     command = doctor_command("/opt/ayeops/edge", True, False, [], pulls=PULLS)
     assert command == remote(doctor_script("/opt/ayeops/edge", "sudo", [], pulls=PULLS), True)
 
@@ -1245,7 +1245,7 @@ def test_a_host_with_a_registry_credential_gets_its_rows(
         " and AYE_REGISTRY_QUAY_TOKEN of .env",
     ]
     script = shlex.split(runner.calls[0][0][2])[2]
-    assert re.search(r"\nG=quay\.io=quay\.io/\S+@sha256:[0-9a-f]{64}\n", script)
+    assert re.search(r"\nY=quay\.io=quay\.io/\S+@sha256:[0-9a-f]{64}\n", script)
     assert "AYE_REGISTRY_QUAY_TOKEN" in runner.calls[0][0][2]
 
 
@@ -1325,3 +1325,105 @@ def test_the_script_asks_each_registry_with_the_deploy_login(tmp_path: Path) -> 
     assert helper.registries == {"ghcr.io": "step", "quay.io": "step"}
     lost_env, _ = registry_env(tmp_path, NO_PLUGIN="1")
     assert registry_script(target, "plain", lost_env).get("configcompose") == ""
+
+
+def sops_target(**changes: Any) -> doctor_module.Target:
+    spec: dict[str, Any] = {
+        "host": "edge",
+        "alias": "edge",
+        "directory": "/opt/ayeops/edge",
+        "arch": "amd64",
+        "memory": None,
+        "names": [],
+        "sops": True,
+    }
+    spec.update(changes)
+    return doctor_module.Target(**spec)
+
+
+def sops_checks(*lines: str, **changes: Any) -> list[list[str]]:
+    runner = FakeHost(with_lines(edge_facts(), *lines))
+    rows = doctor_module.probe(sops_target(**changes), False, False, runner, 9, clock)
+    return [list(row[1:]) for row in rows if row[1] in ("sops", "age key")]
+
+
+def test_the_script_is_told_to_look_for_sops_only_on_a_sops_host() -> None:
+    plain = doctor_script("/opt/a", "plain", [])
+    assert plain.splitlines()[0] == f"set -- /opt/a plain {HELPER} none ''"
+    sops = doctor_script("/opt/a", "plain", [], sops=True)
+    assert sops.splitlines()[0] == f"set -- /opt/a plain {HELPER} sops ''"
+    both = doctor_script("/opt/a", "plain", ["AYE_X"], timers=True, sops=True)
+    assert both.splitlines()[0] == f"set -- /opt/a plain {HELPER} timers,sops '' AYE_X"
+    command = doctor_command("/opt/a", False, False, [], False, None, True)
+    assert command.startswith(f"sh -c 'set -- /opt/a plain {HELPER} sops ")
+
+
+def test_a_sops_host_needs_sops_3_9_and_should_have_its_age_key() -> None:
+    key = "/home/aye/.config/sops/age/keys.txt"
+    assert sops_checks("sops sops 3.13.3", f"agekey present {key}") == [
+        ["sops", "ok", "3.13.3"],
+        ["age key", "ok", f"{key} readable by aye"],
+    ]
+    assert sops_checks("sops sops 3.8.1", f"agekey absent {key}") == [
+        ["sops", "fail", "3.8.1; aye secrets pull needs sops 3.9 or newer"],
+        ["age key", "warn", f"no age key at {key} for aye"],
+    ]
+    assert sops_checks("sops sops 3.9.0", f"agekey present {key}")[0] == ["sops", "ok", "3.9.0"]
+    assert sops_checks("sops absent")[0] == [
+        "sops",
+        "fail",
+        "sops is not on PATH of aye; aye secrets pull decrypts secrets/edge.env",
+    ]
+    assert sops_checks("sops ")[0] == ["sops", "warn", "sops is on PATH but prints no version"]
+    assert sops_checks()[0][1] == "fail"
+    assert sops_checks()[1] == ["age key", "warn", "no age key at the default path for aye"]
+    assert sops_checks("sops sops 3.13.3", sops=False) == []
+
+
+def test_doctor_checks_sops_on_the_hosts_that_take_their_env_from_it() -> None:
+    data = example_data()
+    data["hosts"]["edge"]["modules"]["secrets"] = {"provider": "sops"}
+    found = doctor_module.targets(
+        manifest_from(data), example_tree(), ["central", "edge"], None, None
+    )
+    assert [(target.host, target.sops) for target in found] == [
+        ("central", False),
+        ("edge", True),
+    ]
+
+
+@needs_sh
+def test_the_script_reports_the_sops_version_and_the_age_key_it_would_use(
+    tmp_path: Path,
+) -> None:
+    env = fake_docker(tmp_path)
+    target = tmp_path / "edge"
+    target.mkdir()
+    key = tmp_path / "keys.txt"
+
+    def run(timers: bool, sops: bool) -> Any:
+        done = subprocess.run(
+            ["sh", "-c", doctor_script(target.as_posix(), "plain", [], timers, sops=sops)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=WAIT,
+            env={**env, "SOPS_AGE_KEY_FILE": key.as_posix()},
+        )
+        assert done.returncode == 0, done.stderr
+        return parse_facts(done.stdout)
+
+    assert "sops" not in run(True, False).values
+    found = run(False, True)
+    assert found.get("agekey") == f"absent {key.as_posix()}"
+    assert "systemd" not in found.values
+    sops = tmp_path / "bin" / "sops"
+    sops.write_text(
+        '#!/bin/sh\n[ "$1 $2" = "--version --disable-version-check" ] && echo "sops 3.13.3"\n',
+        encoding="utf-8",
+    )
+    sops.chmod(0o755)
+    key.write_text("AGE-SECRET-KEY-1\n", encoding="utf-8")
+    found = run(True, True)
+    assert (found.get("sops"), found.get("agekey")) == ("sops 3.13.3", f"present {key.as_posix()}")
+    assert found.get("systemd") in ("yes", "no")

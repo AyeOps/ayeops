@@ -333,6 +333,8 @@ def test_service_alerts_link_the_project_runbooks_and_module_alerts_link_the_kit
     assert urls["Website down"][1] == "https://runbooks.acme.example/web-down"
     duty = urls.pop(DUTY_TITLE)[1]
     assert duty == DUTY_RUNBOOK_LINK.replace("$", "$$")
+    drill = urls.pop("Alert drill, nothing is broken")[1]
+    assert drill == f"{MODULE_RUNBOOK_BASE}alert-drill.md"
     for labels, url in urls.values():
         if "module" in labels:
             assert url.startswith(MODULE_RUNBOOK_BASE) and url.endswith(".md")

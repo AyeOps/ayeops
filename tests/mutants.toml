@@ -33,6 +33,9 @@ score = 78.6
 tests = ["tests/test_downtime.py"]
 score = 100.0
 
+[modules."src/ayeops/drill.py"]
+tests = ["tests/test_alert_drill.py"]
+
 [modules."src/ayeops/duties.py"]
 tests = ["tests/test_duties.py"]
 
@@ -51,6 +54,9 @@ score = 85.5
 [modules."src/ayeops/links.py"]
 tests = ["tests/test_links.py"]
 score = 100.0
+
+[modules."src/ayeops/metricstore.py"]
+tests = ["tests/test_metrics_store.py"]
 
 [modules."src/ayeops/modules/eol/files/eol_agent.py"]
 tests = ["tests/test_eol.py"]
@@ -111,6 +117,9 @@ score = 100.0
 [modules."src/ayeops/sentinel.py"]
 tests = ["tests/test_sentinel_module.py"]
 score = 97.3
+
+[modules."src/ayeops/sopsfile.py"]
+tests = ["tests/test_sops.py"]
 
 [modules."src/ayeops/status_deploy.py"]
 tests = ["tests/test_status_deploy.py"]

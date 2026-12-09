@@ -195,6 +195,14 @@ def test_gpu_exporter_reserves_nvidia_gpus_with_the_utility_capability(
     assert exporter["healthcheck"]["test"] == ["CMD", "nvidia-smi", "-L"]
 
 
+def test_gpu_exporter_keeps_the_nvidia_smi_backend_its_alerts_read(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    exporter = services(data, modules)["nvidia-gpu-exporter"]
+    assert exporter["image"].startswith("utkuozdemir/nvidia_gpu_exporter:2.")
+    assert exporter["command"] == ["--collect.backend=exec"]
+
+
 def test_gpu_module_watches_nvidia_only_for_now(data: dict[str, Any]) -> None:
     edge(data)["gpu"] = {"vendor": "amd"}
     assert rules_hit(data) == {"module-settings"}
