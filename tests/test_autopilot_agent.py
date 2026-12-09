@@ -320,6 +320,18 @@ def test_warnings_never_start_a_run(tmp_path: Path) -> None:
     assert h.model_calls() == []
 
 
+def test_a_drill_never_starts_a_run_even_when_it_pages(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    drill = {"name": "Alert drill, nothing is broken", "drill": "true"}
+    h.engine.on_webhook(
+        payload(grafana_alert(**drill), grafana_alert("beef", "firing", "page", **drill))
+    )
+    assert h.lines() == []
+    assert h.model_calls() == []
+    h.engine.on_webhook(payload(grafana_alert("cafe", drill="false")))
+    assert len(h.lines()) == 1
+
+
 def test_a_repeat_of_the_same_fingerprint_joins_the_open_run(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.engine.on_webhook(payload(grafana_alert()))
