@@ -27,6 +27,7 @@ RETENTION = re.compile(r"([0-9]+)([hdwy])")
 RETENTION_FACTORS = {"h": 3600, "d": 86400, "w": 7 * 86400, "y": 365 * 86400}
 NOT_RE2 = re.compile(r"\(\?<?[=!]|\(\?>|\\[1-9]")
 QUOTED = re.compile(r'"(?:\\.|[^"\\])*"')
+BLANK = '""'
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 QUOTED_NAME = re.compile(r'"([A-Za-z_][A-Za-z0-9_]*)"')
 GROUPING = re.compile(
@@ -117,7 +118,7 @@ def expr_labels(expr: str) -> frozenset[str]:
     for group in GROUPING.finditer(expr):
         found |= set(NAME.findall(group.group(1)))
     for block in MATCHERS.finditer(expr):
-        found |= set(MATCHER.findall(QUOTED.sub('""', block.group(1))))
+        found |= set(MATCHER.findall(QUOTED.sub(BLANK, block.group(1))))
     for match in QUOTED_NAME.finditer(expr):
         if not expr[: match.start()].rstrip().endswith(("=", "~")):
             found.add(match.group(1))

@@ -792,7 +792,7 @@ services:
       timeout: 5s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: 6b8c86700ab008b0
+      io.ayeops.config-hash: a6a2ac5c842a635a
       io.ayeops.module: mcp
       io.ayeops.service: mcp-catalog
     logging:

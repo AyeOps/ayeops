@@ -419,12 +419,18 @@ def alert_readers(manifest: Manifest, modules: dict[str, Module]) -> list[Reader
     return readers
 
 
+def reads_metrics(panel: dict[str, Any], target: dict[str, Any]) -> bool:
+    source = target.get("datasource") or panel.get("datasource") or {}
+    kind = source.get("type", "prometheus") if isinstance(source, dict) else "prometheus"
+    return bool(target.get("expr")) and kind == "prometheus"
+
+
 def board_readers(where: str, board: dict[str, Any]) -> list[Reader]:
     return [
         Reader(f"{where} panel {panel.get('id')}", str(target["expr"]))
         for panel in walk_panels(board.get("panels") or [])
         for target in panel.get("targets") or []
-        if target.get("expr")
+        if reads_metrics(panel, target)
     ]
 
 

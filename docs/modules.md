@@ -128,6 +128,8 @@ VictoriaMetrics `v1.153.0` single-node and vmagent `v1.153.0`.
 | `backup_keep_days` | `2` | archives older than this many days are deleted after a new one is written |
 | `backup_dir` | `/var/backups/ayeops/metrics` | host directory of the archives, mounted at `/backups`; host-init creates it, root only |
 | `restore_test_days` | `7` | days between passing restore tests |
+| `budget` | `{}` | `server` only: `disk` (`20GB`, powers of ten as VictoriaMetrics reads sizes) for the store's size and `series` for its active series, see [store budget](#store-budget-and-drop-list) |
+| `drop` | `[]` | metric name patterns, or `{metric, labels}` entries, whose series or labels never reach the store, see [drop list](#store-budget-and-drop-list) |
 
 vmagent labels every sample with `host=<host name>` and `project=<manifest project>`, and with
 `group=<group>` when the host has a [group](manifest.md#host) (its `group`, else its `profile`).
@@ -154,7 +156,81 @@ host holds more than 30 minutes of its own traffic, compressed bytes as
 room; `metrics-shipping-dropped` (critical) when in the last hour the full queue dropped blocks
 or storage rejected one with `400` or `409`. The queue's own gauges travel through the queue:
 while a host cannot reach storage at all, `host-down` fires and holds both back, and the drops
-of such an outage show once the host reports again.
+of such an outage show once the host reports again. The store's own alerts,
+`metrics-store-budget` and `metrics-store-forecast`, are described below.
+
+### Store budget and drop list
+
+A metrics store fills its disk slowly and then all at once: one exporter that puts a request
+path, a user id or a pod name into a label adds series on every scrape, and the store's size and
+memory follow. The module gives the store a declared room and a way to keep such series out.
+
+```yaml
+metrics:
+  role: server
+  retention: 90d
+  budget:
+    disk: 40GB
+    series: 300000
+  drop:
+    - "go_.*"
+    - metric: http_request_duration_seconds_bucket
+      labels: [path]
+```
+
+**What the store reports.** The vmagent of a `role: server` host renames the store's own
+`vm_app_version` series, by `metric_relabel_configs` of the `victoriametrics` scrape job, to
+`ayeops_metrics_store_info`, with the labels `retention_seconds` (`retention` in seconds, a year
+as 365 days like VictoriaMetrics), `budget_disk_bytes` and `budget_series` when declared, next
+to its `version` and `short_version`. The declared numbers live in the store, so alerts and
+panels read them with MetricsQL's `label_value()` and need no render-time constants; no extra
+scrape and no extra container. Usage comes from VictoriaMetrics `v1.153.0` itself, as its own
+Grafana dashboard reads it: `vm_data_size_bytes` summed over its types (the disk the store
+uses), `vm_cache_entries{type="storage/hour_metric_ids"}` (series that got a sample in the
+current hour, the active series), `vm_new_timeseries_created_total` (churn),
+`vm_rows{type!~"indexdb.*"}` and `vm_rows_added_to_storage_total` (stored and ingested samples)
+and `vm_free_disk_space_bytes` minus `vm_free_disk_space_limit_bytes` (room left on its disk).
+
+**Alerts.** `metrics-store-budget` (warning, for 30 minutes) fires per declared budget, with the
+label `budget="disk"` or `budget="series"`, while usage is above it. It is rendered only when
+some host declares a `budget`. `metrics-store-forecast` (warning, for 6 hours) runs on every
+fleet with a metrics server and needs nothing declared: the store's bytes per stored sample
+times its ingest rate over the last day times `retention` plus 31 days is the size it reaches
+at its peak (VictoriaMetrics deletes a monthly partition only on the first day of the next
+month, so it holds up to `retention` plus one month); the alert fires when that is more than
+the disk budget, or, with no `disk` budget, more than the store's size plus the free room on its
+disk. It is the estimate the VictoriaMetrics capacity guidance makes (size after a day times
+the days of retention), early in the store's life a little high, since the index of the first
+day weighs more than it will later. Both link the "Store size and its room" panel of the
+health dashboard. Runbooks: [metrics-store-budget](runbooks/metrics-store-budget.md),
+[metrics-store-forecast](runbooks/metrics-store-forecast.md).
+
+**Dashboard.** The row "Metrics store" of the health dashboard draws the store size, the disk
+budget, the room on disk and the peak at full retention; active series against the series
+budget; and new series per hour. The top metric names by series count are not drawn: they come
+from `/api/v1/status/tsdb`, which the Prometheus datasource of Grafana cannot query, and the
+PromQL alternative, `count by (__name__)` over every series, is too heavy for a panel that
+refreshes every minute; VictoriaMetrics' own vmui shows them under "Explore cardinality" at
+`http://<server>:8428/vmui/`.
+
+**The drop list.** Each entry is a regular expression that must match a metric name in full,
+the way relabeling anchors it, or `{metric, labels}`: with `labels`, the series stay and lose
+those labels, only on metrics `metric` matches, or on every series without `metric`. A string
+or a `metric` alone becomes `action: drop` on `__name__`, an entry with labels becomes
+`action: labeldrop` with `if: '{__name__=~"<metric>"}'`. The rules go to `metrics/relabel.yaml`:
+
+- on `role: server`, VictoriaMetrics reads it with `-relabelConfig` and applies it to every
+  sample it ingests: from every host's vmagent, from `aye report` and from the GitHub importer;
+- on `role: agent`, its vmagent reads it with `-remoteWrite.relabelConfig` and drops before it
+  ships, which also spares the link and the queue.
+
+A server's list therefore covers the whole fleet; an agent's covers what it ships. A series
+dropped never existed for the store: what it held before stays until retention ends. Dropping
+a label merges series that differed only in it into one, whose samples then interleave, so drop
+a label only from a metric where that is meant (a histogram bucket per path), or drop the
+metric. `aye check` refuses an entry that drops a metric, or a label, an alert, a dashboard
+panel or a portal query of the fleet reads, and a pattern RE2 reads otherwise than Python (rule
+[`metrics-drop`](rules.md#host-and-module-rules)).
 
 ### Backup of the store
 
