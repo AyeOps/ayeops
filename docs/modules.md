@@ -177,7 +177,7 @@ VictoriaMetrics single-node answers every request on `8428`: writes, queries, bu
 reader (Grafana, the portal, the sentinel, the MCP hub, the backup, the scrape of its own
 `/metrics`) would need it, and so would every agent host, which could then delete as well as
 write. So a server with `ingest_auth: true` keeps VictoriaMetrics off the host's ports and puts
-vmauth `v1.153.0`, the proxy of the same project, on `8428` in front of it:
+vmauth `v1.157.0`, the proxy of the same project, on `8428` in front of it:
 
 ```yaml
 metrics:
@@ -288,7 +288,7 @@ metrics:
 as 365 days like VictoriaMetrics), `budget_disk_bytes` and `budget_series` when declared, next
 to its `version` and `short_version`. The declared numbers live in the store, so alerts and
 panels read them with MetricsQL's `label_value()` and need no render-time constants; no extra
-scrape and no extra container. Usage comes from VictoriaMetrics `v1.153.0` itself, as its own
+scrape and no extra container. Usage comes from VictoriaMetrics `v1.157.0` itself, as its own
 Grafana dashboard reads it: `vm_data_size_bytes` summed over its types (the disk the store
 uses), `vm_cache_entries{type="storage/hour_metric_ids"}` (series that got a sample in the
 current hour, the active series), `vm_new_timeseries_created_total` (churn),

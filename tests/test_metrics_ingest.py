@@ -55,7 +55,7 @@ def test_vmauth_answers_the_store_port_and_victoriametrics_publishes_nothing(
     assert "ports" not in central["victoriametrics"]
     vmauth = central["vmauth"]
     assert tag_of(vmauth["image"]) == pinned("metrics", "victoriametrics/vmauth")
-    assert tag_of(vmauth["image"]) == "victoriametrics/vmauth:v1.153.0"
+    assert tag_of(vmauth["image"]) == "victoriametrics/vmauth:v1.157.0"
     assert vmauth["command"] == [
         "-auth.config=/etc/vmauth/auth.yaml",
         "-httpListenAddr=:8428",

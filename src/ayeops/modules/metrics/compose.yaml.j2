@@ -24,7 +24,7 @@ services:
       retries: 3
 {% if settings.ingest_auth %}
   vmauth:
-    image: victoriametrics/vmauth:v1.153.0@sha256:4ebf2f21490df3e8837302b85d9db6ac45765442dfa28db77ffacd3577035a74
+    image: victoriametrics/vmauth:v1.157.0@sha256:f2691155bd12c39153ec26439e5d1b145f3bedc326d6b4c72965b06220f1c092
     command:
       - "-auth.config=/etc/vmauth/auth.yaml"
       - "-httpListenAddr=:8428"
