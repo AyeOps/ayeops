@@ -12,6 +12,7 @@ from ayeops.metricstore import (
     RETENTION_LABEL,
     SERIES_LABEL,
     Reader,
+    Target,
     budget_problems,
     context,
     drop_entry,
@@ -19,19 +20,31 @@ from ayeops.metricstore import (
     drop_relabel,
     drop_rule,
     entry_problem,
+    env_ref,
     expr_labels,
+    host_target,
     info_relabel,
+    ingest_problems,
+    ingest_warnings,
     listed,
+    loopback,
     matched,
+    open_ingest,
     regex_problem,
     retention_seconds,
+    secret_flag,
     selector,
+    ship_flags,
+    ship_targets,
     size_bytes,
     store_labels,
+    target_of,
+    write_token_env,
 )
 from ayeops.registry import Module
 from ayeops.render import FleetRender, host_compose
 from ayeops.rules import alert_readers, board_readers, dashboard_readers, portal_readers
+from ayeops.strict import EnvRef
 from tests.conftest import EXAMPLE_STAMP, check_once, manifest_from, render_once, rules_hit
 
 RULES = "central/grafana/provisioning/alerting/rules.yaml"
@@ -567,3 +580,164 @@ def test_board_readers_take_the_metric_queries_of_every_panel_and_nested_row() -
     junk = [1, {"id": 7, "targets": "up", "panels": {"a": 1}}, {"id": 8, "targets": [2]}]
     assert board_readers("dashboard j", {"panels": junk}) == []
     assert board_readers("dashboard j", {"panels": "x"}) == []
+
+
+AGENTS_TOKEN = "${AYE_METRICS_WRITE_TOKEN_CENTRAL:?set AYE_METRICS_WRITE_TOKEN_CENTRAL}"
+CENTRAL_WRITE = "http://10.8.0.1:8428/api/v1/write"
+
+
+def test_the_agent_side_token_is_named_after_the_store_host() -> None:
+    assert write_token_env("central") == "AYE_METRICS_WRITE_TOKEN_CENTRAL"
+    assert write_token_env("edge-2") == "AYE_METRICS_WRITE_TOKEN_EDGE_2"
+    assert env_ref("AYE_X") == "${AYE_X:?set AYE_X}"
+
+
+def test_a_host_target_writes_to_its_address_with_a_token_only_behind_ingest_auth(
+    data: dict[str, Any],
+) -> None:
+    assert host_target(manifest_from(data), "central") == Target(
+        CENTRAL_WRITE, "AYE_METRICS_WRITE_TOKEN_CENTRAL"
+    )
+    metrics_of(data, "central")["ingest_auth"] = False
+    assert host_target(manifest_from(data), "central") == Target(CENTRAL_WRITE)
+    del data["hosts"]["central"]["address"]
+    assert host_target(manifest_from(data), "central") == Target("http://central:8428/api/v1/write")
+    assert host_target(manifest_from(data), "web") == Target("http://web:8428/api/v1/write")
+    data["hosts"]["attic"] = {"arch": "amd64", "address": "10.8.0.9", "modules": {"node": {}}}
+    assert host_target(manifest_from(data), "attic") == Target("http://10.8.0.9:8428/api/v1/write")
+
+
+def test_a_url_target_carries_its_own_credential_names(data: dict[str, Any]) -> None:
+    manifest = manifest_from(data)
+    assert target_of(manifest, {"url": "https://m.example/api/v1/write"}) == Target(
+        "https://m.example/api/v1/write", "", "", ""
+    )
+    assert target_of(manifest, {"url": "https://m.example/w", "token_env": "AYE_M"}) == Target(
+        "https://m.example/w", "AYE_M", "", ""
+    )
+    basic = {"url": "https://m.example/w", "user": "1234", "password_env": "AYE_P"}
+    assert target_of(manifest, basic) == Target("https://m.example/w", "", "1234", "AYE_P")
+    assert target_of(manifest, {"host": "central"}) == host_target(manifest, "central")
+
+
+def test_ship_targets_are_remote_write_or_the_local_store_then_the_mirror(
+    data: dict[str, Any],
+) -> None:
+    manifest = manifest_from(data)
+    local = Target("http://victoriametrics:8428/api/v1/write")
+    mirror = {"url": "https://m.example/w", "token_env": "AYE_M"}
+    assert ship_targets(manifest, {"role": "server"}) == [local]
+    assert ship_targets(manifest, {"role": "server", "mirror": mirror}) == [
+        local,
+        Target("https://m.example/w", "AYE_M"),
+    ]
+    assert ship_targets(manifest, {"role": "agent", "remote_write": {"host": "central"}}) == [
+        Target(CENTRAL_WRITE, "AYE_METRICS_WRITE_TOKEN_CENTRAL")
+    ]
+    assert ship_targets(
+        manifest, {"role": "server", "remote_write": {"url": "https://a.example/w"}}
+    ) == [Target("https://a.example/w")]
+    assert ship_targets(manifest, {"role": "agent", "mirror": mirror}) == []
+    assert ship_targets(manifest, {}) == []
+
+
+def test_a_secret_flag_keeps_its_variable_for_compose_and_an_empty_one_stays_plain() -> None:
+    flag = secret_flag("-remoteWrite.bearerToken=", "AYE_T")
+    assert flag == "-remoteWrite.bearerToken=${AYE_T:?set AYE_T}"
+    assert isinstance(flag, EnvRef)
+    empty = secret_flag("-remoteWrite.bearerToken=", "")
+    assert empty == "-remoteWrite.bearerToken="
+    assert not isinstance(empty, EnvRef)
+
+
+def test_ship_flags_give_every_url_its_own_credential_or_an_empty_one() -> None:
+    plain_target = Target("http://victoriametrics:8428/api/v1/write")
+    assert ship_flags([]) == []
+    assert ship_flags([plain_target]) == [
+        "-remoteWrite.url=http://victoriametrics:8428/api/v1/write"
+    ]
+    token = Target(CENTRAL_WRITE, "AYE_METRICS_WRITE_TOKEN_CENTRAL")
+    assert ship_flags([token]) == [
+        f"-remoteWrite.url={CENTRAL_WRITE}",
+        f"-remoteWrite.bearerToken={AGENTS_TOKEN}",
+    ]
+    assert ship_flags([plain_target, token]) == [
+        "-remoteWrite.url=http://victoriametrics:8428/api/v1/write",
+        f"-remoteWrite.url={CENTRAL_WRITE}",
+        "-remoteWrite.bearerToken=",
+        f"-remoteWrite.bearerToken={AGENTS_TOKEN}",
+    ]
+    basic = Target("https://m.example/w", "", "1234", "AYE_P")
+    assert ship_flags([token, basic]) == [
+        f"-remoteWrite.url={CENTRAL_WRITE}",
+        "-remoteWrite.url=https://m.example/w",
+        f"-remoteWrite.bearerToken={AGENTS_TOKEN}",
+        "-remoteWrite.bearerToken=",
+        "-remoteWrite.basicAuth.username=",
+        "-remoteWrite.basicAuth.username=1234",
+        "-remoteWrite.basicAuth.password=",
+        "-remoteWrite.basicAuth.password=${AYE_P:?set AYE_P}",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("bind", "expected"),
+    [
+        ("127.0.0.1", True),
+        ("127.0.0.2", True),
+        ("::1", True),
+        ("localhost", True),
+        ("10.8.0.1", False),
+        ("fd00::1", False),
+        ("vpn.example", False),
+    ],
+)
+def test_loopback_binds_are_the_loopback_addresses_and_localhost(bind: str, expected: bool) -> None:
+    assert loopback(bind) is expected
+
+
+def test_the_store_is_open_to_writes_when_it_exposes_8428_without_ingest_auth(
+    data: dict[str, Any],
+) -> None:
+    assert open_ingest(manifest_from(data), "central") is False
+    metrics_of(data, "central")["ingest_auth"] = False
+    assert open_ingest(manifest_from(data), "central") is True
+    assert open_ingest(manifest_from(data), "edge") is False
+    data["hosts"]["central"]["public_bind"] = "127.0.0.1"
+    assert open_ingest(manifest_from(data), "central") is False
+    del data["hosts"]["central"]["public_bind"]
+    assert open_ingest(manifest_from(data), "central") is False
+    data["hosts"]["central"]["public_bind"] = "10.8.0.1"
+    metrics_of(data, "central")["expose"] = []
+    assert open_ingest(manifest_from(data), "central") is False
+    data["hosts"]["attic"] = {"arch": "amd64", "modules": {"node": {}}}
+    assert open_ingest(manifest_from(data), "attic") is False
+
+
+def test_ingest_auth_counts_only_on_a_server(data: dict[str, Any]) -> None:
+    metrics_of(data, "edge")["ingest_auth"] = True
+    data["hosts"]["attic"] = {"arch": "amd64", "modules": {"node": {}}}
+    assert ingest_problems(manifest_from(data)) == [
+        (
+            "hosts.edge.modules.metrics.ingest_auth",
+            "metrics-ingest-auth",
+            "only role server takes writes; an agent writes to its remote_write target",
+        )
+    ]
+    metrics_of(data, "edge")["ingest_auth"] = False
+    assert ingest_problems(manifest_from(data)) == []
+
+
+def test_an_open_store_warns_unless_a_reason_waives_it(data: dict[str, Any]) -> None:
+    assert ingest_warnings(manifest_from(data)) == []
+    metrics_of(data, "central")["ingest_auth"] = False
+    assert ingest_warnings(manifest_from(data)) == [
+        (
+            "hosts.central.modules.metrics",
+            "metrics-ingest-auth",
+            "anyone who reaches 10.8.0.1:8428 may write, delete and snapshot this store:"
+            " set ingest_auth: true for a write token, or without_auth: <why>",
+        )
+    ]
+    metrics_of(data, "central")["without_auth"] = "a lab fleet on one switch"
+    assert ingest_warnings(manifest_from(data)) == []

@@ -392,7 +392,9 @@ def check_remote_write(
     base = f"hosts.{host}.modules.metrics"
     target = metrics.get("remote_write") or {}
     if metrics.get("role") == "agent" and not target:
-        return [Finding(f"{base}.remote_write", "remote-write-target", "an agent needs remote_write")]
+        return [
+            Finding(f"{base}.remote_write", "remote-write-target", "an agent needs remote_write")
+        ]
     renders = renders or FleetRender(manifest, modules)
     findings = store_target(manifest, f"{base}.remote_write", target, renders)
     mirror = metrics.get("mirror") or {}
@@ -404,7 +406,9 @@ def check_remote_write(
     if target and target_key(mirror) == target_key(target):
         return [
             *findings,
-            Finding(path, "remote-write-target", "the mirror repeats remote_write: name another store"),
+            Finding(
+                path, "remote-write-target", "the mirror repeats remote_write: name another store"
+            ),
         ]
     return findings + store_target(manifest, path, mirror, renders)
 
