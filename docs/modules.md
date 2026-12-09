@@ -2624,7 +2624,7 @@ token reads what any `Viewer` reads.
 
 The reader is rendered only when it has a consumer: an enabled module on the Grafana host whose
 catalog declares a service with `grafana_reader: true` (`status` and `incidents` among the
-built-in ones). Without one there is no `grafana-reader` service, volume, script, scrape job or
+built-in ones), or a grafana [`drill`](#alert-drill), whose delivery record the reader keeps. Without one there is no `grafana-reader` service, volume, script, scrape job or
 `grafana-reader-failing` alert, so an install that reads Grafana with nothing does not pay its
 32 MB; a consumer on another host does not count, it fails `grafana-reader-mount` instead.
 
