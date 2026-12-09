@@ -9,6 +9,7 @@ from typing import Any
 import jinja2
 
 from ayeops import secretkeys
+from ayeops.backups import known_databases
 from ayeops.defaults import add_manifest
 from ayeops.local_modules import with_local_modules
 from ayeops.manifest import Manifest, load_manifest
@@ -61,6 +62,7 @@ def module_context(
         "project": manifest.project,
         "mail": manifest.mail,
         "contact": manifest.contact,
+        "datasources": {uid: source for uid, (_, source) in known_databases(manifest).items()},
     }
 
 

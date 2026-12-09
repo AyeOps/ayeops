@@ -3465,7 +3465,9 @@ arrives.
 
 A job with a `command` is installed by the kit: `aye render` writes a systemd timer and service
 for it, and `aye deploy` puts them in place, so the schedule is written once, in the manifest.
-A job without one is only declared, for a dump that cron or your own unit already runs.
+A job with a `database` instead names a PostgreSQL datasource of [grafana](#grafana), and the
+kit writes the `pg_dump` too, see [database jobs](#database-jobs). A job without either is only
+declared, for a dump that cron or your own unit already runs.
 
 ```yaml
 node:
@@ -3489,6 +3491,11 @@ backups:
 | `jobs.<name>.grace` | `2h` | minutes or hours (`30m`, `2h`) a run may take and start late; the missing threshold is the longest gap between two scheduled starts plus `grace` |
 | `jobs.<name>.command` | none | one line of `sh` that writes the dump, run as root by the job's systemd service; with it, `output` is required |
 | `jobs.<name>.output` | none | absolute path of the file or directory the command writes, the wrapper's `-o`. `sh` expands it at the start of each run inside double quotes, so `$(date ...)` works and `"`, `\` and a backquote are refused; the command finds the result in `$AYE_BACKUP_OUTPUT` |
+| `jobs.<name>.database` | none | instead of `command`: the `uid` of a `postgres` entry under `grafana.datasources` of any host, dumped with `pg_dump` (rule `backup-database`); with it, `version` is required, see [database jobs](#database-jobs) |
+| `jobs.<name>.version` | required with `database` | major of the `pg_dump`, `14` to `19`: the server's major, so the dump restores into it; the database jobs of one host share it |
+| `jobs.<name>.user`, `jobs.<name>.password_env` | the datasource's | the login of the dump instead of the datasource's, whose role usually reads only what the dashboards query; `password_env` names the variable that holds the password and needs `user` |
+| `jobs.<name>.directory` | `/var/backups/<name>` | absolute directory the dumps go to, `<name>-<YYYYmmddTHHMMZ>.dump`; no `$`, `:`, `"`, `\` or backquote |
+| `jobs.<name>.keep_days` | `14` | dumps of the job older than this many days are deleted after each successful dump |
 | `timezone` | the manifest's [`timezone`](manifest.md#top-level) | IANA zone of the schedules: the zone of the rendered timers, and of the host's cron for a job without a `command` |
 | `interval` | `300` | seconds between rewrites of the declaration file |
 
@@ -3615,6 +3622,71 @@ succeeded, from its declaration, for 10m). Runbooks: [backup-failed](runbooks/ba
 dump afterwards; put its `schedule` after the dump's end plus `settle_minutes`. The Reliability
 dashboard shows the time since the last success of every job, and next to the `rpo` of the jobs
 a service declares one for.
+
+### Database jobs
+
+The manifest already knows the PostgreSQL databases Grafana reads: each `postgres` entry of
+[`grafana.datasources`](#grafana) has an address, a database, a login and the variable with its
+password. A job names one by its `uid`, and the kit writes the dump:
+
+```yaml
+backups:
+  jobs:
+    acme-orders:
+      schedule: "0 3 * * *"
+      database: acme-orders
+      version: 18
+      user: acme_dump
+      password_env: AYE_ACME_DUMP_PASSWORD
+```
+
+It becomes a job with a timer like one with a `command` (the schedule, `grace`, the wrapper, its
+metrics and both alerts are the same), whose `output` is
+`<directory>/<name>-$(date -u +%Y%m%dT%H%MZ).dump`, `/var/backups/<name>` by default. The job
+script runs, through the wrapper,
+
+```sh
+docker compose -f /opt/ayeops/<host>/compose.yaml exec -T backup-dumps \
+  sh /backups/db_dump.sh "$AYE_BACKUP_OUTPUT" <address> <port> <database> <user> <password_env> <sslmode> <keep_days>
+```
+
+so the dump runs in `backup-dumps`, a container of the host's compose project on the official
+`postgres:<version>-alpine` image (the same pins as the [restore drill](#restore-drill)) that
+does nothing but wait for it. `db_dump.sh` runs
+`pg_dump --format=custom --no-password` with `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`,
+`PGSSLMODE` (`require` with the datasource's `tls`, else `prefer`) and `PGPASSWORD` read from the
+container's environment under the name `password_env`, umask `077`, into
+`.<file>.tmp` beside the dump, renamed into place only after `pg_dump` exits 0, so
+[offsite](#offsite) never picks up half a dump; then it deletes the job's dumps (exactly
+`<name>-<YYYYmmddTHHMMZ>.dump`) older than `keep_days`. Its errors and its exit code are in
+`journalctl -u ayeops-<host>-backup-<name>.service`, with the wrapper's.
+
+The credentials go the way the datasource's do: compose requires each `password_env` from the
+host's `.env` (`${VAR:?}`) and passes it into `backup-dumps`, so no password lands in a rendered
+file, and the variable shows up in the host's `.env.example` and in
+[`aye permissions`](host-init.md#aye-permissions) with the grant a dump needs: membership in
+`pg_read_all_data` (PostgreSQL 14 and later). The datasource's own role usually reads only the
+tables the dashboards query, hence `user` and `password_env` on the job: with `user` the job takes
+both from itself, without it both from the datasource.
+
+`backup-dumps` joins the compose network of the host like Grafana does on its own host, so the
+datasource's `url` must be reachable from the job's host as written (rule `backup-database`): an
+address or a DNS name works from any host, a bare name such as `shop-db:5432` is a service on the
+compose network of the Grafana host and works only for a job there, and `localhost` or `127.x`
+is the container itself. The rule also refuses a `uid` no grafana declares, a datasource that is
+not `postgres`, and two database jobs of one host with different `version`s, since they share the
+container. The dump directories are mounted into it at the same paths and belong to root (docker
+creates a missing one so); point an [offsite](#offsite) `source` at `<directory>/*.dump` to copy
+the newest dump off the host.
+
+| Service | Limit | Role |
+|---|---|---|
+| `backup-dumps` | 256 MiB, 1 CPU | only with a database job on the host: `postgres:<version>-alpine` running `sleep`, read-only root, a 16 MiB `/tmp`, no capabilities, `no-new-privileges`, 64 processes; healthy while `pg_dump --version` answers |
+
+`pg_dump` of a newer major reads an older server, but its archive restores only into its own
+major or a newer one: take the server's major, and the same one for a
+[restore drill](#restore-drill) of the copy. Like every timer job, a database job needs systemd
+on its host.
 
 ## offsite
 

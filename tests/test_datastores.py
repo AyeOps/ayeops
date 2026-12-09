@@ -139,7 +139,7 @@ def test_the_backup_job_must_exist_on_the_service_host(data: dict[str, Any]) -> 
         (
             "services.acme-db.data.backup",
             "data-backup",
-            "no backups job nightly on edge; its jobs: acme-db",
+            "no backups job nightly on edge; its jobs: acme-db, acme-orders",
         )
     ]
 

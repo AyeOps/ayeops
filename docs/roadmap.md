@@ -11,7 +11,9 @@ writes start, end, success, size and duration of every run, and `backup-failed` 
 `backup-missing` fire on a failed run and on a run that did not succeed within the longest gap
 of the schedule plus a grace. A job with a `command` becomes a systemd timer that `aye deploy`
 installs, so the schedule is written once, and the built-in dumps of `secrets` and `errors`
-report through the same wrapper. [`offsite`](modules.md#offsite) copies a host's newest dump
+report through the same wrapper. A job may name a PostgreSQL datasource of Grafana instead of a
+`command`, and the kit writes the `pg_dump`, its credentials and its retention
+([database jobs](modules.md#database-jobs)). [`offsite`](modules.md#offsite) copies a host's newest dump
 with restic to an [`objectstore`](modules.md#objectstore) on another host, applies the
 retention, tests a restore every week and alerts on a stale copy, a failed restore test and a
 full bucket; with `provider: rest-server` the store is append-only, so a taken-over host cannot
@@ -24,8 +26,6 @@ Reliability dashboard shows the age of the last good dump next to the `rpo`.
 
 Next:
 
-- A dump job for the databases the manifest already knows (the Grafana datasources), so a host
-  gets its dump without writing the `pg_dump` line.
 - The age of the newest off-site copy next to the `rpo` (the copy's age is measured, the age of
   the dump inside it at copy time is not yet).
 - `data.copies` beyond one off-site target per host, and an `rto` checked against the measured

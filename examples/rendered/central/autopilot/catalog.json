@@ -138,6 +138,7 @@
     }
   },
   "secret_names": [
+    "AYE_ACME_DUMP_PASSWORD",
     "AYE_ANTHROPIC_ADMIN_KEY",
     "AYE_AUTH_CLIENT_ID",
     "AYE_AUTH_CLIENT_SECRET",

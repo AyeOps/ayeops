@@ -52,9 +52,13 @@ central/vmagent/scrape.yaml
 edge/.env.example
 edge/backups/backup_jobs.sh
 edge/backups/backup_run.sh
+edge/backups/db_dump.sh
 edge/backups/jobs/acme-db.sh
+edge/backups/jobs/acme-orders.sh
 edge/backups/systemd/ayeops-edge-backup-acme-db.service
 edge/backups/systemd/ayeops-edge-backup-acme-db.timer
+edge/backups/systemd/ayeops-edge-backup-acme-orders.service
+edge/backups/systemd/ayeops-edge-backup-acme-orders.timer
 edge/compose.yaml
 edge/eol/eol_agent.py
 edge/hygiene/hygiene_runner.py

@@ -199,7 +199,7 @@ def test_memory_limits_must_fit_the_host_memory(data: dict[str, Any]) -> None:
 
 
 def test_memory_override_counts_towards_the_budget(data: dict[str, Any]) -> None:
-    data["hosts"]["edge"]["memory"] = "5g"
+    data["hosts"]["edge"]["memory"] = "6g"
     assert rules_hit(data) == set()
     data["hosts"]["edge"]["modules"]["containers"]["resources"] = {"cadvisor": {"memory": "2g"}}
     assert rules_hit(data) == {"memory-budget"}

@@ -20,7 +20,7 @@ from ayeops.autopilot import NAME as AUTOPILOT
 from ayeops.autopilot import RECEIVER as AUTOPILOT_RECEIVER
 from ayeops.autopilot import ROUTE as AUTOPILOT_ROUTE
 from ayeops.autopilot import autopilot_catalog, autopilot_context
-from ayeops.backups import backup_units, backups_context
+from ayeops.backups import backup_units, backups_context, known_databases
 from ayeops.baseline import DASHBOARD_UID as BASELINE_UID
 from ayeops.baseline import dashboard as baseline_dashboard
 from ayeops.baseline import expand, is_baseline
@@ -406,7 +406,9 @@ def host_context(
         "logs": logs_context(manifest, host, all_settings.get("logs")),
         "offsite": offsite_context(manifest, host, all_settings.get("offsite"))
         | {"max_age": offsite_max_age(manifest, host)},
-        "backups": backups_context(all_settings, job_rpos(manifest, host)),
+        "backups": backups_context(
+            all_settings, job_rpos(manifest, host), known_databases(manifest)
+        ),
         "reststore": reststore_context(manifest, host, all_settings.get("objectstore")),
         "drill": drill_context(manifest, host, all_settings.get("objectstore")),
         "sentinel": sentinel_context(manifest, all_settings.get("sentinel")),
@@ -1336,7 +1338,7 @@ def host_tree(
         )
         tree.update(loki_datasource(manifest, host))
     tree.update(mcp_files(manifest, host, modules, renders))
-    tree.update(backup_units(host, all_settings))
+    tree.update(backup_units(host, all_settings, known_databases(manifest)))
     if "portal" in all_settings:
         from ayeops.portal.pages import portal_pages
 

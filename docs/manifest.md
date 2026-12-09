@@ -259,7 +259,7 @@ services:
 | Field | Required | Meaning |
 |---|---|---|
 | `engine` | yes | `postgres`, `mysql`, `mariadb`, `mongo`, `sqlite`, `redis` or `files`: what the dump holds |
-| `backup` | yes | the [backups](modules.md#backups) job on the service's `host` that dumps it, one of its own `jobs` or a built-in dump such as `secrets` (rule `data-backup`) |
+| `backup` | yes | the [backups](modules.md#backups) job on the service's `host` that dumps it, one of its own `jobs` (with a `command`, or a [`database`](modules.md#database-jobs) that names a PostgreSQL datasource of Grafana) or a built-in dump such as `secrets` (rule `data-backup`) |
 | `rpo` | no | the most data the service may lose, as minutes, hours or days (`30m`, `26h`, `2d`): the newest restore point is never older than this while the backups are healthy (rule `backup-rpo`) |
 | `rto` | no | how long a restore may take; documentation, except that a [restore drill](modules.md#restore-drill) of its off-site copy must fail when it takes longer (rule `backup-rto`) |
 | `copies` | no | where the dump must exist: `host` (the dump file on the service's host) and `offsite` (the off-site copy of that host), default `[host]` (rule `backup-placement`) |
