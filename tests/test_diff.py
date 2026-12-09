@@ -650,7 +650,7 @@ def test_diff_through_the_helper_after_a_deploy_through_it(
 def test_the_helper_dispatches_the_diff_step_to_the_installed_script() -> None:
     helper = hostside("aye-host.sh")
     assert '\n    diff) exec sh "$LIB/diff.sh" "$1" ;;\n' in helper
-    assert "rules|pull|swap|up|ps|diff" in helper
+    assert "rules|login|pull|swap|up|ps|diff" in helper
     assert hostside("diff.sh").startswith("set -eu\nD=$1\n")
 
 
