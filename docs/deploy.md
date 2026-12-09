@@ -22,7 +22,7 @@ a flag given on the command line wins, see [connect](manifest.md#connect). `aye 
 `--all` are left out.
 
 `aye deploy` runs the [check](rules.md), renders one host in memory and puts it live over ssh in
-four calls, one more on the host that runs Grafana and one more on a host with backup timers.
+five calls, one more on the host that runs Grafana and one more on a host with backup timers.
 Everything that can fail on the registry or on
 the render runs before the first file moves:
 
@@ -34,6 +34,7 @@ the render runs before the first file moves:
 | `up` | `docker compose up -d --remove-orphans` in `<dir>`; the images are already on the host | `docker compose up failed`; the next deploy brings the stack to the render |
 | `timers` | only on a host whose render holds `backups/systemd/` units, whose swap just removed some, or whose swap names `ayeops-<host>-backup-*` units still in `/etc/systemd/system` (as after a failed timers step): `src/ayeops/hostside/timers.sh` puts the systemd timers of the [backup jobs](modules.md#backups) with a `command` in place, enables and starts them, and takes off those that left the manifest, see [host-init](host-init.md#backup-timers); it prints `<alias>: 1 backup timer(s), 2 unit file(s) changed, 0 removed` | `backup timers not installed`; the deploy fails after the `ps` table |
 | `ps` | `docker compose ps --all --format json`, printed as a table | the deploy fails |
+| `record` | after every deploy whose swap went through, also one whose `up` or `ps` failed: `src/ayeops/hostside/record.sh` adds the deploy to `<dir>/.aye-deploys/`, see [Deploy record](#deploy-record); it prints `<alias>: deploy recorded: 2 service(s) changed (grafana, traefik), 0 removed` | `deploy not recorded on the host`; the exit code stays what the steps before made it |
 
 The tarball depends on the render alone: the same files give the same bytes. Its gzip header
 holds no time and no file name; its members come in path order, each with modification time 0,
@@ -88,7 +89,8 @@ render.
 | `--timeout <seconds>` | `1800`; how long each ssh call may take before it is killed and the deploy fails |
 | `--build-time`, `--commit` | the portal footer stamp, as for `aye render` |
 
-The remote host needs `sh`, `tar`, `cmp`, `grep`, `find`, `sha256sum` and `docker compose` 2.22
+The remote host needs `sh`, `tar`, `cmp`, `grep`, `find`, `sha256sum`, `tr`, `cut`, `date` and
+`docker compose` 2.22
 or newer (the first with `pull --policy`); [`aye doctor`](#doctor) fails an older one. A host
 that runs backup timers also needs systemd (`systemctl`).
 
@@ -101,6 +103,67 @@ refuses an archive that holds a link or a special file and an index entry that i
 contains a `.` or `..` component or names `.aye-*`, before anything moves; a line like that in
 the previous index is skipped instead of removed. [Host init](host-init.md) says what the helper
 restricts and what a deploy key can still do.
+
+## Deploy record
+
+Every deploy leaves a line on its host, so that a person, an assistant through the
+[MCP hub](mcp.md#the-catalog-source) and the [autopilot](autopilot.md#the-hit-rate) can ask what
+changed there and when. The last step sends the host what the operator machine knows, one field a
+line, and nothing from `.env`:
+
+```text
+result ok
+commit 6cbacd0+
+build_time 2026-12-09 03:12 UTC
+by ci
+service grafana 1f3e9a0c2b7d
+service traefik 8c41d07e9a22
+touched grafana
+```
+
+`result` is `ok` when the deploy exits 0, `unhealthy` when a service is not running, is
+`unhealthy`, has no container or the backup timers did not install, `up-failed` and `ps-failed`
+when those steps failed. `commit` and `build_time` are the stamp of the render. `by` is
+`AYE_DEPLOY_BY` when set (a pipeline sets it to its actor or job), else the login of the user who
+ran `aye deploy`. Each `service` line holds the first 12 hex characters of the SHA-256 of that
+service's rendered compose definition: its image, environment references, mounts and the
+[config hash](#config-hash), so a new image or a changed config file changes it. `touched` names
+the services whose `./` bind mounts hold a file the swap changed, the `CONFIG CHANGED` column,
+which also catches the live files the config hash leaves out.
+
+`record.sh` compares the sums with those of the previous deploy in `<dir>/.aye-deploys/services`
+and writes the deploy to `<dir>/.aye-deploys/ayeops_deploy.prom` as one series:
+
+```text
+ayeops_deploy_timestamp_seconds{at="1765249964",baseline="yes",build_time="2026-12-09 03:12 UTC",by="ci",changed="grafana,traefik",commit="6cbacd0+",removed="",result="ok"} 1765249964
+```
+
+The value and `at` are the host's clock at the end of the deploy. `changed` lists the services
+whose sum differs from the previous deploy's, that are new, or that are `touched`; `removed`
+those of the previous deploy that this one no longer has. The first record on a host has no
+previous sums: `baseline="no"`, and `changed` and `removed` are empty because they are not known,
+not because nothing changed. A value is cut to 100 characters and keeps only letters, digits,
+space and `._:+@/=-`, so no quote or line break can break the file. The file keeps the last 20
+deploys, newest last, and is replaced by a rename; the history beyond that lives in the metrics.
+`.env` drift is not in it: a changed value recreates services without changing their sums, and
+[`aye diff`](#env-drift) is the place that sees it.
+
+The [node](modules.md#node) module mounts `<dir>/.aye-deploys` read-only into node-exporter as a
+second textfile directory, so the record reaches VictoriaMetrics with the host's labels on the
+next scrape, and the `AyeOps / Hosts` dashboard marks each deploy as an annotation with its
+commit, result and services. `.aye-*` paths are the deploy's own: the render never ships into
+`.aye-deploys`, the swap creates it before `up` so that docker does not create it as root, and
+`record.sh` refuses it, `services` or the textfile when it is a symbolic link (under `--helper`
+it runs as root in a directory the deploy user owns).
+
+A deploy is recorded only after its swap went through, since only then can the stack have
+changed. The step never fails the deploy: when it fails, the deploy says
+`deploy not recorded on the host; the deploy itself is not affected`. A host prepared by
+`aye host-init` before the record step has neither the `record` line in its sudoers rule nor
+`record.sh`, so `--helper` adds `--helper needs the record step of
+/usr/local/libexec/ayeops/aye-host; run the aye host-init script of this host again if it
+predates the record step`. A deploy that copies the rendered tree by other means records
+nothing; node-exporter then serves an empty directory.
 
 ## Pull before swap
 
@@ -362,7 +425,7 @@ The rollout runs in waves rather than a sliding window so that the plan `--dry-r
 plan that runs: a fleet of 100 hosts at `--parallel 10` is a canary and ten waves, the last one
 holding the central stack. A slow host holds back the next wave; that is the price of a plan you
 can read before it starts. The pull barrier inside a wave adds no ssh call: each host still makes
-the same four or five, and the slowest pull of a wave holds back its swaps.
+the same five or six, and the slowest pull of a wave holds back its swaps.
 
 ## Doctor
 

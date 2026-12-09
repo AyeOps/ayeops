@@ -137,7 +137,8 @@ def test_only_allowed_tools_pass_and_s3_defaults_to_listing_and_metadata(
         'mcp.tool.target == "backups" && mcp.tool.name in '
         '["s3_get_object_metadata", "s3_list_buckets", "s3_list_objects"]',
         'mcp.tool.target == "catalog" && mcp.tool.name in '
-        '["get_runbook", "get_service", "list_alerts", "list_hosts", "list_services"]',
+        '["get_runbook", "get_service", "list_alerts", "list_deploys", "list_hosts",'
+        ' "list_services"]',
         'mcp.tool.target == "grafana"',
         'mcp.tool.target == "metrics"',
     ]

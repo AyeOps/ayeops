@@ -42,6 +42,6 @@ mcp:
     mcpAuthorization:
       rules:
       - allow: mcp.tool.target == "backups" && mcp.tool.name in ["s3_get_object_metadata", "s3_list_buckets", "s3_list_objects"]
-      - allow: mcp.tool.target == "catalog" && mcp.tool.name in ["get_runbook", "get_service", "list_alerts", "list_hosts", "list_services"]
+      - allow: mcp.tool.target == "catalog" && mcp.tool.name in ["get_runbook", "get_service", "list_alerts", "list_deploys", "list_hosts", "list_services"]
       - allow: mcp.tool.target == "grafana"
       - allow: mcp.tool.target == "metrics"

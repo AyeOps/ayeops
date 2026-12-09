@@ -14,9 +14,9 @@ from ayeops.mcp_catalog import CATALOG_FILE, catalog_data, catalog_json, scrub
 from ayeops.permissions import credentials, generated
 from ayeops.registry import Module
 from ayeops.render import host_compose, render_tree
-from tests.conftest import EXAMPLE, ROOT, manifest_from, pinned, rules_hit, tag_of
+from tests.conftest import EXAMPLE, ROOT, example_data, manifest_from, pinned, rules_hit, tag_of
 
-TOP_KEYS = {"project", "hosts", "services", "alerts", "runbooks"}
+TOP_KEYS = {"project", "hosts", "services", "alerts", "runbooks", "metrics_url"}
 HOST_KEYS = {"name", "group", "zone", "arch", "provider", "modules"}
 SERVICE_KEYS = {
     "id",
@@ -412,3 +412,36 @@ def test_a_catalog_source_takes_only_its_own_keys_and_tools(
 ) -> None:
     sources(data)["catalog"].update(source)
     assert rule in rules_hit(data)
+
+
+def edge_hub(data: dict[str, Any], tools: list[str] | None = None) -> dict[str, Any]:
+    catalog: dict[str, Any] = {"kind": "catalog", "description": "The catalog from the edge."}
+    if tools is not None:
+        catalog["tools"] = tools
+    data["hosts"]["edge"]["modules"]["mcp"] = {"sources": {"catalog": catalog}}
+    return data
+
+
+def test_the_catalog_names_the_metrics_store_of_its_host_for_list_deploys(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    assert served(manifest_from(data), modules)["metrics_url"] == "http://victoriametrics:8428"
+    tree = render_tree(manifest_from(edge_hub(data)), modules)
+    assert "metrics_url" not in json.loads(tree[f"edge/{CATALOG_FILE}"])
+    config = yaml.safe_load(tree["edge/mcp/agentgateway.yaml"])
+    (rule,) = [rule["allow"] for rule in config["mcp"]["policies"]["mcpAuthorization"]["rules"]]
+    assert rule == (
+        'mcp.tool.target == "catalog" && mcp.tool.name in '
+        '["get_runbook", "get_service", "list_alerts", "list_hosts", "list_services"]'
+    )
+    assert "metrics_url" not in catalog_data(manifest_from(data), modules)
+    assert catalog_data(manifest_from(data), modules, None, "http://vm:1")["metrics_url"] == (
+        "http://vm:1"
+    )
+
+
+def test_list_deploys_needs_a_metrics_server_on_the_hub_host(data: dict[str, Any]) -> None:
+    assert rules_hit(edge_hub(example_data(), ["list_services"])) == set()
+    assert rules_hit(edge_hub(example_data(), ["list_deploys"])) == {"mcp-source"}
+    sources(data)["catalog"]["tools"] = ["list_deploys"]
+    assert rules_hit(data) == set()

@@ -56,6 +56,8 @@ SETTLE = 300.0
 LEAD = 300.0
 LABEL_EVERY = 60.0
 MATCH_SECONDS = 120.0
+DEPLOY_METRIC = "ayeops_deploy_timestamp_seconds"
+DEPLOY_OK = "ok"
 TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
 TRIGGER_SEVERITIES = frozenset({"critical", "page"})
 STATUSES = ("ok", "failed", "skipped")
@@ -1077,7 +1079,48 @@ class Collector:
             found.setdefault(metric.get("name", "?"), {})["memory_mb"] = value
         return [{"name": name, **values} for name, values in sorted(found.items())][:5]
 
-    def deploys(self, alert_at: float, deadline: float) -> list[dict[str, Any]]:
+    def host_deploys(
+        self, host: str, start: float, end: float, deadline: float
+    ) -> list[dict[str, Any]]:
+        window = max(60, int(end - start) + 60)
+        query = f'last_over_time({DEPLOY_METRIC}{{host="{selector_value(host)}"}}[{window}s])'
+        found: list[dict[str, Any]] = []
+        for metric, at in self.instant(query, deadline, end):
+            if not start <= at <= end:
+                continue
+            known = metric.get("baseline") == "yes"
+            found.append(
+                {
+                    "at": at,
+                    "commit": metric.get("commit", ""),
+                    "result": metric.get("result", ""),
+                    "known": known,
+                    "changed": deploy_names(metric.get("changed", "")) if known else [],
+                    "removed": deploy_names(metric.get("removed", "")) if known else [],
+                }
+            )
+        return sorted(found, key=lambda item: item["at"])
+
+    def deploy_fix(
+        self, host: str, alert_at: float, resolved: float, deadline: float
+    ) -> Fix | None:
+        found = [
+            item
+            for item in self.host_deploys(host, alert_at, resolved + MATCH_SECONDS, deadline)
+            if item["result"] == DEPLOY_OK
+            and (item["changed"] or item["removed"] or not item["known"])
+        ]
+        if not found:
+            return None
+        last = found[-1]
+        names = tuple(last["changed"] + last["removed"])
+        evidence = f"aye deploy of {host} at {iso(last['at'])}"
+        if last["commit"]:
+            evidence += f", commit {last['commit']}"
+        evidence += f", changed {', '.join(names)}" if names else ", its changes unknown"
+        return Fix("deploy", "bad-change", names, bool(names), evidence)
+
+    def deploys(self, alert_at: float, deadline: float, host: str = "") -> list[dict[str, Any]]:
         result = self.instant(
             'last_over_time(aye_step_finished_timestamp_seconds{step="deploy"}[1d])', deadline
         )
@@ -1101,6 +1144,19 @@ class Collector:
                     "ok": success.get(key, 1.0) == 1.0,
                 }
             )
+        if host:
+            for item in self.host_deploys(host, alert_at - DAY, self.clock(), deadline):
+                found.append(
+                    {
+                        "host": host,
+                        "commit": item["commit"][:12],
+                        "minutes_before_alert": round((alert_at - item["at"]) / 60.0, 1),
+                        "ok": item["result"] == DEPLOY_OK,
+                        "result": item["result"],
+                        "changed": item["changed"] if item["known"] else "unknown",
+                        "removed": item["removed"] if item["known"] else "unknown",
+                    }
+                )
         return sorted(found, key=lambda d: d["minutes_before_alert"])[:5]
 
     def logs(
@@ -1190,7 +1246,7 @@ class Collector:
                 )
         else:
             errors.append("host: the alert names no host")
-        attempt("deploys", lambda: self.deploys(alert_at, deadline))
+        attempt("deploys", lambda: self.deploys(alert_at, deadline, host))
         dossier["missing"] = errors
         return cap_dossier(self.masker.data(dossier, counts), self.budget)
 
@@ -1615,6 +1671,10 @@ def matched_rank(hypotheses: Sequence[Mapping[str, Any]], fix: Fix) -> int:
     return 0
 
 
+def deploy_names(text: str) -> list[str]:
+    return [name for name in text.split(",") if name]
+
+
 def stamp(value: Any) -> float | None:
     try:
         return float(value)
@@ -1935,8 +1995,10 @@ class Engine:
         host = self.collector.catalog.host_of(alert)
         fix = None
         if host:
-            deadline = self.clock() + 2 * QUERY_TIMEOUT
+            deadline = self.clock() + 3 * QUERY_TIMEOUT
             fix = self.collector.reconciler_fix(host, alert_at - LEAD, resolved, deadline)
+            if fix is None:
+                fix = self.collector.deploy_fix(host, alert_at, resolved, deadline)
             if fix is None:
                 fix = host_outage(run, host, incidents, alert_at, resolved)
         acked = acknowledgement(mine)

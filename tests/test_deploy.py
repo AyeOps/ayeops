@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import argparse
+import datetime
+import getpass
+import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +33,7 @@ from ayeops.deploy import (
     TIMED_OUT,
     TIMEOUT,
     Connection,
+    Note,
     Result,
     add_connection,
     add_parser,
@@ -36,6 +41,7 @@ from ayeops.deploy import (
     compose_script,
     connection,
     deploy,
+    deployer,
     diff_script,
     finish,
     fleet,
@@ -45,17 +51,25 @@ from ayeops.deploy import (
     install_timers,
     installed_units,
     is_central,
+    names,
+    one_line,
     parse_ps,
     parse_pull,
+    parse_record,
     parse_swap,
     plan_text,
     positive,
     prepare,
     pull_script,
+    record,
+    record_input,
+    record_script,
+    record_text,
     remote,
     remote_steps,
     rollout,
     seconds,
+    service_sums,
     ship,
     ssh_runner,
     status_rows,
@@ -93,6 +107,7 @@ TOOLS = all(shutil.which(tool) for tool in ("sh", "tar", "cmp", "grep"))
 needs_shell = pytest.mark.skipif(not TOOLS, reason="needs sh, tar, cmp and grep")
 GZIP = b"\x1f\x8b"
 PULL_FLAGS = "pull --quiet --policy missing --ignore-buildable"
+RECORD_OUT = "recorded 1767225600\nbaseline yes\nchanged grafana\nremoved \n"
 
 
 def labels(data: dict[str, Any], stamp: Stamp | None = None) -> dict[str, str | None]:
@@ -316,6 +331,7 @@ class FakeSsh:
         live: Result | None = None,
         timers: Result | None = None,
         pull: Result | None = None,
+        record: Result | None = None,
     ) -> None:
         self.calls: list[tuple[list[str], bytes | None]] = []
         self.timeouts: list[float] = []
@@ -327,11 +343,14 @@ class FakeSsh:
         self.live = live or Result(0)
         self.timers = timers or Result(0, "changed a.service\nchanged a.timer\n")
         self.pull = pull or Result(0, f"{STAGED}\n")
+        self.record = record or Result(0, RECORD_OUT)
 
     def __call__(self, argv: list[str], stdin: bytes | None, timeout: float) -> Result:
         self.calls.append((argv, stdin))
         self.timeouts.append(timeout)
         command = argv[-1]
+        if command.endswith(" record") or "\nR=$D/.aye-deploys\n" in command:
+            return self.record
         if command.endswith(" timers") or "\nU=/etc/systemd/system\n" in command:
             return self.timers
         if "then cat " in command or command.endswith(" rules"):
@@ -361,8 +380,8 @@ def test_deploy_ships_swaps_starts_and_reports(capsys: pytest.CaptureFixture[str
     runner = FakeSsh(Result(0, "changed grafana/provisioning/alerting/rules.yaml\n"), Result(0))
     code = deploy(EXAMPLE, "central", "ops-arm", True, None, runner, "2026-01-01 00:00 UTC", "x")
     assert code == 0
-    assert [argv[:2] for argv, _ in runner.calls] == [["ssh", "ops-arm"]] * 5
-    read, pull, swap, up, ps = (argv[-1] for argv, _ in runner.calls)
+    assert [argv[:2] for argv, _ in runner.calls] == [["ssh", "ops-arm"]] * 6
+    read, pull, swap, up, ps, noted = (argv[-1] for argv, _ in runner.calls)
     assert read.startswith("sudo sh -c ")
     assert "cat /opt/ayeops/central/grafana/provisioning/alerting/rules.yaml" in read
     assert pull == remote(pull_script("/opt/ayeops/central"), True)
@@ -372,6 +391,7 @@ def test_deploy_ships_swaps_starts_and_reports(capsys: pytest.CaptureFixture[str
     assert "\nS=$D/.aye-staging\n" in swap
     assert "cd /opt/ayeops/central && docker compose up -d --remove-orphans" in up
     assert "ps --all --format json" in ps
+    assert noted == remote(record_script("/opt/ayeops/central"), True)
     assert runner.calls[0][1] is None
     blob = runner.calls[2][1]
     assert blob is not None
@@ -385,6 +405,17 @@ def test_deploy_ships_swaps_starts_and_reports(capsys: pytest.CaptureFixture[str
     assert out.splitlines()[0] == "ops-arm:/opt/ayeops/central: 1 file(s) changed, 0 removed"
     assert any(
         line.split()[:4] == ["grafana", "running", "1", "file(s)"] for line in out.splitlines()
+    )
+    assert (
+        out.splitlines()[-1]
+        == "ops-arm: deploy recorded: 1 service(s) changed (grafana), 0 removed"
+    )
+    sent = (runner.calls[5][1] or b"").decode().splitlines()
+    assert sent[:3] == ["result ok", "commit x", "build_time 2026-01-01 00:00 UTC"]
+    assert sent[3].startswith("by ")
+    assert "touched grafana" in sent
+    assert sum(line.startswith("service ") for line in sent) == len(
+        yaml.safe_load((RENDERED / "central" / "compose.yaml").read_text("utf-8"))["services"]
     )
 
 
@@ -405,10 +436,10 @@ def test_deploy_stops_before_compose_when_the_swap_fails(
 def test_deploy_gives_every_ssh_call_the_timeout() -> None:
     runner = FakeSsh(Result(0), Result(0))
     assert deploy(EXAMPLE, "central", runner=runner, timeout=42) == 0
-    assert runner.timeouts == [42] * 5
+    assert runner.timeouts == [42] * 6
     default = FakeSsh(Result(0), Result(0))
     deploy(EXAMPLE, "central", runner=default)
-    assert default.timeouts == [TIMEOUT] * 5
+    assert default.timeouts == [TIMEOUT] * 6
     assert TIMEOUT >= 1800
 
 
@@ -429,7 +460,8 @@ def test_a_compose_up_that_times_out_fails_the_deploy(
 ) -> None:
     runner = FakeSsh(Result(0), Result(TIMED_OUT, "", "ssh timed out after 5s"))
     assert deploy(EXAMPLE, "central", runner=runner, timeout=5) == 1
-    assert len(runner.calls) == 4
+    assert len(runner.calls) == 5
+    assert (runner.calls[4][1] or b"").startswith(b"result up-failed\n")
     assert capsys.readouterr().err.splitlines() == [
         "ssh timed out after 5s",
         "central: docker compose up failed",
@@ -439,7 +471,7 @@ def test_a_compose_up_that_times_out_fails_the_deploy(
 def test_deploy_fails_when_compose_up_fails(capsys: pytest.CaptureFixture[str]) -> None:
     runner = FakeSsh(Result(0), Result(1, "", "boom"))
     assert deploy(EXAMPLE, "central", runner=runner) == 1
-    assert len(runner.calls) == 4
+    assert len(runner.calls) == 5
     assert capsys.readouterr().err.splitlines() == ["boom", "central: docker compose up failed"]
 
 
@@ -447,6 +479,7 @@ def test_deploy_fails_when_compose_ps_fails(capsys: pytest.CaptureFixture[str]) 
     runner = FakeSsh(Result(0), Result(0), ps=Result(1, "", "no ps"))
     assert deploy(EXAMPLE, "central", runner=runner) == 1
     assert capsys.readouterr().err.splitlines() == ["no ps"]
+    assert (runner.calls[-1][1] or b"").startswith(b"result ps-failed\n")
 
 
 def test_deploy_fails_when_a_declared_service_has_no_container(
@@ -455,6 +488,7 @@ def test_deploy_fails_when_a_declared_service_has_no_container(
     runner = FakeSsh(Result(0), Result(0), drop={"grafana"})
     assert deploy(EXAMPLE, "central", runner=runner) == 1
     assert capsys.readouterr().err.splitlines() == ["grafana: declared but has no container"]
+    assert (runner.calls[-1][1] or b"").startswith(b"result unhealthy\n")
 
 
 def test_deploy_refuses_a_manifest_that_fails_the_check(
@@ -664,9 +698,10 @@ def test_deploy_with_the_helper_runs_each_step_through_sudo_and_the_helper(
     assert code == 0
     helper = "sudo -n /usr/local/libexec/ayeops/aye-host /opt/ayeops/central"
     assert [argv for argv, _ in runner.calls] == [
-        ["ssh", "aye@ops", f"{helper} {step}"] for step in ("rules", "pull", "swap", "up", "ps")
+        ["ssh", "aye@ops", f"{helper} {step}"]
+        for step in ("rules", "pull", "swap", "up", "ps", "record")
     ]
-    assert [stdin is None for _, stdin in runner.calls] == [True, False, False, True, True]
+    assert [stdin is None for _, stdin in runner.calls] == [True, False, False, True, True, False]
     assert capsys.readouterr().out.splitlines()[0] == (
         "aye@ops:/opt/ayeops/central: 1 file(s) changed, 0 removed"
     )
@@ -783,7 +818,7 @@ def test_deploy_installs_the_backup_timers_after_compose_up(
 ) -> None:
     runner = FakeSsh(Result(0, "changed compose.yaml\n"), Result(0), ps=edge_ps())
     assert deploy(EXAMPLE, "edge", "ops-edge", True, runner=runner) == 0
-    _, _, up, timers, ps = (argv[-1] for argv, _ in runner.calls)
+    _, _, up, timers, ps, _ = (argv[-1] for argv, _ in runner.calls)
     assert "docker compose up" in up and "docker compose ps" in ps
     assert timers.startswith("sudo sh -c 'set -- /opt/ayeops/edge\nset -eu\nD=$1\n")
     assert "\nU=/etc/systemd/system\n" in timers
@@ -801,7 +836,7 @@ def test_deploy_with_the_helper_runs_the_timers_step_of_the_helper() -> None:
     assert deploy(EXAMPLE, "edge", "aye@edge", runner=runner, helper=True) == 0
     helper = f"sudo -n {HELPER} /opt/ayeops/edge"
     assert [argv[-1] for argv, _ in runner.calls] == [
-        f"{helper} {step}" for step in ("pull", "swap", "up", "timers", "ps")
+        f"{helper} {step}" for step in ("pull", "swap", "up", "timers", "ps", "record")
     ]
 
 
@@ -826,6 +861,7 @@ def test_units_the_swap_removed_are_taken_off_the_host_too(
         "up",
         "timers",
         "ps",
+        "record",
     ]
     assert "central: 0 backup timer(s), 0 unit file(s) changed, 1 removed" in (
         capsys.readouterr().out.splitlines()
@@ -852,6 +888,7 @@ def test_the_deploy_after_a_failed_removal_of_the_last_timer_takes_the_units_off
         "up",
         "timers",
         "ps",
+        "record",
     ]
     out = capsys.readouterr().out.splitlines()
     assert "central: 0 backup timer(s), 0 unit file(s) changed, 2 removed" in out
@@ -896,7 +933,8 @@ def test_a_failed_timers_step_fails_the_deploy_after_the_stack_is_up(
     refused = Result(64, "", "aye-host: usage: aye-host </opt/ayeops/name> rules|swap|up|ps|diff")
     runner = FakeSsh(Result(0), Result(0), ps=edge_ps(), timers=refused)
     assert deploy(EXAMPLE, "edge", runner=runner, helper=True) == 1
-    assert runner.calls[-1][0][-1].endswith(" ps")
+    assert runner.calls[-2][0][-1].endswith(" ps")
+    assert (runner.calls[-1][1] or b"").startswith(b"result unhealthy\n")
     err = capsys.readouterr().err.splitlines()
     assert err[:2] == [refused.err, "edge: backup timers not installed"]
     assert "run the aye host-init script of this host again" in err[2]
@@ -1110,7 +1148,7 @@ def test_deploy_pulls_on_the_staged_compose_before_it_swaps() -> None:
     runner = FakeSsh(Result(0), Result(0))
     assert deploy(EXAMPLE, "central", runner=runner, helper=True) == 0
     steps = [argv[-1].split()[-1] for argv, _ in runner.calls]
-    assert steps == ["rules", "pull", "swap", "up", "ps"]
+    assert steps == ["rules", "pull", "swap", "up", "ps", "record"]
     assert runner.calls[1][1] == (RENDERED / "central" / "compose.yaml").read_bytes()
     blob = runner.calls[2][1]
     assert blob is not None
@@ -1294,10 +1332,12 @@ def test_a_deploy_whose_pull_fails_keeps_the_live_files_and_never_runs_up(
     target = tmp_path / "central"
     first = {"compose.yaml": "old\n", "kept.yml": "k\n"}
     assert sh_env(swap_script(target.as_posix()), tarball(first), env).returncode == 0
-    before = {path.name: path.read_bytes() for path in target.iterdir()}
+    before = {path.name: path.read_bytes() for path in target.iterdir() if path.is_file()}
+    assert sorted(path.name for path in target.iterdir() if path.is_dir()) == [".aye-deploys"]
     (state / "fail").write_text("", encoding="utf-8")
     assert deploy(EXAMPLE, "central", directory=target.as_posix(), runner=local_runner(env)) == 1
-    assert {path.name: path.read_bytes() for path in target.iterdir()} == before
+    assert {path.name: path.read_bytes() for path in target.iterdir() if path.is_file()} == before
+    assert list((target / ".aye-deploys").iterdir()) == []
     log = (state / "docker.log").read_text("utf-8").splitlines()
     assert log
     assert all(" pull " in line or line.endswith(" config --services") for line in log)
@@ -1320,6 +1360,10 @@ def test_a_deploy_whose_pull_passes_swaps_then_starts_compose(
     assert [line.split()[-1] for line in log] == ["--ignore-buildable", "--remove-orphans", "json"]
     assert (state / "seen.yaml").read_bytes() == (target / "compose.yaml").read_bytes()
     assert not (target / STAGING).exists()
+    journal = (target / ".aye-deploys" / "ayeops_deploy.prom").read_text("utf-8").splitlines()
+    assert journal[1] == "# TYPE ayeops_deploy_timestamp_seconds gauge"
+    assert 'result="ok"' in journal[2]
+    assert 'baseline="no"' in journal[2]
 
 
 def connected(**hosts: Any) -> Manifest:
@@ -2057,3 +2101,293 @@ def test_deploy_stamps_the_render_with_the_given_build_time_and_commit(
     assert asked == [(EXAMPLE, "T", "C")]
     assert rendered == [EXAMPLE_STAMP]
     assert runner.calls[1][1] == (RENDERED / "central" / "compose.yaml").read_bytes()
+
+
+def test_deploy_records_the_stamp_and_who_ran_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AYE_DEPLOY_BY", "ci on main")
+    runner = FakeSsh(Result(0), Result(0))
+    assert deploy(EXAMPLE, "central", runner=runner, time="T 1", commit="abc1234+") == 0
+    sent = (runner.calls[-1][1] or b"").decode().splitlines()
+    assert sent[:4] == ["result ok", "commit abc1234+", "build_time T 1", "by ci on main"]
+
+
+def test_a_fleet_records_each_host_with_the_stamp(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AYE_DEPLOY_BY", "ops")
+    runner = FakeSsh(Result(0), Result(0), ps=edge_ps())
+    assert fleet(EXAMPLE, ["edge"], runner=runner, time="T", commit="c1") == 0
+    sent = (runner.calls[-1][1] or b"").decode().splitlines()
+    assert sent[:4] == ["result ok", "commit c1", "build_time T", "by ops"]
+    assert "edge: deploy recorded: 1 service(s) changed (grafana), 0 removed" in (
+        capsys.readouterr().out.splitlines()
+    )
+
+
+def test_deployer_takes_aye_deploy_by_then_the_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(getpass, "getuser", lambda: "mykola")
+    assert deployer({"AYE_DEPLOY_BY": " release bot "}) == "release bot"
+    assert deployer({"AYE_DEPLOY_BY": "  "}) == "mykola"
+    assert deployer({}) == "mykola"
+
+    def nobody() -> str:
+        raise OSError("no user")
+
+    monkeypatch.setattr(getpass, "getuser", nobody)
+    assert deployer({}) == ""
+
+    def unknown() -> str:
+        raise KeyError("uid")
+
+    monkeypatch.setattr(getpass, "getuser", unknown)
+    assert deployer({}) == ""
+
+
+def test_service_sums_hash_each_compose_definition_with_its_keys_sorted() -> None:
+    when = datetime.date(2026, 1, 2)
+    compose = {"services": {"web": {"image": "x", "labels": {"b": 1, "a": when}}, "db": {}}}
+    web = '{"image": "x", "labels": {"a": "2026-01-02", "b": 1}}'
+    assert service_sums(compose) == {
+        "web": hashlib.sha256(web.encode()).hexdigest()[:12],
+        "db": hashlib.sha256(b"{}").hexdigest()[:12],
+    }
+    assert service_sums({"services": None}) == {}
+    assert service_sums({}) == {}
+
+
+def test_record_input_is_one_line_per_field_service_and_touched_service() -> None:
+    note = Note("abc\n1", "2026-01-01 00:00 UTC", "ci\tbot ")
+    compose = {"services": {"web": {"image": "x"}, "db": {}}}
+    sums = service_sums(compose)
+    assert (
+        record_input(note, "ok", compose, ["web", "api"])
+        == (
+            "result ok\ncommit abc 1\nbuild_time 2026-01-01 00:00 UTC\nby ci bot\n"
+            f"service db {sums['db']}\nservice web {sums['web']}\n"
+            "touched api\ntouched web\n"
+        ).encode()
+    )
+    assert one_line(" a \n b\r\nc ") == "a b c"
+
+
+def test_parse_record_reads_the_baseline_and_the_service_lists() -> None:
+    out = "recorded 5\nbaseline yes\nchanged a,b\nremoved c\nchanged z\n"
+    assert parse_record(out) == (True, ["a", "b"], ["c"])
+    assert parse_record("recorded 5\nbaseline no\nchanged \nremoved \n") == (False, [], [])
+    assert parse_record("recorded 5\n") == (False, [], [])
+    assert parse_record("baseline yes\nchanged a\n") is None
+    assert parse_record("") is None
+    assert names(",a,,b,") == ["a", "b"]
+
+
+def test_record_text_says_what_the_deploy_changed() -> None:
+    assert record_text(False, ["x"], []) == (
+        "deploy recorded, the first on this host: the services it changed are not known"
+    )
+    assert record_text(True, [], []) == "deploy recorded: 0 service(s) changed, 0 removed"
+    assert record_text(True, ["a", "b"], ["c"]) == (
+        "deploy recorded: 2 service(s) changed (a, b), 1 removed (c)"
+    )
+
+
+RECORD_HINT = (
+    f"box: --helper needs the record step of {HELPER}; "
+    "run the aye host-init script of this host again if it predates the record step\n"
+)
+NOT_RECORDED = "box: deploy not recorded on the host; the deploy itself is not affected\n"
+HELPER_STEPS = remote_steps("/opt/ayeops/box", False, True)
+
+
+@pytest.mark.parametrize(
+    ("steps", "answer", "recorded", "out", "err"),
+    [
+        (
+            NAMED,
+            Result(0, RECORD_OUT),
+            True,
+            "box: deploy recorded: 1 service(s) changed (grafana), 0 removed\n",
+            "",
+        ),
+        (NAMED, Result(1, "recorded 1\n", " refused \n"), False, "", f"refused\n{NOT_RECORDED}"),
+        (NAMED, Result(0, "nothing\n"), False, "", NOT_RECORDED),
+        (HELPER_STEPS, Result(64, "", "usage"), False, "", f"usage\n{NOT_RECORDED}{RECORD_HINT}"),
+        (HELPER_STEPS, Result(TIMED_OUT, "", "late"), False, "", f"late\n{NOT_RECORDED}"),
+    ],
+)
+def test_record_sends_the_record_and_never_fails_the_deploy(
+    steps: dict[str, str], answer: Result, recorded: bool, out: str, err: str
+) -> None:
+    note = Note("c", "t", "me")
+    compose = {"services": {"web": {"image": "x"}}}
+    runner = Scripted(**{steps["record"]: answer})
+    streams = io.StringIO(), io.StringIO()
+    assert record(note, "ok", compose, ["web"], "box", steps, runner, 7, *streams) is recorded
+    assert runner.calls == [
+        (["ssh", "box", steps["record"]], record_input(note, "ok", compose, ["web"]), 7)
+    ]
+    assert (streams[0].getvalue(), streams[1].getvalue()) == (out, err)
+
+
+@pytest.mark.parametrize(
+    ("results", "code", "result"),
+    [
+        ({"ps": WEB_UP}, 0, "ok"),
+        ({"ps": Result(0, json.dumps([{"Service": "web", "State": "exited"}]))}, 1, "unhealthy"),
+        ({"ps": Result(0, "[]")}, 1, "unhealthy"),
+        ({"up": Result(1, "", "boom")}, 1, "up-failed"),
+        ({"ps": Result(1, "", "no ps")}, 1, "ps-failed"),
+    ],
+)
+def test_finish_with_a_note_records_the_result_after_the_swap(
+    results: dict[str, Result], code: int, result: str
+) -> None:
+    files = {"compose.yaml": "services:\n  web:\n    image: x\n    volumes: [./web:/w]\n"}
+    files["web/a.conf"] = "a"
+    runner = Scripted(
+        swap=Result(0, "changed web/a.conf\n"), record=Result(0, RECORD_OUT), **results
+    )
+    note = Note("c", "t", "me")
+    out, err = io.StringIO(), io.StringIO()
+    assert finish(files, "box", "/srv/x", NAMED, runner, 3, out, err, note) == code
+    argv, stdin, _ = runner.calls[-1]
+    assert argv == ["ssh", "box", "record"]
+    compose = yaml.safe_load(files["compose.yaml"])
+    assert stdin == record_input(note, result, compose, ["web"])
+    assert out.getvalue().endswith(
+        "box: deploy recorded: 1 service(s) changed (grafana), 0 removed\n"
+    )
+
+
+def test_finish_records_nothing_when_the_swap_fails() -> None:
+    runner = Scripted(swap=Result(2, "", "tar"))
+    out, err = io.StringIO(), io.StringIO()
+    note = Note("", "", "")
+    assert finish({"compose.yaml": WEB}, "box", "/x", NAMED, runner, 3, out, err, note) == 1
+    assert [argv[-1] for argv, _, _ in runner.calls] == ["swap"]
+
+
+def test_the_record_step_runs_record_sh_in_the_target() -> None:
+    script = record_script("/opt/ayeops/edge")
+    assert script == f"set -- /opt/ayeops/edge\n{hostside('record.sh')}"
+    assert remote_steps("/opt/ayeops/edge", True, False)["record"] == remote(script, True)
+    assert remote_steps("/opt/ayeops/edge", False, True)["record"] == (
+        f"sudo -n {HELPER} /opt/ayeops/edge record"
+    )
+    assert STEPS[-1] == "record"
+
+
+def run_record(target: Path, stdin: str) -> subprocess.CompletedProcess[bytes]:
+    return sh(record_script(target.as_posix()), stdin.encode())
+
+
+def journal(target: Path) -> list[str]:
+    return (target / ".aye-deploys" / "ayeops_deploy.prom").read_text("utf-8").splitlines()
+
+
+SAMPLE = re.compile(
+    r'^ayeops_deploy_timestamp_seconds\{at="(\d+)",baseline="(yes|no)",build_time="([^"]*)",'
+    r'by="([^"]*)",changed="([^"]*)",commit="([^"]*)",removed="([^"]*)",result="([^"]*)"\} (\d+)$'
+)
+
+
+@needs_shell
+def test_record_sh_keeps_a_textfile_of_the_deploys_and_the_service_sums(tmp_path: Path) -> None:
+    target = tmp_path / "edge"
+    first = run_record(
+        target,
+        'result ok\ncommit ab1+\nbuild_time 2026-01-01 00:00 UTC\nby a "b"\\c\n'
+        "service db 0123456789ab\nservice web aaaaaaaaaaaa\nservice bad name\n"
+        "service x$y 000000000000\ntouched web\nnoise here\n",
+    )
+    assert first.returncode == 0, first.stderr
+    lines = first.stdout.decode().splitlines()
+    assert lines[1:] == ["baseline no", "changed ", "removed "]
+    assert re.fullmatch(r"recorded \d+", lines[0])
+    text = journal(target)
+    assert text[:2] == [
+        "# HELP ayeops_deploy_timestamp_seconds Unix time of each aye deploy of this host,"
+        " newest last.",
+        "# TYPE ayeops_deploy_timestamp_seconds gauge",
+    ]
+    found = SAMPLE.match(text[2])
+    assert found is not None
+    at, *labels, value = found.groups()
+    assert at == value == lines[0].split()[1]
+    assert labels == ["no", "2026-01-01 00:00 UTC", "a bc", "", "ab1+", "", "ok"]
+    services = target / ".aye-deploys" / "services"
+    assert services.read_text("utf-8") == "db 0123456789ab\nweb aaaaaaaaaaaa\n"
+    second = run_record(
+        target,
+        "result unhealthy\ncommit c2\nservice api 111111111111\nservice db 0123456789ab\n"
+        "service web bbbbbbbbbbbb\n",
+    )
+    assert second.returncode == 0, second.stderr
+    assert second.stdout.decode().splitlines()[1:] == [
+        "baseline yes",
+        "changed api,web",
+        "removed ",
+    ]
+    third = run_record(target, "result ok\nservice db 0123456789ab\ntouched db\n")
+    assert third.stdout.decode().splitlines()[1:] == [
+        "baseline yes",
+        "changed db",
+        "removed api,web",
+    ]
+    samples = [found for line in journal(target)[2:] if (found := SAMPLE.match(line))]
+    assert len(samples) == len(journal(target)) - 2
+    assert samples[-1].group(8) == "ok"
+    assert len({found.group(1) for found in samples}) == len(samples)
+    assert services.read_text("utf-8") == "db 0123456789ab\n"
+    assert sorted(path.name for path in (target / ".aye-deploys").iterdir()) == [
+        "ayeops_deploy.prom",
+        "services",
+    ]
+
+
+@needs_shell
+def test_record_sh_keeps_the_last_twenty_deploys(tmp_path: Path) -> None:
+    target = tmp_path / "edge"
+    (target / ".aye-deploys").mkdir(parents=True)
+    old = [
+        f'ayeops_deploy_timestamp_seconds{{at="{1000 + i}",result="ok"}} {1000 + i}'
+        for i in range(25)
+    ]
+    (target / ".aye-deploys" / "ayeops_deploy.prom").write_text(
+        "# HELP x\n# TYPE x gauge\n" + "\n".join(old) + "\nother 1\n", encoding="utf-8"
+    )
+    done = run_record(target, "result ok\n")
+    assert done.returncode == 0, done.stderr
+    lines = journal(target)
+    assert len(lines) == 22
+    assert lines[2:21] == old[6:]
+    assert lines[21].startswith('ayeops_deploy_timestamp_seconds{at="')
+
+
+@needs_shell
+@pytest.mark.skipif(sys.platform == "win32", reason="MSYS makes a link a copy")
+def test_record_sh_refuses_a_linked_record_directory(tmp_path: Path) -> None:
+    target = tmp_path / "edge"
+    target.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (target / ".aye-deploys").symlink_to(elsewhere)
+    done = run_record(target, "result ok\n")
+    assert done.returncode == 1
+    assert b"is a symbolic link" in done.stderr
+    assert list(elsewhere.iterdir()) == []
+    (target / ".aye-deploys").unlink()
+    (target / ".aye-deploys").mkdir()
+    (target / ".aye-deploys" / "services").symlink_to(elsewhere / "x")
+    assert run_record(target, "result ok\n").returncode == 1
+    assert list(elsewhere.iterdir()) == []
+
+
+@needs_shell
+def test_the_swap_creates_the_record_directory_for_the_node_exporter_mount(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "edge"
+    done = sh(swap_script(target.as_posix()), tarball({"compose.yaml": "x\n"}))
+    assert done.returncode == 0, done.stderr
+    assert (target / ".aye-deploys").is_dir()
+    assert ".aye-deploys" not in (target / INDEX).read_text("utf-8")

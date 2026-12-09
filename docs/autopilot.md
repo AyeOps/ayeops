@@ -15,7 +15,7 @@ hypotheses earns it.
 | Design | Shipped |
 |---|---|
 | Trigger: a critical alert from Grafana, or the first step of the on-call escalation policy | Grafana's webhook only: a contact point and the first child route for `critical` and `page` with `group_wait: 0s`, so no grouping delay eats into the minute |
-| Each runbook carries the metrics, log queries and containers of its alert | No runbook carries a machine-readable part yet. The dossier comes from the rule's own expression, the alert's host (node-exporter), the service's containers (cAdvisor, read from metrics, no Docker socket), deploys pushed by `aye report`, and Loki lines grouped by signature; no 20 lines around the first occurrence |
+| Each runbook carries the metrics, log queries and containers of its alert | No runbook carries a machine-readable part yet. The dossier comes from the rule's own expression, the alert's host (node-exporter), the service's containers (cAdvisor, read from metrics, no Docker socket), deploys pushed by `aye report` and the [deploy record](deploy.md#deploy-record) of the alert's host with the services each deploy changed, and Loki lines grouped by signature; no 20 lines around the first occurrence |
 | Bounded agent loop with the autopilot's read-only MCP server | One model call with the dossier and no tools at all; the MCP tools come with the agent loop |
 | Verdict: likely cause, confidence, an action | Up to three hypotheses, most likely first, each with evidence, a confidence, a `cause_class` and a target that code can compare, and the action id that would test it (`restart-container`, `redeploy-previous-render`, `prune-build-cache`) or `needs-a-person`; code drops unknown actions |
 | Action after a confirmation in Telegram; the verdict goes to the alert and the on-call message | No action. The verdict goes to the journal; with `post_verdict: true` also as a silent message to the on-call chat |
@@ -27,7 +27,7 @@ hypotheses earns it.
 | One message to the operator when a cap is reached | The `autopilot-cap-reached` alert, a warning in the ops channel |
 | `auth: subscription_then_api_key`, runs per auth path, the subscription token's expiry alert | Not yet: `api_key`, or `subscription` with the `claude-code` runner |
 | The incident journal per incident with downtime and cost | A run journal: one line per run with the timeline, model, tokens, cost and hypotheses, then outcome lines for the resolve and a person's verdict, and a label line saying which hypothesis matched what fixed it; downtime stays in the journal of the [incidents](modules.md#incidents) module |
-| Who fixed it: the reconciler, the autopilot or a person | The reconciler (its metrics, and its log lines when Loki is there), a host outage in the incident journal, or a person's verdict through the existing `/outcome` endpoint; an acknowledgement in GoAlert, from the incident journal, marks a run that no signal explains as `acknowledged` instead of `no-signal`; deploys during the incident are not read yet |
+| Who fixed it: the reconciler, the autopilot or a person | The reconciler (its metrics, and its log lines when Loki is there), a host outage in the incident journal, or a person's verdict through the existing `/outcome` endpoint; an `aye deploy` of the host that ended the incident (`bad-change` on the services it changed); an acknowledgement in GoAlert, from the incident journal, marks a run that no signal explains as `acknowledged` instead of `no-signal` |
 
 ## What leaves your host
 
@@ -45,7 +45,7 @@ metrics stay in the agent's volume and in VictoriaMetrics.
 | `alert` | the alert's name, labels, `summary` annotation, firing values, the rule's PromQL | yes: labels and the summary are text that rule authors and exporters wrote |
 | `series` | up to 5 series of the rule's expression: labels and 12 numbers | rarely, in a label value |
 | `host`, `containers` | numbers, mount points, container names | no |
-| `deploys` | project, job, the first 12 characters of the commit, minutes before the alert | no |
+| `deploys` | project, job, the first 12 characters of the commit, minutes before the alert; for a deploy of the alert's host its result and the names of the services it changed and removed, not who ran it | no |
 | `logs` | the Loki query, then at most 8 signatures of up to 500 error lines, each with a count, its sources and 2 samples of at most 200 characters | yes, the likeliest place: apps log URLs, headers, DSNs and tokens |
 | `service` | host, `depends_on`, description from the manifest | no |
 | `missing` | the names of the sources that failed | no |
@@ -320,9 +320,9 @@ the choices behind them:
   fixed the incident, not the alert, because one alert (`Website down`) has many causes and one
   cause many alerts; `alertname` stays a label for the cut by alert.
 - **Signals the kit already has.** The reconciler restarting a container during the incident
-  (its metric on every host, its own log lines when Loki is there for the container names), a
-  host outage in the incident journal that ended right before the alert resolved, and a
-  person's verdict. Each source is read-only, and the labeller waits 5 minutes after the
+  (its metric on every host, its own log lines when Loki is there for the container names), an
+  `aye deploy` of the host during the incident, a host outage in the incident journal that
+  ended right before the alert resolved, and a person's verdict. Each source is read-only, and the labeller waits 5 minutes after the
   resolve, so the last scrapes and log lines are in. A run no source explains is
   `unexplained`, not a miss: a hit rate over guesses would flatter or punish the model for
   what nobody measured.
@@ -346,9 +346,23 @@ the choices behind them:
   unexplained with reason `acknowledged` instead of `no-signal`. Those are the runs where a
   person's verdict through `/outcome` is missing and would count.
 
-Not read yet: deploys during the incident from `aye report` (a fix by redeploy, the
-`bad-change` class, is labelled only by a person), and actions a person took on the host by
-hand.
+- **A deploy that ended it is a `bad-change` fix.** The usual causes above pair a bad deploy
+  or config change with going back to the previous render, so a deploy that fixed an incident
+  says the change before it was bad, whether it rolled back or rolled forward. The labeller
+  reads the [deploy record](deploy.md#deploy-record) of the run's host: the last deploy with
+  result `ok` that ended between the alert and 2 minutes after the resolve (the record is
+  written after `ps`, a moment after the new containers run) and changed or removed a service.
+  Its services are the targets, so a hypothesis on `web` matches a deploy that changed `web`;
+  when the host had no record before, the changes are unknown and the class alone matches. A
+  deploy that changed no service fixed nothing and is passed over. The reconciler comes first,
+  being exact about what it started; a host outage comes after, since no deploy runs on a host
+  that is down. A deploy shortly before the incident is evidence for a hypothesis, not a fix:
+  it is in the dossier with the services it changed, and the model may rank `bad-change` on
+  it, but only what ended the incident labels the run.
+
+Not read yet: deploys pushed by `aye report` from a pipeline that deploys by other means (they
+carry no host and no services, so they stay in the dossier only), and actions a person took on
+the host by hand.
 
 ## One run
 

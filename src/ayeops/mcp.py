@@ -27,7 +27,15 @@ OPENAPI_DIR = "openapi"
 CONFIG_FILE = "mcp/agentgateway.yaml"
 SINGLE = ("grafana", "victoriametrics")
 ONE_PER_HOST = (*SINGLE, "catalog")
-CATALOG_TOOLS = ("list_hosts", "list_services", "get_service", "list_alerts", "get_runbook")
+CATALOG_TOOLS = (
+    "list_hosts",
+    "list_services",
+    "get_service",
+    "list_alerts",
+    "get_runbook",
+    "list_deploys",
+)
+DEPLOY_TOOL = "list_deploys"
 
 S3_READS = (
     "s3_list_buckets",
@@ -136,10 +144,18 @@ def default_url(manifest: Manifest, host: str, source: dict[str, Any]) -> str | 
         return GRAFANA_URL if host_has(manifest, host, "grafana") is not None else None
     if source.get("url"):
         return str(source["url"])
+    return metrics_server(manifest, host) if kind == "victoriametrics" else None
+
+
+def metrics_server(manifest: Manifest, host: str) -> str | None:
     metrics = host_has(manifest, host, "metrics")
-    if kind == "victoriametrics" and metrics is not None and metrics.get("role") == "server":
-        return METRICS_URL
-    return None
+    return METRICS_URL if metrics is not None and metrics.get("role") == "server" else None
+
+
+def catalog_tools(manifest: Manifest, host: str) -> list[str]:
+    if metrics_server(manifest, host) is not None:
+        return list(CATALOG_TOOLS)
+    return [tool for tool in CATALOG_TOOLS if tool != DEPLOY_TOOL]
 
 
 def s3_endpoint(manifest: Manifest, host: str, source: dict[str, Any]) -> tuple[str, str] | None:
@@ -204,7 +220,7 @@ def known_tools(manifest: Manifest, source: dict[str, Any]) -> set[str] | None:
     return None
 
 
-def allowed_tools(manifest: Manifest, source: dict[str, Any]) -> list[str] | None:
+def allowed_tools(manifest: Manifest, host: str, source: dict[str, Any]) -> list[str] | None:
     writes = list(source.get("allow_write") or [])
     tools = source.get("tools")
     kind = source["kind"]
@@ -217,7 +233,7 @@ def allowed_tools(manifest: Manifest, source: dict[str, Any]) -> list[str] | Non
             operations, _ = openapi_operations(manifest, str(source["spec"]))
             tools = [name for name, method in operations.items() if method in READ_METHODS]
         elif kind == "catalog":
-            tools = list(CATALOG_TOOLS)
+            tools = catalog_tools(manifest, host)
         else:
             tools = []
     return sorted({*tools, *writes})
@@ -293,7 +309,7 @@ def agentgateway_config(manifest: Manifest, host: str, settings: dict[str, Any])
                 "timeout": {"requestTimeout": str(settings["timeout"])},
                 "mcpAuthorization": {
                     "rules": [
-                        allow_rule(name, allowed_tools(manifest, source))
+                        allow_rule(name, allowed_tools(manifest, host, source))
                         for name, source in sources
                     ]
                 },
@@ -328,7 +344,9 @@ def mcp_files(
         return {}
     files = {CONFIG_FILE: dump_config(agentgateway_config(manifest, host, settings))}
     if has_catalog(settings):
-        files[CATALOG_FILE] = catalog_json(manifest, modules or load_modules(), renders)
+        files[CATALOG_FILE] = catalog_json(
+            manifest, modules or load_modules(), renders, metrics_server(manifest, host)
+        )
     for name, source in sorted(settings["sources"].items()):
         if source["kind"] == "openapi":
             spec = openapi_spec(manifest, str(source["spec"]))
@@ -420,6 +438,19 @@ def source_problems(
     if kind == "victoriametrics" and default_url(manifest, host, source) is None:
         problems.append(
             (path, "mcp-source", f"set url, or run metrics with role: server on {host}")
+        )
+    if (
+        kind == "catalog"
+        and DEPLOY_TOOL in (source.get("tools") or [])
+        and metrics_server(manifest, host) is None
+    ):
+        problems.append(
+            (
+                f"{path}.tools",
+                "mcp-source",
+                f"{DEPLOY_TOOL} reads the deploys from the metrics of {host}:"
+                f" run metrics with role: server on {host}, or leave {DEPLOY_TOOL} out",
+            )
         )
     if kind == "s3" and s3_endpoint(manifest, host, source) is None:
         problems.append(

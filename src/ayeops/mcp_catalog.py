@@ -203,7 +203,10 @@ def rendered_module_services(
 
 
 def catalog_data(
-    manifest: Manifest, modules: dict[str, Module], renders: FleetRender | None = None
+    manifest: Manifest,
+    modules: dict[str, Module],
+    renders: FleetRender | None = None,
+    metrics_url: str | None = None,
 ) -> dict[str, Any]:
     found = module_alerts(manifest, modules)
     own = manifest.services
@@ -235,17 +238,23 @@ def catalog_data(
                 "url": entry["runbook_url"],
                 "text": runbook_text(directory, runbook),
             }
-    return {
+    data: dict[str, Any] = {
         "project": manifest.project,
         "hosts": {host: host_entry(manifest, host) for host in sorted(manifest.hosts)},
         "services": dict(sorted(services.items())),
         "alerts": alerts,
         "runbooks": dict(sorted(runbooks.items())),
     }
+    if metrics_url:
+        data["metrics_url"] = metrics_url
+    return data
 
 
 def catalog_json(
-    manifest: Manifest, modules: dict[str, Module], renders: FleetRender | None = None
+    manifest: Manifest,
+    modules: dict[str, Module],
+    renders: FleetRender | None = None,
+    metrics_url: str | None = None,
 ) -> str:
-    data = scrub(catalog_data(manifest, modules, renders))
+    data = scrub(catalog_data(manifest, modules, renders, metrics_url))
     return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"

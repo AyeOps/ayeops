@@ -106,9 +106,10 @@ A tool is exposed only when a rule of the gateway allows it, and AyeOps writes t
   the tools that read; the tools that write go into `allow_write`.
 - `cli`: each command is a tool; a command that changes anything says `write: true` and runs
   only with `allow_write: true` next to it.
-- `catalog`: `list_hosts`, `list_services`, `get_service`, `list_alerts` and `get_runbook`, all
-  reads; `tools` narrows them and there is no `allow_write`. The server has no tool that
-  writes, and its data is a file rendered without secrets ([below](#the-catalog-source)).
+- `catalog`: `list_hosts`, `list_services`, `get_service`, `list_alerts`, `get_runbook` and,
+  on a host with the metrics server, `list_deploys`, all reads; `tools` narrows them and there
+  is no `allow_write`. The server has no tool that writes, and its data is a file rendered
+  without secrets and the deploy series of the metrics ([below](#the-catalog-source)).
 
 A write tool is never exposed by `tools`, only by `allow_write`, so allowing a write is always
 an explicit line in the manifest that review can see.
@@ -251,8 +252,10 @@ The [autopilot](autopilot.md) runs Claude Code with one read-only MCP server and
    state and dashboards are the `grafana` source, the age of the newest backup is the `s3`
    source. The catalog and the runbooks are the `catalog` source, served by a small AyeOps
    container from a file the render writes ([below](#the-catalog-source)); it is our own data,
-   so it is our own code. Recent deploys are not in it yet: they live in the metrics that
-   `aye report` pushes, which the `victoriametrics` source reads.
+   so it is our own code. Recent deploys are its `list_deploys` tool, read from the
+   [deploy record](deploy.md#deploy-record) each `aye deploy` leaves on its host; the deploys
+   that pipelines push with `aye report` stay in the metrics that the `victoriametrics` source
+   reads.
 3. **Actions stay out of MCP.** From level 2 the autopilot's actions are typed primitives run by
    plain code after the checks in the autopilot design; they are not hub tools, so no
    prompt in a log can reach them through the gateway.
@@ -330,14 +333,33 @@ stops sending, then reads away at most the declared length and 1 MiB within 2 se
 client gets the answer instead of a connection reset. It answers only on the compose network; the hub reaches it, and the hub's allow
 rule names its tools.
 
+**Recent deploys.** `list_deploys` answers which `aye deploy` ran where and what it changed,
+the first question about a night incident. The record lives on each host
+([deploy record](deploy.md#deploy-record)) and node-exporter serves it, so it reaches the
+fleet's VictoriaMetrics like any other metric; the server asks it
+`last_over_time(ayeops_deploy_timestamp_seconds{host="..."}[<days>d])` with a 5 second timeout
+and turns each series into a row: host, time, commit, build time, who ran it, result, the
+services changed and removed (`null` when the host had no record of its previous deploy), newest
+first, `days` from 1 to 90 (default 7), `limit` default 50. That keeps the catalog file the only
+thing the render writes and costs no new path: the metrics hold no secret, the record holds
+none either, and the server only reads them. The address comes from the render, as
+`metrics_url` in `catalog.json`, and only when the hub's host runs `metrics` with
+`role: server`; elsewhere the server does not list the tool, the default allow rule leaves it
+out and `aye check` refuses it in `tools`. A metrics store that does not answer is a tool error
+that says so. The design picked metrics over a copy of each host's file because the hub sees
+only its own host, and over Loki because `logs` is optional while every host with `node` has
+the textfile collector.
+
 **When it changes.** The file is a mounted config file, so a deploy that changes the catalog,
 an alert or a runbook restarts `mcp-catalog` and nothing else of the hub. vmagent scrapes it as
 `mcp-catalog:8000` for `ayeops_mcp_catalog_requests_total{method}`,
 `ayeops_mcp_catalog_tool_calls_total{tool,outcome}` and `ayeops_mcp_catalog_entries{kind}`;
 `target-down` fires when it stops answering.
 
-Not run: the server under compose behind agentgateway. The tests hold the rendered target to
-agentgateway's schema and run a client session against the server over HTTP on loopback.
+Not run: the server under compose behind agentgateway, and `list_deploys` against a real
+VictoriaMetrics. The tests hold the rendered target to agentgateway's schema, run a client
+session against the server over HTTP on loopback and feed `list_deploys` recorded answers of
+the query API.
 
 ## The four gateways
 

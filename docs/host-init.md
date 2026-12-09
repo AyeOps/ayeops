@@ -31,11 +31,11 @@ the matching `aye deploy` command.
 | password | `*` in `/etc/shadow` through `chpasswd -e`: no password matches, and unlike `!` it does not lock the account for an sshd without PAM |
 | key | `/var/lib/ayeops/<user>/.ssh/authorized_keys`, owned by root, mode 644, so the user cannot edit its own key options: `restrict,command="/usr/local/libexec/ayeops/aye-host ssh",from="<cidr>" <key>` |
 | directory | `/opt/ayeops` root 755, `/opt/ayeops/<host>` owned by the user, mode 750 |
-| helper | `/usr/local/libexec/ayeops/aye-host` (755), `pull.sh`, `swap.sh`, `diff.sh` and `timers.sh` (644), all owned by root, copied byte for byte from `src/ayeops/hostside/` and embedded in the script for review |
+| helper | `/usr/local/libexec/ayeops/aye-host` (755), `pull.sh`, `swap.sh`, `diff.sh`, `timers.sh` and `record.sh` (644), all owned by root, copied byte for byte from `src/ayeops/hostside/` and embedded in the script for review |
 | sudoers | `/etc/sudoers.d/ayeops-<user>-<host>`, root 440, checked with `visudo -cf` before it is moved into place; a rule `visudo` rejects is deleted and the script stops. On [sudo-rs](#sudo-rs) it has no `Defaults` line |
 | module directories | what the manifest's modules declare in `host_directories`, see below |
 
-The sudoers rule lists seven complete command lines and no wildcard:
+The sudoers rule lists eight complete command lines and no wildcard:
 
 ```text
 Defaults:aye !requiretty
@@ -45,7 +45,8 @@ aye ALL=(root) NOPASSWD: /usr/local/libexec/ayeops/aye-host /opt/ayeops/central 
     /usr/local/libexec/ayeops/aye-host /opt/ayeops/central up, \
     /usr/local/libexec/ayeops/aye-host /opt/ayeops/central ps, \
     /usr/local/libexec/ayeops/aye-host /opt/ayeops/central diff, \
-    /usr/local/libexec/ayeops/aye-host /opt/ayeops/central timers
+    /usr/local/libexec/ayeops/aye-host /opt/ayeops/central timers, \
+    /usr/local/libexec/ayeops/aye-host /opt/ayeops/central record
 ```
 
 Several hosts of a manifest on one machine get one rule file each.
@@ -71,7 +72,8 @@ implementation in its `sudo` row and fails or warns when sudo-rs rejects a line 
 
 A host initialised before a step existed lacks its line and its script; `aye deploy --helper`
 then stops at that step and says so. For the `pull` step that is before the swap, so nothing
-changes on the host. Run the host-init script of that host again: it rewrites the helper, adds
+changes on the host. The `record` step is the exception: without it the deploy goes through and
+only says that it was not recorded. Run the host-init script of that host again: it rewrites the helper, adds
 `pull.sh` and replaces the sudoers rule, and reports every file it changed.
 
 ### The helper
@@ -88,6 +90,7 @@ entry right under `/opt/ayeops`, whose name does not start with a dot, and any s
 | `ps` | `docker compose ps --all --format json` |
 | `diff` | `sh /usr/local/libexec/ayeops/diff.sh <dir>` with the list of files on stdin: the read-only comparison of [`aye diff`](deploy.md#diff), the same script `--sudo` ships as text |
 | `timers` | `sh /usr/local/libexec/ayeops/timers.sh <dir>`: installs the [backup timers](modules.md#backups) of `<dir>/backups/systemd/` into `/etc/systemd/system` and enables them, see [Backup timers](#backup-timers) |
+| `record` | `sh /usr/local/libexec/ayeops/record.sh <dir>` with the deploy's result, stamp, user and service sums on stdin: writes `<dir>/.aye-deploys/ayeops_deploy.prom` and `services`, see [Deploy record](deploy.md#deploy-record) |
 
 It sets its own `PATH`; sudo resets the rest of the environment. `aye-host ssh` is the forced
 command of the key: it takes `SSH_ORIGINAL_COMMAND`, accepts only the exact form
@@ -176,7 +179,8 @@ What it does buy:
   `.env` is a link (see [.env drift](deploy.md#env-drift)).
   `pull` writes only `<dir>/.aye-staging/compose.yaml`, which it deletes again, and pulls the
   images that file names, which `swap` and `up` could already make the host do; it starts no
-  container.
+  container. `record` writes only two files in `<dir>/.aye-deploys`, of cleaned text it builds
+  itself, and refuses a symbolic link there.
 - Becoming root takes a deliberate, visible step: a compose file with a privileged service,
   which `docker compose up` starts and `docker ps`, the logs and the next honest deploy show.
 - The swap refuses archives with links or special files and index entries that are absolute,
