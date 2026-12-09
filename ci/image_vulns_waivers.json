@@ -1,12 +1,6 @@
 {
   "waivers": [
     {
-      "id": "CVE-2025-68121",
-      "image": "ghcr.io/renovatebot/renovate",
-      "reason": "Go stdlib crypto/tls (session resumption with a changed Config) in the docker CLI 28.5.2, built with go1.25.3, that containerbase puts in the image; updates mounts no docker socket and sets no DOCKER_HOST, so the CLI connects nowhere. 44.264.1 is the last 44.x and still ships it; waits for the move to Renovate 45",
-      "expires": "2027-01-15"
-    },
-    {
       "id": "CVE-2026-137199",
       "image": "ghcr.io/renovatebot/renovate",
       "reason": "cross-spawn 7.0.6, a dependency of Renovate itself; the advisory (2026-11-30, fixed in 7.1.0) is command injection through cmd.exe batch files on Windows only, and the image runs on Linux; no 44.x ships 7.1.0, nor 45.6.3, and the first 45.x with 7.1.2 came out on 2026-12-09, too new for the two-week wait",
