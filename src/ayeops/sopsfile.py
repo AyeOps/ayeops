@@ -54,7 +54,6 @@ def sops_runner(argv: list[str], stdin: bytes | None, cwd: Path) -> Done:
             capture_output=True,
             cwd=cwd,
             timeout=TIMEOUT,
-            check=False,
         )
     except subprocess.TimeoutExpired:
         return Done(TIMED_OUT, "", f"{argv[0]} timed out after {TIMEOUT}s")

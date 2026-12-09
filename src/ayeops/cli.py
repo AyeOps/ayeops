@@ -249,7 +249,10 @@ EXAMPLES = {
 }
 
 SECRETS_EXAMPLES = {
-    "pull": ["aye secrets pull --identity ~/.config/ayeops/central.env -o .env"],
+    "pull": [
+        "aye secrets pull --identity ~/.config/ayeops/central.env -o .env",
+        "aye secrets pull --provider sops --file /srv/ops/secrets/edge.env -o .env",
+    ],
     "push": ["aye secrets push rendered/central/.env"],
     "set": ["aye secrets set AYE_TELEGRAM_BOT_TOKEN --from-clipboard"],
     "ask": ["aye secrets ask AYE_CLOUDFLARE_DNS_API_TOKEN --hint 'Zone DNS edit'"],

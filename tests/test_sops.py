@@ -167,6 +167,8 @@ def test_file_problems_name_a_missing_seal_a_plaintext_value_and_a_bad_name() ->
         "the value of B is not encrypted",
     ]
     assert sopsfile.file_problems("A=1\nbroken\n") == ["line 2 is not KEY=value"]
+    after = f"{sealed_text}\nA=plain\n"
+    assert sopsfile.file_problems(after) == ["the value of A is not encrypted"]
 
 
 def test_encrypted_keys_raises_every_problem_at_once() -> None:
