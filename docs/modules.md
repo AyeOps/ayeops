@@ -1008,11 +1008,37 @@ with `docker compose exec -e AYE_RECONCILER_ONCE=1 reconciler python -I /app/rec
 **It mounts the Docker socket read-write**, because starting a container is a write; a
 read-only mount would not stop it anyway, since `:ro` protects the socket file, not the API
 behind it. Whoever can write to the socket is root on the host. The agent only lists and
-inspects containers and calls `start`; it never creates, removes, pulls or executes anything,
-and it has no network to receive orders from. A socket proxy was considered and rejected: the
+inspects containers and calls `start` (and `restart` for the [executor](#executor-for-the-autopilot));
+it never creates, removes, pulls or executes anything, and it has no network to receive orders
+from. A socket proxy was considered and rejected: the
 one the [image-updates](#image-updates) module uses (Tecnativa's) lets a `POST` through only
 with `POST=1`, and listing containers needs `CONTAINERS=1`, which together allow
 `POST /containers/create` too, so it would add a container without taking a privilege away.
+
+### Executor for the autopilot
+
+With the [autopilot](#act-mode) in `mode: act` on the same host, the render opens a narrow
+executor in this agent, so the autopilot needs no Docker socket of its own. A thread listens on
+the Unix socket `/executor/executor.sock` in the volume `autopilot-executor`, which only the
+autopilot mounts besides, read-only. Each request is one JSON line with a body and its
+HMAC-SHA256 signature under `AYE_AUTOPILOT_EXECUTOR_SECRET` (the executor does not start with
+a secret shorter than 32 characters; `aye secrets` generates 64), and the executor refuses,
+with the reason in its answer and in its log line (`action-refused`):
+
+| Reason | When |
+|---|---|
+| `bad-request`, `bad-signature` | not a signed request with every field |
+| `stale`, `replay` | its time is more than 60 seconds off, or its id was seen before |
+| `unknown-action` | not in `AYE_RECONCILER_ACTIONS`; only `restart-container` exists |
+| `undeclared`, `not-a-target` | the service is not declared in the project it names, or not one of the targets: the manifest's services on this host, never the kit's modules |
+| `rate-limit-hour`, `rate-limit-day` | the autopilot's `actions_per_hour` or `actions_per_day` for that service are used up |
+
+Otherwise it restarts the service's containers (`POST /containers/{id}/restart`, 10 seconds to
+stop), waits up to 60 seconds for them to run, and answers with the state before and after;
+each action is an `action` log line. The ids it has seen and the times of its actions are kept
+in `executor.json` in `reconciler-data`, so a restart of the reconciler resets no limit. The
+design and the trust model are in
+[the autopilot doc](autopilot.md#level-2-first-slice-restart-a-container).
 
 ### What it measures
 
@@ -2407,6 +2433,13 @@ hosts:
 | `post_verdict` | `false` | also post the verdict, silently, to the chat of the [oncall](#oncall) module on the same host |
 | `mask` | `[]` | extra Python regular expressions masked as `[masked:custom]` (only the first group when there is one) before anything leaves the host |
 | `mask_env` | `[]` | variables of this host's `.env` whose values the agent gets only to mask them |
+| `mode` | `shadow` | `act` switches on the [first slice of level 2](autopilot.md#level-2-first-slice-restart-a-container), see [Act mode](#act-mode) |
+| `actions` | `{}` | per cause class, the actions that may run and when a person confirms: `{container-down: {restart-container: {confirm: always}}}`; `confirm` is `always` (default), `degraded` or `never` |
+| `actions_per_hour`, `actions_per_day` | `1`, `3` | actions per service; the reconciler's executor enforces the same numbers |
+| `health_window_seconds` | `90` | how long the agent watches the service after an action |
+| `confirm_minutes` | `10` | how long a confirmation waits |
+| `confirm_bot`, `confirm_users` | `false`, `[]` | a second Telegram bot (`AYE_AUTOPILOT_TELEGRAM_TOKEN`) for the Confirm button, and the Telegram user ids whose press counts |
+| `hit_rate_floor`, `hit_rate_min_runs` | `0.8`, `10` | the rank-1 hit rate and precision a class needs, over at least that many labelled runs each, before it acts |
 
 **Trigger.** The render adds an `autopilot` webhook contact point
 (`http://autopilot:8080/grafana`, `Authorization: Bearer $AYE_AUTOPILOT_WEBHOOK_SECRET`) and a
@@ -2553,7 +2586,55 @@ had at most that rank, per class of the fix and for `cause="all"`;
 `3` or `none`), `ayeops_autopilot_unexplained_runs{alertname,reason}` the runs no signal
 explains, and `ayeops_autopilot_label_pending` the runs still waiting. The `AyeOps / Incidents` dashboard shows them in its `Autopilot hypotheses` row
 when the autopilot is enabled. An action class is switched on only when its measured hit rate
-earns it.
+earns it. A run whose action left its service healthy is labelled `source: autopilot`, as
+`container-down` on the service and the containers the executor restarted.
+
+### Act mode
+
+`mode: act` lets plain code restart the container of the first hypothesis when the manifest
+allows its class, through an executor in the [reconciler](#reconciler) of the same host. The
+design, the refusal rules and the trust model are in
+[the autopilot doc](autopilot.md#level-2-first-slice-restart-a-container); what the render
+does:
+
+- the agent gets its policy (`AYE_AUTOPILOT_MODE`, `_HOST`, `_ACTIONS`, the limits, the gate),
+  `AYE_AUTOPILOT_EXECUTOR_SECRET`, the oncall bot's token and chat for the reports, and the
+  `autopilot-executor` volume read-only; it gets no Docker socket and no new capability;
+- the reconciler gets the same secret, the volume read-write and `AYE_RECONCILER_ACTIONS`: the
+  actions, the rate limits and the targets, which are the services of the manifest on the host
+  in exactly one compose project it declares, never the kit's own;
+- the catalog gives each service its external probes and, on the agent's host, its compose
+  project and service;
+- `aye secrets` generates `AYE_AUTOPILOT_EXECUTOR_SECRET`; `confirm_bot` needs
+  `AYE_AUTOPILOT_TELEGRAM_TOKEN`, a second bot in the on-call chat.
+
+Shadow mode renders none of it. `aye check` (rule `autopilot-act`) refuses an unknown cause
+class, an action that stays a proposal (`redeploy-previous-render`, `prune-build-cache`,
+`needs-a-person`) or that does not exist, `confirm_bot` without `confirm_users`, and act mode
+without `actions`, without the reconciler or with its `dry_run`, or without oncall on the same
+host. It warns, for each allowed class, what may run and under which gate, on `confirm: never`,
+and which services of other hosts stay proposals.
+
+The journal gets action lines (`"kind": "action"`): `refused` with `reason`, `pending`,
+`confirmed` with `by`, `expired`, `cancelled`, and the result, `done` or `failed`, with
+`sent_at`, `before`, `after`, `restarted` and `errors` from the executor, `healthy`,
+`healthy_after_seconds`, `window_seconds` and `evidence`, the kept dossier. Pause and resume are
+control lines (`"kind": "control"`). Commands, from the host:
+
+```sh
+docker compose exec autopilot python -I /app/autopilot.py confirm <run> [action]
+docker compose exec autopilot python -I /app/autopilot.py pause [reason]
+docker compose exec autopilot python -I /app/autopilot.py resume
+```
+
+Metrics: `ayeops_autopilot_actions_total{cause,action,result}` (`healthy`, `unhealthy`,
+`failed`), `ayeops_autopilot_actions_refused_total{cause,reason}`,
+`ayeops_autopilot_executor_failures_total{reason}` (`unreachable`, `refused`),
+`ayeops_autopilot_confirmations_total{result}` (`confirmed`, `denied`, `expired`, `cancelled`),
+`ayeops_autopilot_confirmations_pending` and `ayeops_autopilot_paused`, in the `Autopilot
+actions` row of `AyeOps / Incidents`. Alerts: `autopilot-action-unhealthy` (an action failed or
+left its service unhealthy) and `autopilot-executor-failing` (the executor refused or did not
+answer); without act mode the metrics are absent and both stay quiet.
 
 **Posting the verdict.** With `post_verdict: true` the agent sends one silent message
 (`disable_notification`) with the summary and the hypotheses to `person.telegram_chat_id` of
@@ -2584,10 +2665,10 @@ to first answer), `ayeops_autopilot_dossier_seconds_sum`/`_count`,
 `ayeops_autopilot_label_pending`, `ayeops_autopilot_open_runs`, `ayeops_autopilot_joined_total`,
 `ayeops_autopilot_masked_total{kind}`,
 `ayeops_autopilot_failures_total{stage}` (`dossier`, `model`, `post`, `journal`, `webhook`,
-`label`),
-`ayeops_autopilot_webhooks_total`, `ayeops_autopilot_mode{mode="shadow"}`. Alerts:
-`target-down` (the agent is down), `autopilot-failing` (a run failed in the last hour),
-`autopilot-cap-reached` (a cap stops the runs until it resets).
+`label`, `act`, `telegram`),
+`ayeops_autopilot_webhooks_total`, `ayeops_autopilot_mode{mode}`, and the act-mode metrics
+above. Alerts: `target-down` (the agent is down), `autopilot-failing` (a run failed in the last
+hour), `autopilot-cap-reached` (a cap stops the runs until it resets), and the two of act mode.
 
 ## grafana
 

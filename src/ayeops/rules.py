@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ayeops import sopsfile
 from ayeops.alert_links import board_from, dashboard_problems
-from ayeops.autopilot import autopilot_problems
+from ayeops.autopilot import autopilot_problems, autopilot_warnings
 from ayeops.backups import backups_problems, metrics_backup_problems, metrics_backup_warnings
 from ayeops.baseline import DASHBOARD_UID as BASELINE_UID
 from ayeops.baseline import dashboard as baseline_dashboard
@@ -1182,6 +1182,7 @@ def check_warnings(
     day = today or today_in(manifest.timezone)
     problems = waiver_warnings(manifest, day) + datastore_warnings(manifest, compose_file_services)
     problems += metrics_backup_warnings(manifest) + ingest_warnings(manifest)
+    problems += autopilot_warnings(manifest)
     if modules is not None:
         problems += unused_warnings(manifest, modules)
     return sorted(Finding(*problem, severity="warning") for problem in problems)

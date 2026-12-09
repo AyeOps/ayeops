@@ -1459,6 +1459,223 @@
       ],
       "title": "Runs no signal explains",
       "type": "stat"
+    },
+    {
+      "ayeopsRequires": [
+        "autopilot"
+      ],
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 80
+      },
+      "id": 38,
+      "panels": [],
+      "title": "Autopilot actions",
+      "type": "row"
+    },
+    {
+      "ayeopsRequires": [
+        "autopilot"
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": "Actions the autopilot ran in act mode, by result: healthy within the health window, unhealthy after it, or failed at the executor. Zero in shadow mode.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 0,
+        "y": 81
+      },
+      "id": 39,
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sort_desc(sum by (result) (increase(ayeops_autopilot_actions_total[$__range])))",
+          "instant": true,
+          "legendFormat": "{{result}}",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Actions by result",
+      "type": "bargauge"
+    },
+    {
+      "ayeopsRequires": [
+        "autopilot"
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": "Why the autopilot did not act on its first hypothesis: a proposal-only action, a class not allowed, the hit-rate gate, a rate limit, a pause.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 8,
+        "y": 81
+      },
+      "id": 40,
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sort_desc(sum by (reason) (increase(ayeops_autopilot_actions_refused_total[$__range])))",
+          "instant": true,
+          "legendFormat": "{{reason}}",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Actions refused by reason",
+      "type": "bargauge"
+    },
+    {
+      "ayeopsRequires": [
+        "autopilot"
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": "Actions waiting for a person to confirm; each expires after confirm_minutes.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 3,
+        "w": 4,
+        "x": 16,
+        "y": 81
+      },
+      "id": 41,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum(ayeops_autopilot_confirmations_pending) or vector(0)",
+          "instant": true,
+          "legendFormat": "waiting",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Confirmations waiting",
+      "type": "stat"
+    },
+    {
+      "ayeopsRequires": [
+        "autopilot"
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": "1 while the kill switch holds every action: autopilot.py pause, undone by autopilot.py resume.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 3,
+        "w": 4,
+        "x": 20,
+        "y": 81
+      },
+      "id": 42,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "max(ayeops_autopilot_paused) or vector(0)",
+          "instant": true,
+          "legendFormat": "paused",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Paused",
+      "type": "stat"
+    },
+    {
+      "ayeopsRequires": [
+        "autopilot"
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": "Requests the reconciler's executor did not answer or refused, in the dashboard range.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 3,
+        "w": 8,
+        "x": 16,
+        "y": 84
+      },
+      "id": 43,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum(increase(ayeops_autopilot_executor_failures_total[$__range])) or vector(0)",
+          "instant": true,
+          "legendFormat": "failures",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Executor failures",
+      "type": "stat"
     }
   ],
   "refresh": "5m",
