@@ -16,7 +16,8 @@ error [service-alerts] services.web: service has no alert
 A warning is printed the same way, with `warning` in front, and does not fail `aye check`,
 `aye render` or `aye deploy`; `aye check --strict` fails on warnings too, for a pipeline that
 wants a clean manifest. Warnings are for what breaks nothing at run time: leftovers, waivers
-about to end and data nothing backs up yet.
+about to end, data nothing backs up yet, and the actions an autopilot in act mode may run on
+its own (`autopilot-act`, see [modules](modules.md#act-mode)).
 
 ## Unused entries
 
@@ -128,7 +129,7 @@ once, at the anchor. The same loader reads:
 | `grafana-datasource-unique` | datasource uids and names are unique and leave `victoriametrics` / `VictoriaMetrics` to the module |
 | `alert-drill` | a grafana [`drill`](modules.md#alert-drill) has a contact point to deliver to: `alerting.contact` is not `none` |
 | `grafana-reader-mount` | a service whose catalog entry says `grafana_reader: true` runs on the grafana host, mounts `grafana-reader:/run/grafana-reader:ro`, sets `AYE_GRAFANA_READER_TOKEN_FILE=/run/grafana-reader/token`, adds group `10470` and waits for `grafana-reader` to be healthy; no other service mounts that volume, see [grafana-reader](modules.md#grafana-reader) |
-| `remote-write-target` | an agent has `remote_write`; a target host exists, runs a metrics server, exposes `8428` and has an `address` |
+| `remote-write-target` | an agent has `remote_write`; a target host of `remote_write` or `mirror` exists, runs a metrics server, exposes `8428` and has an `address`; a `mirror` is not the host itself and does not repeat `remote_write` ([two targets](modules.md#two-targets)) |
 | `logs-push-target` | a logs agent has `push`; a target host exists, runs a logs server, exposes `3100` and has an `address` |
 | `offsite-target` | an offsite `target: {host}` is another host that runs the objectstore, exposes its port (`3900` for Garage, `8000` for rest-server) and has an `address`, in another `zone` when both hosts name one; `quota` and `region` then come from that objectstore; a client of a rest-server is not named `metrics`, the user reserved for its metrics |
 | `objectstore-provider` | the objectstore sets no setting of the other provider (`bucket`, `region`, `meta_dir` are Garage's, `prune_schedule` is rest-server's) and exposes only its own port |
@@ -144,6 +145,7 @@ once, at the anchor. The same loader reads:
 | `backup-name` | a `backups` job is not named like a built-in dump of a module on the same host (`secrets`, `errors`, `metrics` with `backup: true`), whose metrics carry the same `backup` label |
 | `backup-database` | a `backups` job's `database` is the `uid` of a datasource under `grafana.datasources` of some host, of type `postgres`, whose `url` the job's host reaches as written: not `localhost` or `127.x` (the dump container itself), and a bare name without a dot (a service on the compose network of the Grafana host) only for a job on the Grafana host; and the database jobs of one host share one `version`, since they dump in one `backup-dumps` container ([database jobs](modules.md#database-jobs)) |
 | `metrics-backup` | a `metrics` with `backup: true` has `role: server` and `backups` on its host, which declares the job `metrics` and alerts on it; it also **warns**, without failing, for a `role: server` without `backup: true` on a host that runs `backups`: its dumps are backed up and the store's history is not ([backup of the store](modules.md#backup-of-the-store)) |
+| `metrics-ingest-auth` | `ingest_auth` is set on `role: server` only; it also **warns**, without failing, for a `role: server` that exposes `8428` on a `public_bind` that is not a loopback address without `ingest_auth`, where anyone on that network may write, delete and snapshot the store, unless it states `without_auth: <why>` ([a waiver](#waivers-end), [authenticated ingest](modules.md#authenticated-ingest)) |
 | `metrics-budget` | a `metrics` `budget` is set on `role: server` only: an agent keeps no store to measure ([store budget](modules.md#store-budget-and-drop-list)) |
 | `metrics-drop` | every `metrics` `drop` entry is a regular expression that RE2, the engine of VictoriaMetrics and vmagent, reads the same way (no lookaround, atomic group or backreference), and drops nothing that is read: a pattern matches, in full, no metric name of a rendered alert (of a module or a service), of a panel of a rendered Grafana dashboard (module or project, Prometheus queries only) or of a portal query; a `labels` entry names no label such a query reads (by, without, on, ignoring, a matcher, a quoted argument such as that of `label_replace`, or `.Labels.<name>` in an alert summary) among the metrics its `metric` matches, or among all of them without one ([drop list](modules.md#store-budget-and-drop-list)) |
 | `offsite-source` | the directory of an offsite `source` is a real directory below `/`, without wildcards |
@@ -247,8 +249,8 @@ error [replication-metrics] services.orders.metrics: the replication alerts of o
 ## Waivers end
 
 Some rules accept a written reason instead of the real thing: `metrics: {none: <reason>}`,
-`status: {internal: <reason>}`, the `reason` of a baseline `skip` and the ingress
-`without_auth: <reason>`. A reason written once stays forever, long after the exporter was
+`status: {internal: <reason>}`, the `reason` of a baseline `skip`, the ingress
+`without_auth: <reason>` and the metrics `without_auth: <reason>`. A reason written once stays forever, long after the exporter was
 promised or the last client of a retired tool moved. So each of them also takes an end:
 
 ```yaml

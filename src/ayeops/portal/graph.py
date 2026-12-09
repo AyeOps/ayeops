@@ -199,17 +199,18 @@ def system_edges(
         edges.extend(scrape_edges(manifest, host, modules, graph.problems, renders))
         metrics = settings.get("metrics")
         if metrics:
-            target = metrics.get("remote_write") or {}
-            if "host" in target:
-                central = f"{target['host']}/victoriametrics"
-                edges.append(Edge(f"{host}/vmagent", central, "remote_write", kind="write"))
-            elif "url" in target:
-                url = str(target["url"])
-                nodes.setdefault(f"url:{url}", url_node(url, "remote_write target"))
-                edges.append(Edge(f"{host}/vmagent", f"url:{url}", "remote_write", kind="write"))
-            elif metrics.get("role") == "server":
-                local = f"{host}/victoriametrics"
-                edges.append(Edge(f"{host}/vmagent", local, "remote_write", kind="write"))
+            for key in ("remote_write", "mirror"):
+                target = metrics.get(key) or {}
+                if "host" in target:
+                    central = f"{target['host']}/victoriametrics"
+                    edges.append(Edge(f"{host}/vmagent", central, key, kind="write"))
+                elif "url" in target:
+                    url = str(target["url"])
+                    nodes.setdefault(f"url:{url}", url_node(url, f"{key} target"))
+                    edges.append(Edge(f"{host}/vmagent", f"url:{url}", key, kind="write"))
+                elif key == "remote_write" and metrics.get("role") == "server":
+                    local = f"{host}/victoriametrics"
+                    edges.append(Edge(f"{host}/vmagent", local, key, kind="write"))
         if "grafana" in settings:
             edges.append(Edge(f"{host}/grafana", f"{host}/victoriametrics", "query", kind="query"))
         target = (settings.get("offsite") or {}).get("target") or {}

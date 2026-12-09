@@ -1,5 +1,5 @@
 name: autopilot
-summary: Autopilot level 1 in shadow mode. A critical alert from Grafana starts one run per alert fingerprint; plain code collects a dossier from metrics, logs, container state and recent deploys, a model ranks up to three hypotheses with evidence and the action that would test each, and the run is written to a journal. After the incident resolves, the reconciler, the incident journal or a person labels which hypothesis matched what fixed it, and the hit rate is exported per incident class and rank. Nothing runs and nobody is messaged unless post_verdict is set.
+summary: Autopilot level 1 in shadow mode, with a switch to the first slice of level 2. A critical alert from Grafana starts one run per alert fingerprint; plain code collects a dossier from metrics, logs, container state and recent deploys, a model ranks up to three hypotheses with evidence and the action that would test each, and the run is written to a journal. After the incident resolves, the reconciler, the autopilot itself, the incident journal or a person labels which hypothesis matched what fixed it, and the hit rate is exported per incident class and rank. In shadow mode nothing runs and nobody is messaged unless post_verdict is set; mode act lets plain code restart the container of the first hypothesis through the reconciler on the same host, for the classes the manifest allows, within rate limits, while the measured hit rate holds, after a person's confirmation where required, and watches its health.
 requires:
   grafana: {}
   metrics: {}
@@ -24,6 +24,16 @@ defaults:
   post_verdict: false
   mask: []
   mask_env: []
+  mode: shadow
+  actions: {}
+  actions_per_hour: 1
+  actions_per_day: 3
+  health_window_seconds: 90
+  confirm_minutes: 10
+  confirm_bot: false
+  confirm_users: []
+  hit_rate_floor: 0.8
+  hit_rate_min_runs: 10
   resources: {}
 settings_schema:
   type: object
@@ -104,13 +114,61 @@ settings_schema:
       items:
         type: string
         pattern: '^[A-Z][A-Z0-9_]{0,79}$'
+    mode:
+      enum: [shadow, act]
+    actions:
+      type: object
+      propertyNames:
+        pattern: '^[a-z][a-z-]{0,40}$'
+      additionalProperties:
+        type: object
+        propertyNames:
+          pattern: '^[a-z][a-z-]{0,40}$'
+        additionalProperties:
+          type: [object, "null"]
+          additionalProperties: false
+          properties:
+            confirm:
+              enum: [always, degraded, never]
+    actions_per_hour:
+      type: integer
+      minimum: 1
+      maximum: 10
+    actions_per_day:
+      type: integer
+      minimum: 1
+      maximum: 50
+    health_window_seconds:
+      type: integer
+      minimum: 30
+      maximum: 900
+    confirm_minutes:
+      type: integer
+      minimum: 1
+      maximum: 60
+    confirm_bot:
+      type: boolean
+    confirm_users:
+      type: array
+      uniqueItems: true
+      items:
+        type: integer
+        minimum: 1
+    hit_rate_floor:
+      type: number
+      minimum: 0.5
+      maximum: 1
+    hit_rate_min_runs:
+      type: integer
+      minimum: 3
+      maximum: 1000
 services:
   autopilot:
-    description: Takes critical alerts from Grafana, collects a dossier with plain code and asks a model for ranked hypotheses within hard spend caps; shadow mode, it runs no action, and the journal of every run stays in its volume.
+    description: Takes critical alerts from Grafana, collects a dossier with plain code and asks a model for ranked hypotheses within hard spend caps; in shadow mode it runs no action, in act mode it asks the reconciler of its own host to restart an allowed container, and the journal of every run and action stays in its volume.
     memory: 128m
     cpus: 0.25
-    metrics: [ayeops_autopilot_runs_total, ayeops_autopilot_cap_reached, ayeops_autopilot_cost_usd_total, ayeops_autopilot_answer_seconds_sum, ayeops_autopilot_hit_rate, ayeops_autopilot_masked_total]
-    alerts: [target-down, autopilot-failing, autopilot-cap-reached]
+    metrics: [ayeops_autopilot_runs_total, ayeops_autopilot_cap_reached, ayeops_autopilot_cost_usd_total, ayeops_autopilot_answer_seconds_sum, ayeops_autopilot_hit_rate, ayeops_autopilot_masked_total, ayeops_autopilot_actions_total, ayeops_autopilot_executor_failures_total]
+    alerts: [target-down, autopilot-failing, autopilot-cap-reached, autopilot-action-unhealthy, autopilot-executor-failing]
     logs: docker
     status:
       internal: an operator tool that diagnoses alerts, users never see it
@@ -129,6 +187,20 @@ alerts:
     severity: warning
     summary: "The {{ .Labels.cap }} cap of the autopilot on {{ .Labels.host }} is reached; critical alerts arrive without a diagnosis until it resets"
     runbook: autopilot-cap-reached
+  - name: autopilot-action-unhealthy
+    title: Autopilot action did not make the service healthy
+    expr: sum by (host, project, group) (increase(ayeops_autopilot_actions_total{result=~"unhealthy|failed"}[1h])) > bool 0
+    for: 0m
+    severity: warning
+    summary: "An action of the autopilot on {{ .Labels.host }} failed or left its service unhealthy within the health window in the last hour; it tries nothing else, a person is needed"
+    runbook: autopilot-action-unhealthy
+  - name: autopilot-executor-failing
+    title: Autopilot executor refused or unreachable
+    expr: sum by (host, project, group) (increase(ayeops_autopilot_executor_failures_total[1h])) > bool 0
+    for: 0m
+    severity: warning
+    summary: "The reconciler on {{ .Labels.host }} refused an action of the autopilot or could not be reached in the last hour"
+    runbook: autopilot-executor-failing
 dashboards: []
 files:
   - src: files/autopilot.py
@@ -149,10 +221,20 @@ permissions:
   - issuer: Telegram
     credential: bot token of the oncall bridge's bot
     env: [AYE_ONCALL_TELEGRAM_TOKEN]
-    when: "settings.post_verdict"
+    when: "settings.post_verdict or settings.mode == 'act'"
     grants:
-      - "the same bot the oncall module uses; it posts the verdict silently to the oncall chat and needs nothing more"
+      - "the same bot the oncall module uses; it posts the verdict silently and the reports of actions to the oncall chat and needs nothing more"
+  - issuer: Telegram
+    credential: bot token of a second bot that only the autopilot polls
+    env: [AYE_AUTOPILOT_TELEGRAM_TOKEN]
+    when: "settings.mode == 'act' and settings.confirm_bot"
+    grants:
+      - "a new bot from BotFather for the Confirm buttons of the autopilot; the oncall bridge already polls its own bot and Telegram allows one poller per token. Add it to the oncall chat, or press Start on it when that chat is a private one"
 generated:
   - env: [AYE_AUTOPILOT_WEBHOOK_SECRET]
     format: hex
     bytes: 32
+  - env: [AYE_AUTOPILOT_EXECUTOR_SECRET]
+    format: hex
+    bytes: 32
+    when: "settings.mode == 'act'"

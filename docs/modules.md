@@ -113,15 +113,19 @@ every one is published for `linux/amd64` and `linux/arm64`, which CI verifies.
 
 ## metrics
 
-VictoriaMetrics `v1.157.0` single-node and vmagent `v1.157.0`.
+VictoriaMetrics `v1.157.0` single-node, vmagent `v1.157.0` and, with `ingest_auth`, vmauth
+`v1.157.0`.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `role` | `server` | `server` runs storage and vmagent; `agent` runs only vmagent |
 | `retention` | `30d` | `-retentionPeriod` of storage |
 | `scrape_interval` | `30s` | global scrape interval of vmagent |
-| `queue_max` | `1GB` | on-disk buffer per remote_write URL while the target is unreachable |
-| `remote_write` | none | `{host: <name>}` or `{url: <url>}`; required for `agent` |
+| `queue_max` | `1GB` | on-disk buffer per remote_write URL while the target is unreachable; each target has its own |
+| `remote_write` | none | `{host: <name>}`, or `{url: <url>}` with `token_env: <VAR>` for a bearer token or `user` and `password_env: <VAR>` for basic auth; required for `agent`, see [two targets](#two-targets) |
+| `mirror` | none | a second target in the same forms, with its own queue, see [two targets](#two-targets) |
+| `ingest_auth` | `false` | `server` only: vmauth answers port `8428` and writes need a token, see [authenticated ingest](#authenticated-ingest) |
+| `without_auth` | none | the reason a `server` that exposes `8428` takes writes without `ingest_auth`, or `{reason, until}`; silences rule `metrics-ingest-auth`, see [waivers end](rules.md#waivers-end) |
 | `networks` | `[]` | existing docker networks vmagent joins besides its own, e.g. the default network of your application's compose project, so a scrape job reaches its services by name without a published port; declared `external`, so the application stack never depends on this one |
 | `backup` | `false` | `server` only: a daily snapshot archive of the store and a weekly restore test of it, see [backup of the store](#backup-of-the-store); needs [`backups`](#backups) on the host |
 | `backup_hour` | `2` | UTC hour from which the daily archive runs |
@@ -139,8 +143,10 @@ target exposes. Samples written straight to VictoriaMetrics (the reports of `aye
 GitHub importer, the recording rules of `delivery`) do not pass vmagent and keep their own
 labels; their `project` is the reporting project. With `remote_write: {host: central}` it
 writes to `http://<central address>:8428/api/v1/write`; the central host must run `role: server`
-and expose `8428` on a private `public_bind` address, since VictoriaMetrics has no
-authentication. A laptop that sleeps keeps its samples on disk and replays them on wake.
+and expose `8428` on a private `public_bind` address. VictoriaMetrics single-node has no
+authentication of its own, so without [`ingest_auth`](#authenticated-ingest) that private
+address is all that protects the store. A laptop that sleeps keeps its samples on disk and
+replays them on wake.
 
 While storage is out of reach, vmagent buffers to `/vmagent-data` up to `queue_max`, then drops
 the oldest blocks. With `-remoteWrite.inmemoryQueues=1` it sends freshly scraped samples ahead of
@@ -151,13 +157,111 @@ in the in-memory queue, a few hundred blocks, before they move to disk, so a har
 host loses them; `docker compose stop` writes them to disk first.
 
 Alerts: `target-down`; `metrics-shipping-backlog` (warning) when for 15 minutes the queue of a
-host holds more than 30 minutes of its own traffic, compressed bytes as
+target holds more than 30 minutes of its host's traffic, compressed bytes as
 `rate(vmagent_remotewrite_block_size_bytes_sum[1h])` measures them, or more than half of its
-room; `metrics-shipping-dropped` (critical) when in the last hour the full queue dropped blocks
-or storage rejected one with `400` or `409`. The queue's own gauges travel through the queue:
+room; `metrics-shipping-dropped` (critical) when in the last hour the full queue of a target
+dropped blocks or its store rejected one with `400` or `409`. Both fire per target, with the
+label `url` that vmagent gives the series of each queue: `1:secret-url` for `remote_write` (or
+the local store of a server), `2:secret-url` for the `mirror`; vmagent hides the URL itself,
+which may hold a key. The free room and the dropped blocks of a queue carry it as `name`, which
+the alerts copy to `url`. The queue's own gauges travel through the queue:
 while a host cannot reach storage at all, `host-down` fires and holds both back, and the drops
 of such an outage show once the host reports again. The store's own alerts,
 `metrics-store-budget` and `metrics-store-forecast`, are described below.
+
+### Authenticated ingest
+
+VictoriaMetrics single-node answers every request on `8428`: writes, queries, but also
+`/api/v1/admin/tsdb/delete_series`, `/snapshot/*` and `/internal/force_merge`. Its only switch,
+`-httpAuth.username` and `-httpAuth.password`, guards all of them with one password, so every
+reader (Grafana, the portal, the sentinel, the MCP hub, the backup, the scrape of its own
+`/metrics`) would need it, and so would every agent host, which could then delete as well as
+write. So a server with `ingest_auth: true` keeps VictoriaMetrics off the host's ports and puts
+vmauth `v1.157.0`, the proxy of the same project, on `8428` in front of it:
+
+```yaml
+metrics:
+  role: server
+  expose: [8428]
+  ingest_auth: true
+```
+
+| Service | Limit | Role |
+|---|---|---|
+| `vmauth` | 128 MiB, 0.5 CPU | listens on `8428` (published on `public_bind` when exposed, else `127.0.0.1`), its own `/health` and `/metrics` on `8426` inside the compose network only; read-only root, no capabilities; config `metrics/vmauth.yaml` |
+
+| Who | Credential | May reach |
+|---|---|---|
+| `agents` | `Authorization: Bearer <AYE_METRICS_INGEST_TOKEN>` | `/api/v1/write`: the vmagent of every agent, and of another server that mirrors here |
+| `reports` | `Authorization: Bearer <AYE_METRICS_REPORT_TOKEN>` | `/api/v1/import/prometheus`: [`aye report`](delivery.md#where-the-samples-go) and `ci/deploy.sh` from a runner on the private network |
+| anyone else, or a wrong token | none | `/health` (of VictoriaMetrics), the query API (`/api/v1/query`, `query_range`, `query_exemplars`, `series`, `labels`, `label/<name>/values`, `metadata`), `/api/v1/status/buildinfo`, `tsdb`, `top_queries`, `active_queries`, and `/vmui`: what the [sentinel](#sentinel) and a person at vmui read, as before |
+
+Everything else answers `401` on the network: a write without its token, deletes, snapshots,
+force merges, `/metrics` of the store. Reads stay as open as the private address makes them;
+a token of one role cannot use the path of the other. The services of the server's own compose
+project (vmagent, Grafana, the GitHub importer, the delivery recording rules, the backup)
+reach `victoriametrics:8428` inside the compose network as before and need no token, and so
+does vmui through an ingress route to `victoriametrics:8428`. On the host itself, the store's
+admin calls go through the container:
+`docker compose exec victoriametrics wget -qO- http://127.0.0.1:8428/snapshot/list`.
+
+The two tokens are generated values of the server (`aye secrets gen --manifest <file> --host
+<server>` writes them, 32 random bytes as hex) and reach vmauth through its environment; the
+rendered `metrics/vmauth.yaml` holds the placeholders `%{AYE_METRICS_INGEST_TOKEN}` and
+`%{AYE_METRICS_REPORT_TOKEN}`, which vmauth fills from it. A host whose `remote_write` names
+that server sends the token from its own `.env` as `AYE_METRICS_WRITE_TOKEN`, and one whose
+`mirror` names it as `AYE_METRICS_MIRROR_TOKEN`, each a copy of the server's
+`AYE_METRICS_INGEST_TOKEN`: `-remoteWrite.bearerToken=${AYE_METRICS_WRITE_TOKEN:?...}` in its
+compose file. `aye permissions` and `aye secrets gen` list each as a copy with its source
+(`AYE_METRICS_INGEST_TOKEN on central`), and `aye up` stops until it is set; a host whose
+target has no `ingest_auth` needs neither. The token is the same for
+every agent of one server: to rotate it, write the new value on the server and on its agents,
+then deploy the server and the agents; an agent with the old token gets `401`, keeps its samples
+in its queue and ships them once its token matches.
+
+`aye check` **warns** (rule `metrics-ingest-auth`) for a `role: server` that exposes `8428` on a
+`public_bind` that is not a loopback address without `ingest_auth`: anyone who reaches that
+address may write, delete and snapshot the store. `without_auth: <why>`, or
+`{reason, until}`, states the reason and silences the warning, a [waiver that ends](rules.md#waivers-end)
+like the others; `ingest_auth` on an `agent` fails the same rule. vmauth is scraped as job
+`vmauth`; `target-down` covers it, and while it is down the agents' queues grow
+(`metrics-shipping-backlog`).
+
+### Two targets
+
+`mirror` gives vmagent a second `-remoteWrite.url`: every sample, after the drop list, goes to
+both, each through its own on-disk queue of up to `queue_max` under
+`/vmagent-data/persistent-queue/<n>_<hash>`. vmagent pushes to the queues side by side, so a
+target that is down fills its own queue and the other one keeps shipping; vmagent would block
+only with `-remoteWrite.disableOnDiskQueue`, which the module never sets. A server mirrors its
+own vmagent (the local store stays the first target); an agent mirrors what it sends to its
+`remote_write`.
+
+```yaml
+metrics:
+  role: agent
+  remote_write: {host: central}
+  mirror:
+    url: https://prometheus.example.net/api/prom/push
+    user: "123456"
+    password_env: AYE_MIRROR_PASSWORD
+```
+
+The mirror is another AyeOps metrics server, `{host: <name>}` (with its token when that server
+has `ingest_auth`), or any store that takes the Prometheus remote_write protocol,
+`{url: <url>}`, with `token_env` naming the `.env` variable of a bearer token, or `user` and
+`password_env` for basic auth. vmagent takes one value per target for each credential flag, in
+the order of the URLs, and applies a lone value to every URL, so the module always writes one
+per target, empty for a target without it: a credential never reaches the other store. vmagent
+splits these values at commas, so a URL or user with a comma is refused by the schema, and a
+secret must not hold one. `aye check` refuses (rule `remote-write-target`) a mirror that names
+the host itself or repeats `remote_write`, and checks a `{host}` mirror like a `remote_write`
+host. The portal draws it as a second `write` edge.
+
+Only what passes the host's vmagent is mirrored: the reports of `aye report`, the GitHub
+importer and the recording rules of `delivery` write to the server's VictoriaMetrics directly
+and stay there. Grafana and the alerts read the server of the fleet, so the queue gauges of a
+mirror reach them like every other sample of the host, through the first target.
 
 ### Store budget and drop list
 
@@ -184,7 +288,7 @@ metrics:
 as 365 days like VictoriaMetrics), `budget_disk_bytes` and `budget_series` when declared, next
 to its `version` and `short_version`. The declared numbers live in the store, so alerts and
 panels read them with MetricsQL's `label_value()` and need no render-time constants; no extra
-scrape and no extra container. Usage comes from VictoriaMetrics `v1.153.0` itself, as its own
+scrape and no extra container. Usage comes from VictoriaMetrics `v1.157.0` itself, as its own
 Grafana dashboard reads it: `vm_data_size_bytes` summed over its types (the disk the store
 uses), `vm_cache_entries{type="storage/hour_metric_ids"}` (series that got a sample in the
 current hour, the active series), `vm_new_timeseries_created_total` (churn),
@@ -221,8 +325,10 @@ or a `metric` alone becomes `action: drop` on `__name__`, an entry with labels b
 
 - on `role: server`, VictoriaMetrics reads it with `-relabelConfig` and applies it to every
   sample it ingests: from every host's vmagent, from `aye report` and from the GitHub importer;
-- on `role: agent`, its vmagent reads it with `-remoteWrite.relabelConfig` and drops before it
-  ships, which also spares the link and the queue.
+- on `role: agent`, and on a server whose vmagent also writes elsewhere (a `remote_write` or a
+  `mirror`), its vmagent reads it with `-remoteWrite.relabelConfig` and drops before it ships,
+  which also spares the link and the queues; the flag applies to every target, so both
+  targets of a [mirror](#two-targets) receive the same series.
 
 A server's list therefore covers the whole fleet; an agent's covers what it ships. A series
 dropped never existed for the store: what it held before stays until retention ends. Dropping
@@ -902,11 +1008,37 @@ with `docker compose exec -e AYE_RECONCILER_ONCE=1 reconciler python -I /app/rec
 **It mounts the Docker socket read-write**, because starting a container is a write; a
 read-only mount would not stop it anyway, since `:ro` protects the socket file, not the API
 behind it. Whoever can write to the socket is root on the host. The agent only lists and
-inspects containers and calls `start`; it never creates, removes, pulls or executes anything,
-and it has no network to receive orders from. A socket proxy was considered and rejected: the
+inspects containers and calls `start` (and `restart` for the [executor](#executor-for-the-autopilot));
+it never creates, removes, pulls or executes anything, and it has no network to receive orders
+from. A socket proxy was considered and rejected: the
 one the [image-updates](#image-updates) module uses (Tecnativa's) lets a `POST` through only
 with `POST=1`, and listing containers needs `CONTAINERS=1`, which together allow
 `POST /containers/create` too, so it would add a container without taking a privilege away.
+
+### Executor for the autopilot
+
+With the [autopilot](#act-mode) in `mode: act` on the same host, the render opens a narrow
+executor in this agent, so the autopilot needs no Docker socket of its own. A thread listens on
+the Unix socket `/executor/executor.sock` in the volume `autopilot-executor`, which only the
+autopilot mounts besides, read-only. Each request is one JSON line with a body and its
+HMAC-SHA256 signature under `AYE_AUTOPILOT_EXECUTOR_SECRET` (the executor does not start with
+a secret shorter than 32 characters; `aye secrets` generates 64), and the executor refuses,
+with the reason in its answer and in its log line (`action-refused`):
+
+| Reason | When |
+|---|---|
+| `bad-request`, `bad-signature` | not a signed request with every field |
+| `stale`, `replay` | its time is more than 60 seconds off, or its id was seen before |
+| `unknown-action` | not in `AYE_RECONCILER_ACTIONS`; only `restart-container` exists |
+| `undeclared`, `not-a-target` | the service is not declared in the project it names, or not one of the targets: the manifest's services on this host, never the kit's modules |
+| `rate-limit-hour`, `rate-limit-day` | the autopilot's `actions_per_hour` or `actions_per_day` for that service are used up |
+
+Otherwise it restarts the service's containers (`POST /containers/{id}/restart`, 10 seconds to
+stop), waits up to 60 seconds for them to run, and answers with the state before and after;
+each action is an `action` log line. The ids it has seen and the times of its actions are kept
+in `executor.json` in `reconciler-data`, so a restart of the reconciler resets no limit. The
+design and the trust model are in
+[the autopilot doc](autopilot.md#level-2-first-slice-restart-a-container).
 
 ### What it measures
 
@@ -2301,6 +2433,13 @@ hosts:
 | `post_verdict` | `false` | also post the verdict, silently, to the chat of the [oncall](#oncall) module on the same host |
 | `mask` | `[]` | extra Python regular expressions masked as `[masked:custom]` (only the first group when there is one) before anything leaves the host |
 | `mask_env` | `[]` | variables of this host's `.env` whose values the agent gets only to mask them |
+| `mode` | `shadow` | `act` switches on the [first slice of level 2](autopilot.md#level-2-first-slice-restart-a-container), see [Act mode](#act-mode) |
+| `actions` | `{}` | per cause class, the actions that may run and when a person confirms: `{container-down: {restart-container: {confirm: always}}}`; `confirm` is `always` (default), `degraded` or `never` |
+| `actions_per_hour`, `actions_per_day` | `1`, `3` | actions per service; the reconciler's executor enforces the same numbers |
+| `health_window_seconds` | `90` | how long the agent watches the service after an action |
+| `confirm_minutes` | `10` | how long a confirmation waits |
+| `confirm_bot`, `confirm_users` | `false`, `[]` | a second Telegram bot (`AYE_AUTOPILOT_TELEGRAM_TOKEN`) for the Confirm button, and the Telegram user ids whose press counts |
+| `hit_rate_floor`, `hit_rate_min_runs` | `0.8`, `10` | the rank-1 hit rate and precision a class needs, over at least that many labelled runs each, before it acts |
 
 **Trigger.** The render adds an `autopilot` webhook contact point
 (`http://autopilot:8080/grafana`, `Authorization: Bearer $AYE_AUTOPILOT_WEBHOOK_SECRET`) and a
@@ -2447,7 +2586,55 @@ had at most that rank, per class of the fix and for `cause="all"`;
 `3` or `none`), `ayeops_autopilot_unexplained_runs{alertname,reason}` the runs no signal
 explains, and `ayeops_autopilot_label_pending` the runs still waiting. The `AyeOps / Incidents` dashboard shows them in its `Autopilot hypotheses` row
 when the autopilot is enabled. An action class is switched on only when its measured hit rate
-earns it.
+earns it. A run whose action left its service healthy is labelled `source: autopilot`, as
+`container-down` on the service and the containers the executor restarted.
+
+### Act mode
+
+`mode: act` lets plain code restart the container of the first hypothesis when the manifest
+allows its class, through an executor in the [reconciler](#reconciler) of the same host. The
+design, the refusal rules and the trust model are in
+[the autopilot doc](autopilot.md#level-2-first-slice-restart-a-container); what the render
+does:
+
+- the agent gets its policy (`AYE_AUTOPILOT_MODE`, `_HOST`, `_ACTIONS`, the limits, the gate),
+  `AYE_AUTOPILOT_EXECUTOR_SECRET`, the oncall bot's token and chat for the reports, and the
+  `autopilot-executor` volume read-only; it gets no Docker socket and no new capability;
+- the reconciler gets the same secret, the volume read-write and `AYE_RECONCILER_ACTIONS`: the
+  actions, the rate limits and the targets, which are the services of the manifest on the host
+  in exactly one compose project it declares, never the kit's own;
+- the catalog gives each service its external probes and, on the agent's host, its compose
+  project and service;
+- `aye secrets` generates `AYE_AUTOPILOT_EXECUTOR_SECRET`; `confirm_bot` needs
+  `AYE_AUTOPILOT_TELEGRAM_TOKEN`, a second bot in the on-call chat.
+
+Shadow mode renders none of it. `aye check` (rule `autopilot-act`) refuses an unknown cause
+class, an action that stays a proposal (`redeploy-previous-render`, `prune-build-cache`,
+`needs-a-person`) or that does not exist, `confirm_bot` without `confirm_users`, and act mode
+without `actions`, without the reconciler or with its `dry_run`, or without oncall on the same
+host. It warns, for each allowed class, what may run and under which gate, on `confirm: never`,
+and which services of other hosts stay proposals.
+
+The journal gets action lines (`"kind": "action"`): `refused` with `reason`, `pending`,
+`confirmed` with `by`, `expired`, `cancelled`, and the result, `done` or `failed`, with
+`sent_at`, `before`, `after`, `restarted` and `errors` from the executor, `healthy`,
+`healthy_after_seconds`, `window_seconds` and `evidence`, the kept dossier. Pause and resume are
+control lines (`"kind": "control"`). Commands, from the host:
+
+```sh
+docker compose exec autopilot python -I /app/autopilot.py confirm <run> [action]
+docker compose exec autopilot python -I /app/autopilot.py pause [reason]
+docker compose exec autopilot python -I /app/autopilot.py resume
+```
+
+Metrics: `ayeops_autopilot_actions_total{cause,action,result}` (`healthy`, `unhealthy`,
+`failed`), `ayeops_autopilot_actions_refused_total{cause,reason}`,
+`ayeops_autopilot_executor_failures_total{reason}` (`unreachable`, `refused`),
+`ayeops_autopilot_confirmations_total{result}` (`confirmed`, `denied`, `expired`, `cancelled`),
+`ayeops_autopilot_confirmations_pending` and `ayeops_autopilot_paused`, in the `Autopilot
+actions` row of `AyeOps / Incidents`. Alerts: `autopilot-action-unhealthy` (an action failed or
+left its service unhealthy) and `autopilot-executor-failing` (the executor refused or did not
+answer); without act mode the metrics are absent and both stay quiet.
 
 **Posting the verdict.** With `post_verdict: true` the agent sends one silent message
 (`disable_notification`) with the summary and the hypotheses to `person.telegram_chat_id` of
@@ -2478,10 +2665,10 @@ to first answer), `ayeops_autopilot_dossier_seconds_sum`/`_count`,
 `ayeops_autopilot_label_pending`, `ayeops_autopilot_open_runs`, `ayeops_autopilot_joined_total`,
 `ayeops_autopilot_masked_total{kind}`,
 `ayeops_autopilot_failures_total{stage}` (`dossier`, `model`, `post`, `journal`, `webhook`,
-`label`),
-`ayeops_autopilot_webhooks_total`, `ayeops_autopilot_mode{mode="shadow"}`. Alerts:
-`target-down` (the agent is down), `autopilot-failing` (a run failed in the last hour),
-`autopilot-cap-reached` (a cap stops the runs until it resets).
+`label`, `act`, `telegram`),
+`ayeops_autopilot_webhooks_total`, `ayeops_autopilot_mode{mode}`, and the act-mode metrics
+above. Alerts: `target-down` (the agent is down), `autopilot-failing` (a run failed in the last
+hour), `autopilot-cap-reached` (a cap stops the runs until it resets), and the two of act mode.
 
 ## grafana
 

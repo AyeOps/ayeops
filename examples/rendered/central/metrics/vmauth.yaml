@@ -1,0 +1,19 @@
+users:
+  - name: agents
+    bearer_token: "%{AYE_METRICS_INGEST_TOKEN}"
+    url_map:
+      - src_paths: ["/api/v1/write"]
+        url_prefix: "http://victoriametrics:8428"
+  - name: reports
+    bearer_token: "%{AYE_METRICS_REPORT_TOKEN}"
+    url_map:
+      - src_paths: ["/api/v1/import/prometheus"]
+        url_prefix: "http://victoriametrics:8428"
+unauthorized_user:
+  url_map:
+    - src_paths:
+        - "/health"
+        - "/api/v1/(query|query_range|query_exemplars|series|labels|label/[^/]+/values|metadata)"
+        - "/api/v1/status/(buildinfo|tsdb|top_queries|active_queries)"
+        - "/vmui(/.*)?"
+      url_prefix: "http://victoriametrics:8428"

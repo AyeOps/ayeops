@@ -64,6 +64,8 @@ pass, 5 minutes later.
    - `cannot delete the snapshot <name> yet`: the archive may be fine; the snapshot stays until
      a later pass deletes it, or VictoriaMetrics after `-snapshotsMaxAge`. `vm_snapshots` above
      1 for a day means they pile up: `curl -s http://127.0.0.1:8428/snapshot/list` on the host
-     and `curl -s 'http://127.0.0.1:8428/snapshot/delete?snapshot=<name>'` for each.
+     and `curl -s 'http://127.0.0.1:8428/snapshot/delete?snapshot=<name>'` for each. With
+     `ingest_auth` the port is vmauth, which refuses them: run the same URLs with
+     `docker compose exec victoriametrics wget -qO-` instead of `curl -s`.
 2. To archive now: `docker compose restart victoriametrics-backup` takes one 2 minutes later
    when today has none; delete today's file in `backup_dir` first to force one.

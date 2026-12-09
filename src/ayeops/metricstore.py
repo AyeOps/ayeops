@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 from collections.abc import Iterable
@@ -9,6 +10,7 @@ from typing import Any
 from ayeops.alert_links import expr_metrics
 from ayeops.manifest import Manifest
 from ayeops.registry import load_modules
+from ayeops.strict import EnvRef
 
 Problem = tuple[str, str, str]
 
@@ -16,6 +18,13 @@ METRICS = "metrics"
 SERVER = "server"
 DROP_RULE = "metrics-drop"
 BUDGET_RULE = "metrics-budget"
+INGEST_RULE = "metrics-ingest-auth"
+STORE_PORT = 8428
+WRITE_PATH = "/api/v1/write"
+LOCAL_WRITE = f"http://victoriametrics:{STORE_PORT}{WRITE_PATH}"
+WRITE_TOKEN = "AYE_METRICS_WRITE_TOKEN"
+MIRROR_TOKEN = "AYE_METRICS_MIRROR_TOKEN"
+LOOPBACK = "127.0.0.1"
 INFO_SOURCE = "vm_app_version"
 INFO = "ayeops_metrics_store_info"
 RETENTION_LABEL = "retention_seconds"
@@ -214,3 +223,116 @@ def budget_problems(manifest: Manifest) -> list[Problem]:
                 )
             )
     return problems
+
+
+@dataclass(frozen=True)
+class Target:
+    url: str
+    token_env: str = ""
+    user: str = ""
+    password_env: str = ""
+
+
+def env_ref(name: str) -> str:
+    return "${" + name + ":?set " + name + "}"
+
+
+def host_target(manifest: Manifest, name: str, token_env: str) -> Target:
+    if name not in manifest.hosts:
+        return Target(f"http://{name}:{STORE_PORT}{WRITE_PATH}")
+    url = f"http://{manifest.hosts[name].get('address', name)}:{STORE_PORT}{WRITE_PATH}"
+    if manifest.host_modules(name).get(METRICS, {}).get("ingest_auth"):
+        return Target(url, token_env)
+    return Target(url)
+
+
+def target_of(manifest: Manifest, target: dict[str, Any], token_env: str) -> Target:
+    if "host" in target:
+        return host_target(manifest, str(target["host"]), token_env)
+    return Target(
+        str(target["url"]),
+        str(target.get("token_env") or ""),
+        str(target.get("user") or ""),
+        str(target.get("password_env") or ""),
+    )
+
+
+def ship_targets(manifest: Manifest, settings: dict[str, Any]) -> list[Target]:
+    primary = settings.get("remote_write")
+    if primary:
+        found = [target_of(manifest, primary, WRITE_TOKEN)]
+    elif settings.get("role") == SERVER:
+        found = [Target(LOCAL_WRITE)]
+    else:
+        return []
+    mirror = settings.get("mirror")
+    if mirror:
+        found.append(target_of(manifest, mirror, MIRROR_TOKEN))
+    return found
+
+
+def secret_flag(flag: str, env: str) -> str:
+    return EnvRef(flag + env_ref(env)) if env else flag
+
+
+def ship_flags(targets: list[Target]) -> list[str]:
+    flags = [f"-remoteWrite.url={target.url}" for target in targets]
+    if any(target.token_env for target in targets):
+        flags += [secret_flag("-remoteWrite.bearerToken=", t.token_env) for t in targets]
+    if any(target.user for target in targets):
+        flags += [f"-remoteWrite.basicAuth.username={t.user}" for t in targets]
+        flags += [secret_flag("-remoteWrite.basicAuth.password=", t.password_env) for t in targets]
+    return flags
+
+
+def loopback(bind: str) -> bool:
+    try:
+        return ipaddress.ip_address(bind).is_loopback
+    except ValueError:
+        return bind == "localhost"
+
+
+def open_ingest(manifest: Manifest, host: str) -> bool:
+    modules = manifest.host_modules(host)
+    if METRICS not in modules:
+        return False
+    settings = load_modules()[METRICS].settings(modules[METRICS])
+    if settings["role"] != SERVER or settings["ingest_auth"]:
+        return False
+    if STORE_PORT not in (settings.get("expose") or []):
+        return False
+    return not loopback(str(manifest.hosts[host].get("public_bind") or LOOPBACK))
+
+
+def ingest_problems(manifest: Manifest) -> list[Problem]:
+    module = load_modules()[METRICS]
+    problems = []
+    for host in sorted(manifest.hosts):
+        modules = manifest.host_modules(host)
+        if METRICS not in modules:
+            continue
+        settings = module.settings(modules[METRICS])
+        if settings["ingest_auth"] and settings["role"] != SERVER:
+            problems.append(
+                (
+                    f"hosts.{host}.modules.{METRICS}.ingest_auth",
+                    INGEST_RULE,
+                    "only role server takes writes; an agent writes to its remote_write target",
+                )
+            )
+    return problems
+
+
+def ingest_warnings(manifest: Manifest) -> list[Problem]:
+    return [
+        (
+            f"hosts.{host}.modules.{METRICS}",
+            INGEST_RULE,
+            f"anyone who reaches {manifest.hosts[host]['public_bind']}:{STORE_PORT} may write,"
+            " delete and snapshot this store: set ingest_auth: true for a write token,"
+            " or without_auth: <why>",
+        )
+        for host in sorted(manifest.hosts)
+        if open_ingest(manifest, host)
+        and not manifest.host_modules(host)[METRICS].get("without_auth")
+    ]

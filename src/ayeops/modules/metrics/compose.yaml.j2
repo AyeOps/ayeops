@@ -14,12 +14,39 @@ services:
 {% if settings.drop %}
       - "./metrics/relabel.yaml:/etc/victoriametrics/relabel.yaml:ro"
 {% endif %}
+{% if not settings.ingest_auth %}
     ports: [8428]
+{% endif %}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8428/health"]
       interval: 30s
       timeout: 5s
       retries: 3
+{% if settings.ingest_auth %}
+  vmauth:
+    image: victoriametrics/vmauth:v1.157.0@sha256:f2691155bd12c39153ec26439e5d1b145f3bedc326d6b4c72965b06220f1c092
+    command:
+      - "-auth.config=/etc/vmauth/auth.yaml"
+      - "-httpListenAddr=:8428"
+      - "-httpInternalListenAddr=:8426"
+    environment:
+      AYE_METRICS_INGEST_TOKEN: "${AYE_METRICS_INGEST_TOKEN:?set AYE_METRICS_INGEST_TOKEN}"
+      AYE_METRICS_REPORT_TOKEN: "${AYE_METRICS_REPORT_TOKEN:?set AYE_METRICS_REPORT_TOKEN}"
+    volumes:
+      - "./metrics/vmauth.yaml:/etc/vmauth/auth.yaml:ro"
+    ports: [8428]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      victoriametrics:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8426/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+{% endif %}
 {% if settings.backup %}
   victoriametrics-backup:
     image: victoriametrics/victoria-metrics:v1.157.0@sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20
@@ -58,7 +85,9 @@ services:
     image: victoriametrics/vmagent:v1.157.0@sha256:cd0b125ac86821cbd6a020fc048908b2fc138d2ac121485c621a40ee63c93070
     command:
       - "-promscrape.config=/etc/vmagent/scrape.yaml"
-      - {{ ("-remoteWrite.url=" ~ remote_write_url) | tojson }}
+{% for flag in metrics_ship %}
+      - {{ flag | tojson }}
+{% endfor %}
       - {{ ("-remoteWrite.label=host=" ~ host.name) | tojson }}
       - {{ ("-remoteWrite.label=project=" ~ project) | tojson }}
 {% if host.group %}
@@ -68,13 +97,13 @@ services:
       - {{ ("-remoteWrite.maxDiskUsagePerURL=" ~ settings.queue_max) | tojson }}
       - "-remoteWrite.inmemoryQueues=1"
       - "-httpListenAddr=:8429"
-{% if settings.drop and settings.role == "agent" %}
+{% if settings.drop and (settings.role == "agent" or settings.remote_write or settings.mirror) %}
       - "-remoteWrite.relabelConfig=/etc/vmagent/relabel.yaml"
 {% endif %}
     volumes:
       - "./vmagent/scrape.yaml:/etc/vmagent/scrape.yaml:ro"
       - "vmagent-data:/vmagent-data"
-{% if settings.drop and settings.role == "agent" %}
+{% if settings.drop and (settings.role == "agent" or settings.remote_write or settings.mirror) %}
       - "./metrics/relabel.yaml:/etc/vmagent/relabel.yaml:ro"
 {% endif %}
     ports: [8429]

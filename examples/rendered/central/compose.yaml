@@ -183,7 +183,7 @@ services:
       timeout: 10s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: b0f78d7926eb96c3
+      io.ayeops.config-hash: cc483de915de228c
       io.ayeops.module: autopilot
       io.ayeops.service: autopilot
     logging:
@@ -597,7 +597,7 @@ services:
       timeout: 5s
     image: grafana/grafana:13.2.7@sha256:9fd7619deb8923fc422f2183c3f82fc8dc2f668fd2b54b087336f597cfd92b0d
     labels:
-      io.ayeops.config-hash: 3e79c0d8f61b339a
+      io.ayeops.config-hash: 66d07234ddabf26c
       io.ayeops.module: grafana
       io.ayeops.service: grafana
     logging:
@@ -796,7 +796,7 @@ services:
       timeout: 5s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: 2cbec5d109802a3f
+      io.ayeops.config-hash: e4b65fc36cfa70f5
       io.ayeops.module: mcp
       io.ayeops.service: mcp-catalog
     logging:
@@ -1238,7 +1238,7 @@ services:
       AYE_RECONCILER_DRY_RUN: 'false'
       AYE_RECONCILER_IGNORE: '[]'
       AYE_RECONCILER_INTERVAL: 30s
-      AYE_RECONCILER_PROJECTS: '{"acme-apps":["mcp","web"],"acme-central":["agentgateway","ai-usage-exporter","alloy","autopilot","blackbox","cadvisor","cloudflare-exporter","garage","garage-admin","github-exporter","goalert","goalert-db","grafana","grafana-reader","incidents-agent","loki","mcp-catalog","mcp-grafana","mcp-s3-bin","mcp-tools","mcp-victoriametrics","node-exporter","oauth2-proxy","oncall-bridge","portal","rdap-exporter","reconciler","status-reporter","traefik","victoriametrics","vmagent","vmalert"]}'
+      AYE_RECONCILER_PROJECTS: '{"acme-apps":["mcp","web"],"acme-central":["agentgateway","ai-usage-exporter","alloy","autopilot","blackbox","cadvisor","cloudflare-exporter","garage","garage-admin","github-exporter","goalert","goalert-db","grafana","grafana-reader","incidents-agent","loki","mcp-catalog","mcp-grafana","mcp-s3-bin","mcp-tools","mcp-victoriametrics","node-exporter","oauth2-proxy","oncall-bridge","portal","rdap-exporter","reconciler","status-reporter","traefik","victoriametrics","vmagent","vmalert","vmauth"]}'
       AYE_RECONCILER_STATE: /data/state.json
       AYE_RECONCILER_TEXTFILE: /textfile/ayeops_reconciler.prom
       AYE_RECONCILER_TIMEOUT: 2m
@@ -1253,7 +1253,7 @@ services:
       timeout: 10s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: 9e9813cefec45c50
+      io.ayeops.config-hash: db3a0b8e1e09b10a
       io.ayeops.module: reconciler
       io.ayeops.service: reconciler
     logging:
@@ -1408,8 +1408,6 @@ services:
         max-size: 10m
     mem_limit: 1g
     platform: linux/arm64
-    ports:
-    - 10.8.0.1:8428:8428
     restart: unless-stopped
     volumes:
     - victoriametrics-data:/storage
@@ -1438,7 +1436,7 @@ services:
       timeout: 5s
     image: victoriametrics/vmagent:v1.157.0@sha256:cd0b125ac86821cbd6a020fc048908b2fc138d2ac121485c621a40ee63c93070
     labels:
-      io.ayeops.config-hash: 9b72b35d84569005
+      io.ayeops.config-hash: 03e1467445960324
       io.ayeops.module: metrics
       io.ayeops.service: vmagent
     logging:
@@ -1491,6 +1489,51 @@ services:
     restart: unless-stopped
     volumes:
     - ./delivery/rules.yml:/etc/vmalert/rules.yml:ro
+  vmauth:
+    cap_drop:
+    - ALL
+    command:
+    - -auth.config=/etc/vmauth/auth.yaml
+    - -httpListenAddr=:8428
+    - -httpInternalListenAddr=:8426
+    cpus: 0.5
+    depends_on:
+      victoriametrics:
+        condition: service_healthy
+    environment:
+      AYE_METRICS_INGEST_TOKEN: ${AYE_METRICS_INGEST_TOKEN:?set AYE_METRICS_INGEST_TOKEN}
+      AYE_METRICS_REPORT_TOKEN: ${AYE_METRICS_REPORT_TOKEN:?set AYE_METRICS_REPORT_TOKEN}
+    healthcheck:
+      interval: 30s
+      retries: 3
+      test:
+      - CMD
+      - wget
+      - -q
+      - -O
+      - /dev/null
+      - http://127.0.0.1:8426/health
+      timeout: 5s
+    image: victoriametrics/vmauth:v1.157.0@sha256:f2691155bd12c39153ec26439e5d1b145f3bedc326d6b4c72965b06220f1c092
+    labels:
+      io.ayeops.config-hash: a9fecaa15487d528
+      io.ayeops.module: metrics
+      io.ayeops.service: vmauth
+    logging:
+      driver: json-file
+      options:
+        max-file: '3'
+        max-size: 10m
+    mem_limit: 128m
+    platform: linux/arm64
+    ports:
+    - 10.8.0.1:8428:8428
+    read_only: true
+    restart: unless-stopped
+    security_opt:
+    - no-new-privileges:true
+    volumes:
+    - ./metrics/vmauth.yaml:/etc/vmauth/auth.yaml:ro
 volumes:
   alloy-data: {}
   autopilot-state: {}

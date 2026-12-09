@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ayeops import sopsfile
 from ayeops.alert_links import board_from, dashboard_problems
-from ayeops.autopilot import autopilot_problems
+from ayeops.autopilot import autopilot_problems, autopilot_warnings
 from ayeops.backups import backups_problems, metrics_backup_problems, metrics_backup_warnings
 from ayeops.baseline import DASHBOARD_UID as BASELINE_UID
 from ayeops.baseline import dashboard as baseline_dashboard
@@ -46,7 +46,13 @@ from ayeops.manifest import (
     version_problems,
 )
 from ayeops.mcp import mcp_problems
-from ayeops.metricstore import Reader, budget_problems, drop_problems
+from ayeops.metricstore import (
+    Reader,
+    budget_problems,
+    drop_problems,
+    ingest_problems,
+    ingest_warnings,
+)
 from ayeops.offsite import objectstore_problems, offsite_problems
 from ayeops.portal.brand import brand_problems
 from ayeops.portal.graph import reference_findings
@@ -387,16 +393,44 @@ def check_remote_write(
     modules: dict[str, Module],
     renders: FleetRender | None = None,
 ) -> list[Finding]:
-    path = f"hosts.{host}.modules.metrics.remote_write"
+    base = f"hosts.{host}.modules.metrics"
     target = metrics.get("remote_write") or {}
     if metrics.get("role") == "agent" and not target:
-        return [Finding(path, "remote-write-target", "an agent needs remote_write")]
+        return [
+            Finding(f"{base}.remote_write", "remote-write-target", "an agent needs remote_write")
+        ]
+    renders = renders or FleetRender(manifest, modules)
+    findings = store_target(manifest, f"{base}.remote_write", target, renders)
+    mirror = metrics.get("mirror") or {}
+    if not mirror:
+        return findings
+    path = f"{base}.mirror"
+    if mirror.get("host") == host:
+        return [*findings, Finding(path, "remote-write-target", f"{host} is this host")]
+    if target and target_key(mirror) == target_key(target):
+        return [
+            *findings,
+            Finding(
+                path, "remote-write-target", "the mirror repeats remote_write: name another store"
+            ),
+        ]
+    return findings + store_target(manifest, path, mirror, renders)
+
+
+def target_key(target: dict[str, Any]) -> tuple[str, str]:
+    if "host" in target:
+        return "host", str(target["host"])
+    return "url", str(target.get("url"))
+
+
+def store_target(
+    manifest: Manifest, path: str, target: dict[str, Any], renders: FleetRender
+) -> list[Finding]:
     if "host" not in target:
         return []
     central = target["host"]
     if central not in manifest.hosts:
         return [Finding(path, "remote-write-target", f"unknown host {central!r}")]
-    renders = renders or FleetRender(manifest, modules)
     central_metrics = renders.settings(central).get("metrics") or {}
     problems = []
     if central_metrics.get("role") != "server":
@@ -486,6 +520,7 @@ def check_metrics_store(
     manifest: Manifest, modules: dict[str, Module], renders: FleetRender
 ) -> list[Finding]:
     findings = [Finding(*problem) for problem in budget_problems(manifest)]
+    findings += [Finding(*problem) for problem in ingest_problems(manifest)]
     drops = [
         (host, list(settings["metrics"]["drop"]))
         for host in sorted(manifest.hosts)
@@ -1156,7 +1191,8 @@ def check_warnings(
         return []
     day = today or today_in(manifest.timezone)
     problems = waiver_warnings(manifest, day) + datastore_warnings(manifest, compose_file_services)
-    problems += metrics_backup_warnings(manifest)
+    problems += metrics_backup_warnings(manifest) + ingest_warnings(manifest)
+    problems += autopilot_warnings(manifest)
     if modules is not None:
         problems += unused_warnings(manifest, modules)
     return sorted(Finding(*problem, severity="warning") for problem in problems)

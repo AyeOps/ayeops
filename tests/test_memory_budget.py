@@ -35,7 +35,7 @@ def test_memory_budget_percentage_is_configurable_per_host(
 
 
 def test_declared_host_reservations_count_towards_the_budget(data: dict[str, Any]) -> None:
-    data["hosts"]["central"]["reserved"] = {"php-fpm": "1g", "mysql": "4g"}
+    data["hosts"]["central"]["reserved"] = {"php-fpm": "1g", "mysql": "3g"}
     assert rules_hit(data) == set()
     data["hosts"]["central"]["reserved"]["mysql"] = "8g"
     assert rules_hit(data) == {"memory-budget"}
