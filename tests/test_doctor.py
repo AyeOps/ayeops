@@ -1327,6 +1327,32 @@ def test_the_script_asks_each_registry_with_the_deploy_login(tmp_path: Path) -> 
     assert registry_script(target, "plain", lost_env).get("configcompose") == ""
 
 
+@needs_sh
+def test_the_sops_check_and_the_registry_rows_share_one_script(tmp_path: Path) -> None:
+    env, _ = registry_env(tmp_path)
+    target = tmp_path / "edge"
+    target.mkdir()
+    key = tmp_path / "keys.txt"
+    script = doctor_script(target.as_posix(), "plain", [], True, [TOOL], True, PULLS)
+    assert script.splitlines()[:2] == [
+        f"set -- {target.as_posix()} plain {HELPER} timers,sops {TOOL}",
+        f"Y='ghcr.io={TOOL} quay.io=quay.io/acme/db:2'",
+    ]
+    done = subprocess.run(
+        ["sh", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=WAIT,
+        env={**env, "SOPS_AGE_KEY_FILE": key.as_posix()},
+    )
+    assert done.returncode == 0, done.stderr
+    found = parse_facts(done.stdout)
+    assert found.get("agekey") == f"absent {key.as_posix()}"
+    assert found.get("systemd") in ("yes", "no")
+    assert found.registries == {"ghcr.io": "none", "quay.io": "none"}
+
+
 def sops_target(**changes: Any) -> doctor_module.Target:
     spec: dict[str, Any] = {
         "host": "edge",

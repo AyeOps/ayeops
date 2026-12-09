@@ -282,6 +282,30 @@ def test_key_problems_name_required_keys_the_file_lacks_and_keys_nothing_reads()
     assert sopsfile.key_problems(["AYE_A", "AYE_B"], compose, "f") == ([], [])
 
 
+def test_key_problems_count_registry_credentials_as_required_and_read() -> None:
+    compose = 'a: "${AYE_A:?set AYE_A}"\nb: "${AYE_B:-}"\n'
+    logins = ["AYE_REGISTRY_U", "AYE_REGISTRY_T"]
+    missing, unused = sopsfile.key_problems(["AYE_A", "AYE_REGISTRY_U"], compose, "f", logins)
+    assert missing == [
+        "AYE_REGISTRY_T is a registry credential aye deploy logs in with and missing in f"
+    ]
+    assert unused == []
+    assert sopsfile.key_problems(["AYE_REGISTRY_U", "AYE_REGISTRY_T"], compose, "f") == (
+        ["AYE_A is required by the compose project and missing in f"],
+        [
+            "AYE_REGISTRY_T in f is referenced by no rendered file",
+            "AYE_REGISTRY_U in f is referenced by no rendered file",
+        ],
+    )
+    assert sopsfile.key_problems([], compose, "f", ["AYE_A", "AYE_B"]) == (
+        [
+            "AYE_A is required by the compose project and missing in f",
+            "AYE_B is a registry credential aye deploy logs in with and missing in f",
+        ],
+        [],
+    )
+
+
 def test_provider_problems_refuse_infisical_settings_only_with_sops() -> None:
     assert sopsfile.provider_problems({"url": "https://s.example", "expose": [8090]}) == []
     assert sopsfile.provider_problems({"provider": "sops"}) == []
@@ -576,6 +600,34 @@ def test_rules_name_required_keys_the_file_lacks_and_warn_on_unused_ones(tmp_pat
             "AYE_LEFTOVER in secrets/local.env is referenced by no rendered file",
         )
     ]
+
+
+def test_rules_require_the_registry_credentials_of_the_host_in_its_file(tmp_path: Path) -> None:
+    data = quickstart()
+    data["registries"] = {
+        "docker.io": {"user": "AYE_REGISTRY_HUB_USER", "token": "AYE_REGISTRY_HUB_TOKEN"}
+    }
+    host_secrets(tmp_path, {USER: "u", PASSWORD: "p", "AYE_REGISTRY_HUB_USER": "bot"})
+    assert rules_of(tmp_path, data) == [
+        (
+            "secrets-sops-keys",
+            "hosts.local.modules.secrets",
+            "AYE_REGISTRY_HUB_TOKEN is a registry credential aye deploy logs in with and missing"
+            " in secrets/local.env",
+        )
+    ]
+    assert warnings_of(tmp_path, data) == []
+    assert warnings_of(tmp_path, quickstart()) == [
+        (
+            "secrets-sops-unused",
+            "hosts.local.modules.secrets",
+            "AYE_REGISTRY_HUB_USER in secrets/local.env is referenced by no rendered file",
+        )
+    ]
+    keys = {USER: "u", PASSWORD: "p", "AYE_REGISTRY_HUB_USER": "b", "AYE_REGISTRY_HUB_TOKEN": "t"}
+    host_secrets(tmp_path, keys)
+    assert rules_of(tmp_path, data) == []
+    assert warnings_of(tmp_path, data) == []
 
 
 def test_rules_refuse_infisical_settings_with_sops(tmp_path: Path) -> None:

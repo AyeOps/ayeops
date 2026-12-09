@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 import yaml
 
+from ayeops import secrets
 from ayeops.logins import (
     GRANTS,
     Login,
@@ -273,6 +274,18 @@ def test_the_env_example_names_the_credential_keys_of_the_registries_a_host_pull
     assert sorted(set(central) - set(plain["central/.env.example"].splitlines())) == [
         "AYE_REGISTRY_QUAY_TOKEN=replace-me",
         "AYE_REGISTRY_QUAY_USER=replace-me",
+    ]
+
+
+def test_the_infisical_and_env_file_paths_require_the_credential_keys_like_any_variable() -> None:
+    manifest = manifest_from(declared({"quay.io": QUAY_KEYS}))
+    variables = secrets.host_variables(manifest, load_modules(), "central")
+    assert {"AYE_REGISTRY_QUAY_USER", "AYE_REGISTRY_QUAY_TOKEN"} <= set(variables)
+    assert "AYE_REGISTRY_QUAY_USER" not in secrets.host_variables(manifest, load_modules(), "edge")
+    plain = secrets.host_variables(manifest_from(example_data()), load_modules(), "central")
+    assert sorted(set(variables) - set(plain)) == [
+        "AYE_REGISTRY_QUAY_TOKEN",
+        "AYE_REGISTRY_QUAY_USER",
     ]
 
 

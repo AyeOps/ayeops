@@ -55,6 +55,9 @@ score = 85.5
 tests = ["tests/test_links.py"]
 score = 100.0
 
+[modules."src/ayeops/logins.py"]
+tests = ["tests/test_logins.py"]
+
 [modules."src/ayeops/metricstore.py"]
 tests = ["tests/test_metrics_store.py"]
 
