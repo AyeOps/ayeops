@@ -27,7 +27,7 @@ dead-man ping stops until a delivery is recorded again.
    alert swallows the drill. Is Grafana evaluating rules at all (the `AyeOps / Health`
    dashboard, `grafana_alerting_rule_evaluations_total`)?
 3. Start a drill by hand: `aye drill` next to the manifest prints the `curl` line that pushes
-   one sample of `ayeops_alert_drill_requested` into VictoriaMetrics; the rule fires within 2
+   one sample of `ayeops_alert_drill_requested` into VictoriaMetrics; the rule fires within 3
    minutes and the message should arrive. If the push fails, VictoriaMetrics is the problem.
 4. The reader itself: `docker compose logs grafana-reader` on the Grafana host; lines starting
    with `delivery:` name the HTTP status of the contact point request or a write error of the
