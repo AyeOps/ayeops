@@ -15,6 +15,7 @@ from typing import Any
 
 import yaml
 
+from ayeops import sopsfile
 from ayeops.backups import unit_files
 from ayeops.defaults import add_manifest
 from ayeops.deploy import (
@@ -125,12 +126,14 @@ def doctor_script(
     names: list[str],
     timers: bool = False,
     images: list[str] | None = None,
+    sops: bool = False,
 ) -> str:
+    features = [name for name, wanted in (("timers", timers), ("sops", sops)) if wanted]
     words = [
         directory,
         mode,
         HELPER,
-        "timers" if timers else "none",
+        ",".join(features) or "none",
         " ".join(images or []),
         *names,
     ]
@@ -144,9 +147,10 @@ def doctor_command(
     names: list[str],
     timers: bool = False,
     images: list[str] | None = None,
+    sops: bool = False,
 ) -> str:
     mode = "helper" if helper else "sudo" if sudo else "plain"
-    return remote(doctor_script(directory, mode, names, timers, images), sudo)
+    return remote(doctor_script(directory, mode, names, timers, images, sops), sudo)
 
 
 def version(text: str) -> str:
@@ -331,6 +335,29 @@ def timers_row(facts: Facts, target: Target, mode: str) -> tuple[str, str, str] 
     return "timers", OK, f"{target.timers} backup timer(s), systemctl present"
 
 
+def sops_rows(facts: Facts, target: Target) -> list[tuple[str, str, str]]:
+    if not target.sops:
+        return []
+    who = facts.get("user") or "the ssh user"
+    file = sopsfile.shown(target.host)
+    number = sopsfile.version_of(facts.get("sops"))
+    shown = ".".join(map(str, number or ()))
+    if facts.values.get("sops", "absent") == "absent":
+        rows = [("sops", FAIL, f"sops is not on PATH of {who}; aye secrets pull decrypts {file}")]
+    elif number is None:
+        rows = [("sops", WARN, "sops is on PATH but prints no version")]
+    elif number < sopsfile.MIN_VERSION:
+        rows = [("sops", FAIL, f"{shown}; aye secrets pull needs sops 3.9 or newer")]
+    else:
+        rows = [("sops", OK, shown)]
+    state, _, path = facts.get("agekey").partition(" ")
+    if state == "present":
+        rows.append(("age key", OK, f"{path} readable by {who}"))
+    else:
+        rows.append(("age key", WARN, f"no age key at {path or 'the default path'} for {who}"))
+    return rows
+
+
 def described(entry: Any) -> Any:
     descriptor = entry.get("Descriptor") if isinstance(entry, dict) else None
     return descriptor.get("platform") if isinstance(descriptor, dict) else None
@@ -414,6 +441,7 @@ class Target:
     sudo: bool = False
     helper: bool = False
     images: list[str] = field(default_factory=list)
+    sops: bool = False
 
 
 def probe(
@@ -426,7 +454,13 @@ def probe(
 ) -> list[Row]:
     mode = "helper" if helper else "sudo" if sudo else "plain"
     command = doctor_command(
-        target.directory, sudo, helper, target.names, bool(target.timers), target.images
+        target.directory,
+        sudo,
+        helper,
+        target.names,
+        bool(target.timers),
+        target.images,
+        target.sops,
     )
     before = clock()
     done = runner(["ssh", target.alias, command], None, timeout)
@@ -456,6 +490,7 @@ def probe(
     timers = timers_row(facts, target, mode)
     if timers is not None:
         checks.append(timers)
+    checks += sops_rows(facts, target)
     checks += image_rows(facts, target.images, target.arch)
     return [(target.host, check, status, detail) for check, status, detail in checks]
 
@@ -502,6 +537,7 @@ def targets(
                 reach.sudo,
                 reach.helper,
                 host_images(compose),
+                sopsfile.uses_sops(manifest.host_modules(host).get("secrets")),
             )
         )
     return found

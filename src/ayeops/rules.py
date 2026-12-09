@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ayeops import sopsfile
 from ayeops.alert_links import board_from, dashboard_problems
 from ayeops.autopilot import autopilot_problems
 from ayeops.backups import backups_problems, metrics_backup_problems, metrics_backup_warnings
@@ -260,7 +261,7 @@ def check_modules(
                 findings.append(Finding(where, "module-settings", error.message))
         settings = renders.settings(host)
         for name in sorted(settings):
-            for required, match in sorted(modules[name].requires.items()):
+            for required, match in sorted(modules[name].required(settings[name]).items()):
                 actual = settings.get(required)
                 if actual is None or any(actual.get(k) != v for k, v in match.items()):
                     wanted = f"{required} {match}" if match else required
@@ -1071,11 +1072,71 @@ def check_duties(manifest: Manifest, today: date | None = None) -> list[Finding]
     return [Finding(*problem) for problem in duty_problems(manifest, day)]
 
 
+def sops_hosts(manifest: Manifest, renders: FleetRender) -> list[str]:
+    return [
+        host
+        for host in sorted(manifest.hosts)
+        if sopsfile.uses_sops(renders.settings(host).get("secrets"))
+    ]
+
+
+def sops_keys(manifest: Manifest, host: str) -> tuple[list[str], list[str]]:
+    path = sopsfile.host_file(manifest.base_dir, host)
+    if not path.is_file():
+        return [], [
+            f"{sopsfile.shown(host)} does not exist next to the manifest; aye secrets gen"
+            f" --provider sops --host {host} creates it"
+        ]
+    try:
+        text = path.read_bytes().decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return [], [f"{sopsfile.shown(host)} is not UTF-8"]
+    problems = sopsfile.file_problems(text)
+    if problems:
+        return [], [f"{sopsfile.shown(host)}: {problem}" for problem in problems]
+    return sopsfile.encrypted_keys(text), []
+
+
+def check_sops(manifest: Manifest, renders: FleetRender) -> list[Finding]:
+    findings = []
+    for host in sorted(manifest.hosts):
+        path = f"hosts.{host}.modules.secrets"
+        overrides = manifest.host_modules(host).get("secrets") or {}
+        for message in sopsfile.provider_problems(overrides):
+            findings.append(Finding(path, "secrets-provider", message))
+    for host in sops_hosts(manifest, renders):
+        path = f"hosts.{host}.modules.secrets"
+        keys, problems = sops_keys(manifest, host)
+        findings += [Finding(path, "secrets-sops-file", message) for message in problems]
+        if problems:
+            continue
+        compose = json.dumps(renders.compose(host))
+        missing, _ = sopsfile.key_problems(keys, compose, sopsfile.shown(host))
+        findings += [Finding(path, "secrets-sops-keys", message) for message in missing]
+    return findings
+
+
+def sops_warnings(manifest: Manifest, modules: dict[str, Module]) -> list[tuple[str, str, str]]:
+    renders = FleetRender(manifest, modules)
+    problems = []
+    for host in sops_hosts(manifest, renders):
+        keys, broken = sops_keys(manifest, host)
+        if broken:
+            continue
+        compose = json.dumps(renders.compose(host))
+        _, unused = sopsfile.key_problems(keys, compose, sopsfile.shown(host))
+        problems += [
+            (f"hosts.{host}.modules.secrets", "secrets-sops-unused", message) for message in unused
+        ]
+    return problems
+
+
 def unused_warnings(manifest: Manifest, modules: dict[str, Module]) -> list[tuple[str, str, str]]:
     problems = unused_profiles(manifest.raw)
     if unknown_profiles(manifest.raw) or check_local_modules(manifest, modules):
         return problems
-    return problems + unused_problems(manifest, with_local_modules(manifest, modules))
+    known = with_local_modules(manifest, modules)
+    return problems + unused_problems(manifest, known) + sops_warnings(manifest, known)
 
 
 def check_warnings(
@@ -1123,6 +1184,7 @@ def check_manifest(
     findings += check_icons(manifest)
     findings += check_mail(manifest)
     findings += check_slack(manifest)
+    findings += check_sops(manifest, renders)
     findings += check_oncall(manifest)
     findings += check_timezones(manifest)
     findings += [Finding(*problem) for problem in incidents_problems(manifest)]

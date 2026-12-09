@@ -3103,11 +3103,13 @@ with its own machine identity and fetches its folder at deploy time with
 [`aye secrets pull`](#aye-secrets). The default provider is [Infisical](https://infisical.com)
 `v0.167.14` (`infisical/infisical`), with its own PostgreSQL `18.6-alpine3.24` and Valkey
 `9.2.0-alpine3.24`. Requires `metrics`, `node` and [`backups`](#backups) on the same host.
+With `provider: sops` there is no server at all: each host's `.env` is a SOPS-encrypted file
+in the manifest's repository, see [SOPS with age](#sops-with-age).
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `url` | required | the address people and hosts use, e.g. `https://secrets.ops.acme.example`; Infisical's `SITE_URL`, no path |
-| `provider` | `infisical` | the only provider so far, see [providers](#providers) |
+| `url` | required with Infisical | the address people and hosts use, e.g. `https://secrets.ops.acme.example`; Infisical's `SITE_URL`, no path |
+| `provider` | `infisical` | `infisical` or `sops`, see [providers](#providers); `sops` takes no other setting |
 | `backup_hour` | `3` | UTC hour from which the daily dump runs |
 | `backup_keep_days` | `14` | dumps older than this are deleted |
 | `google_login` | `false` | sign-in with Google; needs `AYE_SECRETS_GOOGLE_CLIENT_ID` and `AYE_SECRETS_GOOGLE_CLIENT_SECRET`, redirect URI `<url>/api/v1/sso/google`, see the [runbook](runbooks/infisical.md#google-sign-in) |
@@ -3199,16 +3201,118 @@ creating keys, and an audit log of who read what.
 | Infisical (default) | machine identity, Universal Auth with trusted IPs | one self-hosted service with a UI, folders, imports and an audit log for a small fleet |
 | OpenBao or HashiCorp Vault | AppRole on a KV v2 mount | you already run Vault, or need dynamic database credentials and leases |
 | 1Password | service account or Connect server | the team lives in 1Password and accepts a hosted dependency |
-| SOPS with age | an age key per host | no server at all: encrypted files in git, rotation is a commit |
+| SOPS with age (`provider: sops`) | an age key per host | no server at all: encrypted files in git, rotation is a commit; see [below](#sops-with-age) |
 
 Adding one is a branch in `compose.yaml.j2` keyed on `provider` and a class implementing
 `SecretsProvider` in `src/ayeops/secrets.py`; the CLI, the file format and the settings stay.
+
+### SOPS with age
+
+```yaml
+hosts:
+  edge:
+    modules:
+      secrets: {provider: sops}
+```
+
+On a host with `provider: sops` the module renders no container, volume, file, scrape job or
+dump, and needs neither `metrics`, `node` nor `backups`. What it adds is a promise that
+`aye check` holds: the host's `.env` lives in the manifest's repository, encrypted.
+
+**Layout.** One file per host, `secrets/<host>.env` next to the manifest, a
+[SOPS](https://getsops.io) dotenv file: the keys stay in plaintext, each value is
+`ENC[AES256_GCM,...]`, and the `sops_*` lines are SOPS's metadata (the data key encrypted to
+each age recipient, the MAC, the version). One file per host rather than per project, so each
+file is encrypted to its own host's age key and the operators' and to no other host: a host that
+leaks gives away its own `.env` and nothing more, the boundary an Infisical machine identity
+that reads one folder draws. Dotenv rather than YAML, because the file is the `.env` it becomes,
+one key per line, and a git diff names the keys that changed.
+
+The recipients come from `.sops.yaml` at the root of the repository; SOPS looks for it from its
+working directory upwards, and `aye` runs `sops` in `secrets/`:
+
+```yaml
+creation_rules:
+  - path_regex: (^|/)secrets/edge\.env$
+    age: age1edge...,age1alice...,age1bob...
+  - path_regex: (^|/)secrets/central\.env$
+    age: age1central...,age1alice...,age1bob...
+```
+
+Each host makes its key once with `age-keygen` from the [age](https://age-encryption.org)
+release, which prints the public key for its line in `.sops.yaml`:
+
+```sh
+install -d -m 700 ~/.config/sops/age
+age-keygen -o ~/.config/sops/age/keys.txt
+```
+
+SOPS finds the key there (`$XDG_CONFIG_HOME/sops/age/keys.txt` when that is set, on macOS
+`~/Library/Application Support/sops/age/keys.txt`), or through `SOPS_AGE_KEY_FILE`,
+`SOPS_AGE_KEY` or `SOPS_AGE_KEY_CMD`. After a change of recipients,
+`sops updatekeys secrets/<host>.env` re-encrypts the data key; rotation is a commit.
+
+**Where it decrypts: on the host.** `aye secrets pull --provider sops` runs where and when the
+Infisical pull runs, on the host right before compose reads `.env`, with the host's own key:
+
+```sh
+aye secrets pull --provider sops --file /srv/ops/secrets/edge.env -o /opt/ayeops/edge/.env || exit 1
+```
+
+That keeps the module's trust model: a host holds a credential that opens its own secrets and
+nothing else, and the machine that deploys never needs the values. Decrypting on the operator's
+machine would need a key that opens every host and would send plaintext over ssh. The
+ciphertext reaches the host however the repository does, a read-only checkout or a copy of the
+one file; it is safe to copy. `pull` runs
+`sops decrypt --input-type dotenv --output-type dotenv <file>` in the file's directory, reads
+the plaintext from its standard output into memory and writes `.env` exactly as it does from
+Infisical: sorted, bare or single-quoted, mode 600, one rename, nothing written on a failure.
+Exit code 128 of `sops` (no key of the machine opens the file) is reported with the places SOPS
+looks for one, 51 as a file changed without SOPS.
+
+**Creating and changing.** On the operator's machine, with `sops` and an age key among the
+file's recipients:
+
+```sh
+aye secrets gen --provider sops --manifest ops/ayeops.yaml --host edge
+aye secrets set AYE_TELEGRAM_BOT_TOKEN --provider sops --file ops/secrets/edge.env
+aye secrets push --provider sops --file ops/secrets/edge.env /srv/edge/.env
+```
+
+`gen` without `--file` writes `secrets/<host>.env` next to the manifest and creates `secrets/`.
+Each command decrypts the file into memory when it exists, adds its keys and pipes the whole
+plaintext on standard input to
+`sops encrypt --input-type dotenv --output-type dotenv --filename-override <file>`, which picks
+the recipients from the matching rule of `.sops.yaml`. Its output replaces the file, through a
+temporary file and one rename, only when it is a SOPS file whose every value is encrypted and
+that holds exactly the keys sent; otherwise nothing is written, so no plaintext lands in the
+repository. Listing the keys, which is all `gen` and `push` need to know what to keep, reads
+the plaintext key names and needs no key. `run` takes `--file` the same way. SOPS dotenv
+neither unquotes nor escapes: a value is stored as written, and one with a line break or a
+literal `\n` is refused, as `pull` refuses a line break in a `.env`. `--file` with Infisical
+and `--identity`, `--url`, `--project`, `--environment` or `--path` with SOPS exit 2.
+
+**Checks.** `aye check` reads the file without `sops` or a key: rule
+[`secrets-sops-file`](rules.md#host-and-module-rules) (it exists, is UTF-8 and every value is
+encrypted), `secrets-sops-keys` (every variable the host's compose requires is in it),
+`secrets-provider` (no Infisical setting with SOPS) and the warning `secrets-sops-unused` (a key
+no rendered file reads). `aye secrets gen` and `aye permissions` run despite the first two,
+since `gen` is what fixes them. On the host, [`aye doctor`](deploy.md#doctor) adds a `sops` and
+an `age key` row, and [`aye diff`](deploy.md#env-drift) compares the pulled `.env` like any
+other.
+
+**Binaries.** `sops` 3.9 or newer, the first with the `encrypt` and `decrypt` subcommands, on
+the operator's machine for `gen`, `set` and `push` and on the host for `pull`. SOPS reads age
+keys itself; the `age` binary is needed once per host, for `age-keygen`. AyeOps vendors neither:
+install them from the releases of getsops/sops and FiloSottile/age or from your distribution.
 
 ### aye secrets
 
 `aye secrets pull` signs in as a machine identity and writes one folder to a `.env`;
 `aye secrets push <.env>` imports an existing `.env` into a folder, for the migration. Both use
-the REST API with the standard library only, no provider CLI on the host.
+the REST API with the standard library only, no provider CLI on the host. With
+`--provider sops` and `--file <encrypted .env>` every command reads and writes that file
+instead, see [SOPS with age](#sops-with-age).
 
 | Variable | Flag | Meaning |
 |---|---|---|
@@ -3814,7 +3918,8 @@ renamed, so a scrape never reads half of it.
 `when`, a setting that must be true for the job to exist), and its dump container runs
 `pg_dump`, or `tar` of a snapshot for the metrics store, through the same wrapper, mounted from
 `backups/backup_run.sh`.
-So `secrets` and `errors` require `backups` on their host (`backups: {}` is enough), as does
+So `secrets` with Infisical and `errors` require `backups` on their host (`backups: {}` is
+enough), as does
 `metrics` with `backup: true` (rule `metrics-backup`), and their dumps report under the label
 of the module:
 
@@ -4328,6 +4433,8 @@ dashboards: [queue.json]
 files: []
 ```
 
+`requires_when`, a Jinja expression over `settings`, applies `requires` only while it holds, as
+the `secrets` module requires `backups` for Infisical and nothing for SOPS.
 `compose.yaml.j2` renders `services:` and `volumes:` with `settings`, `host`, `project` and
 `remote_write_url` in scope, `scrape.yaml.j2` renders a list of vmagent jobs. The renderer adds
 limits, platform, restart policy and labels exactly as for built-ins.

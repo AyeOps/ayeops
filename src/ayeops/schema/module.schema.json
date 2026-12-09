@@ -14,6 +14,7 @@
       "propertyNames": {"$ref": "#/$defs/name"},
       "additionalProperties": {"type": ["object", "null"]}
     },
+    "requires_when": {"type": "string", "minLength": 1},
     "defaults": {"type": ["object", "null"]},
     "settings_schema": {"type": "object"},
     "services": {

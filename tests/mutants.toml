@@ -118,6 +118,9 @@ score = 100.0
 tests = ["tests/test_sentinel_module.py"]
 score = 97.3
 
+[modules."src/ayeops/sopsfile.py"]
+tests = ["tests/test_sops.py"]
+
 [modules."src/ayeops/status_deploy.py"]
 tests = ["tests/test_status_deploy.py"]
 score = 74.3

@@ -878,7 +878,11 @@ def test_a_failing_command_fails_the_unit_and_reports_the_run(
 
 
 def test_the_built_in_dumps_are_declared_with_their_utc_hour(data: dict[str, Any]) -> None:
-    settings = {"secrets": {"backup_hour": 5}, "errors": {"backup_hour": 4}, "node": {}}
+    settings = {
+        "secrets": {"url": "https://secrets.acme.example", "backup_hour": 5},
+        "errors": {"backup_hour": 4},
+        "node": {},
+    }
     found = builtin_jobs(settings)
     assert found == [
         Job("errors", "0 4 * * *", "UTC", "2h", module="errors", service="glitchtip-backup"),
@@ -935,9 +939,15 @@ def test_a_built_in_dump_with_when_exists_only_while_its_setting_is_true() -> No
     assert builtin_jobs({"metrics": {"backup_hour": 3}}) == []
     assert builtin_jobs({"metrics": {"backup": True, "backup_hour": 3}}) == [METRICS_JOB]
     secrets = Job("secrets", "0 5 * * *", "UTC", "2h", module="secrets", service="infisical-backup")
-    later = {"metrics": {"backup": False, "backup_hour": 3}, "secrets": {"backup_hour": 5}}
+    later = {
+        "metrics": {"backup": False, "backup_hour": 3},
+        "secrets": {"url": "https://secrets.acme.example", "backup_hour": 5},
+    }
     assert builtin_jobs(later) == [secrets]
-    both = {"metrics": {"backup": True, "backup_hour": 3}, "secrets": {"backup_hour": 5}}
+    both = {
+        "metrics": {"backup": True, "backup_hour": 3},
+        "secrets": {"url": "https://secrets.acme.example", "backup_hour": 5},
+    }
     assert builtin_jobs(both) == [METRICS_JOB, secrets]
     assert job_ages([METRICS_JOB]) == {"metrics": 26 * HOUR}
 

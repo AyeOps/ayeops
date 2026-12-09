@@ -17,7 +17,7 @@ from typing import Any, Protocol
 
 import yaml
 
-from ayeops import __version__, secretkeys
+from ayeops import __version__, secretkeys, sopsfile
 from ayeops.defaults import UsageError, find_manifest
 from ayeops.local_modules import with_local_modules
 from ayeops.manifest import Manifest, load_manifest
@@ -209,7 +209,56 @@ class Infisical:
         )
 
 
-PROVIDERS: dict[str, Callable[[str], SecretsProvider]] = {"infisical": Infisical}
+class Sops:
+    def __init__(self, runner: sopsfile.Runner = sopsfile.sops_runner) -> None:
+        self.runner = runner
+
+    def login(self, client_id: str, client_secret: str) -> None:
+        return None
+
+    def _encrypted(self, path: Path) -> list[str]:
+        if not path.is_file():
+            raise FolderMissing(f"{path.as_posix()} does not exist")
+        return sopsfile.encrypted_keys(path.read_bytes().decode("utf-8-sig"))
+
+    def keys(self, scope: Scope) -> set[str]:
+        return set(self._encrypted(Path(scope.path)))
+
+    def read(self, scope: Scope) -> dict[str, str]:
+        path = Path(scope.path).resolve()
+        self._encrypted(path)
+        done = self.runner(sopsfile.decrypt_argv(path), None, path.parent)
+        if done.code != 0:
+            raise SecretsError(sopsfile.failure("decrypt", path, done))
+        return sopsfile.parse_plain(done.out)
+
+    def ensure_folder(self, scope: Scope) -> None:
+        Path(scope.path).parent.mkdir(exist_ok=True)
+
+    def create(self, scope: Scope, values: Mapping[str, str]) -> None:
+        current = self.read(scope) if Path(scope.path).is_file() else {}
+        self._write(Path(scope.path), {**current, **values})
+
+    def update(self, scope: Scope, key: str, value: str) -> None:
+        self._write(Path(scope.path), {**self.read(scope), key: value})
+
+    def _write(self, target: Path, values: Mapping[str, str]) -> None:
+        path = target.resolve()
+        plain = sopsfile.plain_text(values).encode()
+        done = self.runner(sopsfile.encrypt_argv(path), plain, path.parent)
+        if done.code != 0:
+            raise SecretsError(sopsfile.failure("encrypt", path, done))
+        if sopsfile.encrypted_keys(done.out) != sorted(values):
+            raise SecretsError(
+                f"sops encrypt {path.as_posix()}: the output lacks keys, not written"
+            )
+        write_private(path, done.out)
+
+
+PROVIDERS: dict[str, Callable[[str], SecretsProvider]] = {
+    "infisical": Infisical,
+    sopsfile.PROVIDER: lambda url: Sops(),
+}
 
 
 def _error_message(error: urllib.error.HTTPError) -> str:
@@ -342,6 +391,8 @@ def identity_from(
 
 
 def where(scope: Scope) -> str:
+    if not scope.environment:
+        return scope.path
     return f"{scope.environment}:{scope.path}"
 
 
@@ -432,7 +483,8 @@ def load_host(manifest_path: Path, host: str | None) -> tuple[Manifest, dict[str
     except yaml.YAMLError:
         raise SecretsError(f"{manifest_path} is not valid YAML, run aye check first") from None
     modules = with_local_modules(manifest, load_modules())
-    if check_manifest(manifest, modules):
+    findings = check_manifest(manifest, modules)
+    if [found for found in findings if found.rule not in sopsfile.GEN_FIXES]:
         raise SecretsError(f"{manifest_path} has errors, run aye check first")
     if host is None and len(manifest.hosts) == 1:
         host = next(iter(manifest.hosts))
@@ -526,6 +578,10 @@ def gen_local(args: argparse.Namespace) -> str:
             "--manifest generates what the catalog asks; drop KEY, --format and --bytes"
         )
     given = [flag for field, flag in PROVIDER_FLAGS.items() if getattr(args, field, None)]
+    if getattr(args, "file", None):
+        given.append("--file")
+    if getattr(args, "provider", None) == sopsfile.PROVIDER:
+        given.append("--provider sops")
     if given:
         raise SecretsError(
             f"--env-file writes a local file and talks to no provider; drop {', '.join(given)}"
@@ -668,6 +724,12 @@ def add_parser(commands: Any) -> None:
             "--path", "--folder", dest="path", help="folder, default AYE_SECRETS_PATH or /"
         )
         sub.add_argument("--provider", choices=sorted(PROVIDERS), default="infisical")
+        sub.add_argument(
+            "--file",
+            type=Path,
+            help="with --provider sops: the SOPS-encrypted .env, default secrets/<host>.env"
+            " next to the manifest for gen",
+        )
 
 
 def act(provider: SecretsProvider, identity: Identity, args: argparse.Namespace) -> str:
@@ -691,6 +753,34 @@ def act(provider: SecretsProvider, identity: Identity, args: argparse.Namespace)
     return store(provider, identity, args.key, reader, args.replace, check)
 
 
+def sops_identity(args: argparse.Namespace) -> Identity:
+    given = [flag for field, flag in PROVIDER_FLAGS.items() if getattr(args, field, None)]
+    if given:
+        raise SecretsError(
+            f"--provider sops reads a file and signs in nowhere; drop {', '.join(given)}"
+        )
+    path = args.file
+    if path is None:
+        if args.action != "gen" or args.key is not None:
+            raise SecretsError("--provider sops needs --file, the SOPS-encrypted .env")
+        try:
+            manifest_path = find_manifest(args.manifest)
+        except UsageError as error:
+            raise SecretsError(f"--provider sops needs --file or a manifest; {error}") from None
+        _, _, host = load_host(manifest_path, args.host)
+        path = sopsfile.host_file(manifest_path.parent, host)
+    return Identity("", "", "", Scope("", "", path.as_posix()))
+
+
+def identity_for(args: argparse.Namespace, environ: Mapping[str, str]) -> Identity:
+    if args.provider == sopsfile.PROVIDER:
+        return sops_identity(args)
+    if getattr(args, "file", None):
+        raise SecretsError("--file goes with --provider sops")
+    file_values = read_identity_file(args.identity) if args.identity else {}
+    return identity_from(args, environ, file_values)
+
+
 def run(
     args: argparse.Namespace,
     environ: Mapping[str, str] | None = None,
@@ -705,8 +795,7 @@ def run(
             print(f"secrets: {error}", file=sys.stderr)
             return 1
     try:
-        file_values = read_identity_file(args.identity) if args.identity else {}
-        identity = identity_from(args, environ, file_values)
+        identity = identity_for(args, environ)
     except (OSError, SecretsError) as error:
         print(f"secrets: {error}", file=sys.stderr)
         return 2
@@ -719,7 +808,7 @@ def run(
                 return 2
             return run_with(provider, identity, command, environ)
         message = act(provider, identity, args)
-    except (OSError, SecretsError, secretkeys.KeyProblem) as error:
+    except (OSError, SecretsError, secretkeys.KeyProblem, sopsfile.SopsError) as error:
         print(f"secrets: {error}", file=sys.stderr)
         return 1
     return report(message)

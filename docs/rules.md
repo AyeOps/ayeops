@@ -28,6 +28,7 @@ or an external kept while its last client moves, is work in progress, not a brok
 | `profile-used` | an entry of `profiles` is the `profile` of no host |
 | `external-used` | an entry of `externals` is named as `external:<name>` by no end of a flow, no `depends_on` and no `clients` entry |
 | `module-used`, `runbook-used` | a local module is enabled on no host, or a page in its `runbooks/` is the runbook of none of its alerts and linked from none, see [modules](modules.md#write-your-own-module) |
+| `secrets-sops-unused` | a key of a host's `secrets/<host>.env` is referenced by no rendered file of that host (`COMPOSE_*` keys excepted), as [`aye diff`](deploy.md#env-drift) calls a key of the live `.env` unused, see [SOPS with age](modules.md#sops-with-age) |
 
 ## Service rules
 
@@ -114,7 +115,10 @@ once, at the anchor. The same loader reads:
 | `module-path`, `module-spec`, `module-clash`, `module-files`, `image-pinned`, `alert-known` | local modules are well formed, see [modules](modules.md#write-your-own-module) |
 | `module-settings` | module settings match the module's schema |
 | `timezone` | the top-level `timezone` and every `timezone` in module settings is a known IANA zone |
-| `module-requires` | required modules run on the same host (`grafana` needs `metrics` as server; exporters need `metrics`; `auth` needs `ingress`) |
+| `module-requires` | required modules run on the same host (`grafana` needs `metrics` as server; exporters need `metrics`; `auth` needs `ingress`; `secrets` with Infisical needs `metrics`, `node` and `backups`, with `provider: sops` nothing) |
+| `secrets-provider` | a `secrets` with `provider: sops` sets none of the Infisical settings (`url`, `google_login`, `backup_hour`, `backup_keep_days`, `expose`); Infisical needs its `url` (rule `module-settings`) |
+| `secrets-sops-file` | a host with `secrets: {provider: sops}` has `secrets/<host>.env` next to the manifest, UTF-8, every line `KEY=value` (or a `#` comment), `sops_mac` and `sops_version` present and every value that is not `sops_*` metadata encrypted as `ENC[...]`, so no plaintext is committed, see [SOPS with age](modules.md#sops-with-age) |
+| `secrets-sops-keys` | that file holds every variable the host's compose project requires (`${KEY:?...}` or `${KEY?...}`), which `docker compose up` refuses to start without; read from the key names, which SOPS leaves in plaintext, so the check needs neither `sops` nor a key |
 | `grafana-single` | grafana runs on at most one host |
 | `delivery-single` | delivery runs on at most one host, so its recording rules are written once |
 | `grafana-dashboards` | the grafana `dashboards` directory holds `*.json` files, each valid JSON with a `uid` |

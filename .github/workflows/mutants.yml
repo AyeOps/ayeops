@@ -34,6 +34,7 @@ on:
       - "src/ayeops/render_index.py"
       - "src/ayeops/replication.py"
       - "src/ayeops/sentinel.py"
+      - "src/ayeops/sopsfile.py"
       - "src/ayeops/status_deploy.py"
       - "src/ayeops/strict.py"
       - "src/ayeops/texthygiene.py"
