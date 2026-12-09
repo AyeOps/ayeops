@@ -82,7 +82,8 @@ def test_ports_bind_to_localhost_unless_exposed(
     ports = {
         name: service.get("ports", []) for name, service in all_services(data, modules).items()
     }
-    assert ports["central/victoriametrics"] == ["10.8.0.1:8428:8428"]
+    assert ports["central/victoriametrics"] == []
+    assert ports["central/vmauth"] == ["10.8.0.1:8428:8428"]
     assert ports["central/loki"] == ["10.8.0.1:3100:3100"]
     assert ports["central/traefik"] == ["10.8.0.1:443:443", "10.8.0.1:80:80"]
     assert ports["central/grafana"] == ["127.0.0.1:3000:3000"]
@@ -92,7 +93,7 @@ def test_ports_bind_to_localhost_unless_exposed(
         for name, ps in ports.items()
         for p in ps
         if name
-        not in {"central/victoriametrics", "central/loki", "central/traefik", "central/garage"}
+        not in {"central/vmauth", "central/loki", "central/traefik", "central/garage"}
     ]
     assert others
     assert all(p.startswith("127.0.0.1:") for p in others)
@@ -290,6 +291,7 @@ def test_scrape_config_lists_the_enabled_exporters(modules: dict[str, Module]) -
     assert jobs["central"] == {
         "vmagent",
         "victoriametrics",
+        "vmauth",
         "alloy",
         "loki",
         "node",
