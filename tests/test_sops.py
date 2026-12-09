@@ -4,6 +4,7 @@ import copy
 import getpass
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import date
@@ -299,7 +300,7 @@ def python_sops(monkeypatch: pytest.MonkeyPatch) -> None:
     def which(name: str) -> str | None:
         return sys.executable if name == "sops" else None
 
-    monkeypatch.setattr(sopsfile.shutil, "which", which)
+    monkeypatch.setattr(shutil, "which", which)
 
 
 def test_the_runner_feeds_stdin_and_runs_in_the_given_directory(
@@ -332,12 +333,12 @@ def test_the_runner_replaces_bytes_that_are_not_utf8(
 def test_the_runner_reports_a_missing_binary_and_one_that_does_not_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sopsfile.shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
     assert sopsfile.sops_runner(["sops", "decrypt"], None, tmp_path) == Done(
         127, "", "sops is not on PATH"
     )
     gone = tmp_path / "gone"
-    monkeypatch.setattr(sopsfile.shutil, "which", lambda name: str(gone))
+    monkeypatch.setattr(shutil, "which", lambda name: str(gone))
     done = sopsfile.sops_runner(["sops", "decrypt"], None, tmp_path)
     with pytest.raises(OSError) as raised:
         subprocess.run([str(gone), "decrypt"], cwd=tmp_path, check=False)

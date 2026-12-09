@@ -233,7 +233,7 @@ def test_only_the_infisical_provider_requires_metrics_node_and_backups(
     modules: dict[str, Module],
 ) -> None:
     secrets = modules["secrets"]
-    wanted = {"metrics": {}, "node": {}, "backups": {}}
+    wanted: dict[str, dict[str, Any]] = {"metrics": {}, "node": {}, "backups": {}}
     assert secrets.required(secrets.settings({"url": URL})) == wanted
     assert secrets.required(secrets.settings({"provider": "sops"})) == {}
     assert modules["errors"].required({}) == modules["errors"].requires
