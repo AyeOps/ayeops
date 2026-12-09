@@ -1396,6 +1396,80 @@ groups:
     noDataState: OK
     title: Dashboards drawn in Grafana, not in the repository
     uid: aye-dashboards-unmanaged
+  - annotations:
+      runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-stale.md
+      summary: 'Grafana on {{ .Labels.host }} has delivered nothing to the {{ .Labels.receiver }} contact point for longer than its drill period: the alert drill did not arrive, so real alerts may not either'
+    condition: C
+    data:
+    - datasourceUid: victoriametrics
+      model:
+        expr: (time() - max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_last_success_timestamp_seconds) > bool max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_max_age_seconds)) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (time() - max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_last_success_timestamp_seconds) > bool max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_max_age_seconds))
+        instant: true
+        refId: A
+      refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+    - datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        expression: A
+        refId: C
+        type: threshold
+      refId: C
+      relativeTimeRange:
+        from: 0
+        to: 0
+    execErrState: Error
+    for: 1h
+    labels:
+      module: grafana
+      scope: '{{ if $$labels.group }}{{ $$labels.group }}{{ else if $$labels.host }}{{ $$labels.host }}{{ end }}'
+      severity: warning
+    noDataState: OK
+    title: No alert delivered within a drill period
+    uid: aye-alert-delivery-stale
+  - annotations:
+      runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-failing.md
+      summary: 'The last notification Grafana on {{ .Labels.host }} sent to the {{ .Labels.receiver }} contact point failed: alerts are not reaching the channel'
+    condition: C
+    data:
+    - datasourceUid: victoriametrics
+      model:
+        expr: (max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_last_attempt_ok) == bool 0) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_last_attempt_ok) == bool 0)
+        instant: true
+        refId: A
+      refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+    - datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        expression: A
+        refId: C
+        type: threshold
+      refId: C
+      relativeTimeRange:
+        from: 0
+        to: 0
+    execErrState: Error
+    for: 10m
+    labels:
+      module: grafana
+      scope: '{{ if $$labels.group }}{{ $$labels.group }}{{ else if $$labels.host }}{{ $$labels.host }}{{ end }}'
+      severity: critical
+    noDataState: OK
+    title: Grafana fails to deliver notifications
+    uid: aye-alert-delivery-failing
 - folder: AyeOps
   interval: 1m
   name: hygiene
@@ -4181,3 +4255,45 @@ groups:
     noDataState: OK
     title: A recurring duty is overdue
     uid: aye-duty-overdue
+- folder: AyeOps
+  interval: 1m
+  name: drill
+  orgId: 1
+  rules:
+  - annotations:
+      runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-drill.md
+      summary: 'A drill of the alert path, nothing is broken: this message shows that a rule in Grafana still reaches this channel. It runs the first Monday of every month at 10:00 UTC and when aye drill asks for one'
+    condition: C
+    data:
+    - datasourceUid: victoriametrics
+      model:
+        expr: max(label_replace((vector(time() - 381600) % 604800 < bool 600) * (day_of_month(vector(time())) <= bool 7), "trigger", "schedule", "", "") or label_replace(last_over_time(ayeops_alert_drill_requested[15m]) > bool 0, "trigger", "manual", "", ""))
+        instant: true
+        refId: A
+      refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+    - datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        expression: A
+        refId: C
+        type: threshold
+      refId: C
+      relativeTimeRange:
+        from: 0
+        to: 0
+    execErrState: Error
+    for: 1m
+    labels:
+      drill: 'true'
+      scope: '{{ if $$labels.group }}{{ $$labels.group }}{{ else if $$labels.host }}{{ $$labels.host }}{{ end }}'
+      severity: warning
+    noDataState: OK
+    title: Alert drill, nothing is broken
+    uid: aye-alert-drill

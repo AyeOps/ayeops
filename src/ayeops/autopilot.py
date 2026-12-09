@@ -29,7 +29,7 @@ RECEIVER = {
 }
 ROUTE = {
     "receiver": NAME,
-    "object_matchers": [["severity", "=~", SEVERITIES]],
+    "object_matchers": [["severity", "=~", SEVERITIES], ["drill", "!=", "true"]],
     "continue": True,
     "group_wait": "0s",
 }

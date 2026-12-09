@@ -19,6 +19,8 @@ from ayeops.baseline import is_baseline, rule_names, spec_problems
 from ayeops.checks import check_alerts, check_problems, service_checks, sql_baseline
 from ayeops.datastores import datastore_problems, datastore_warnings
 from ayeops.downtime import downtime_problems
+from ayeops.drill import ALERT as DRILL_ALERT
+from ayeops.drill import drill_problems, grafana_place, spec_of
 from ayeops.duties import ALERT as DUTY_ALERT
 from ayeops.duties import duty_problems
 from ayeops.grafana_reader import SERVICE as READER_SERVICE
@@ -465,6 +467,9 @@ def check_services(
         for alert in replication_alerts(manifest, name, service)
     ]
     duty_alerts = [DUTY_ALERT] if manifest.data.get("duties") else []
+    place = grafana_place(manifest)
+    if place is not None and spec_of(place[1]) is not None:
+        duty_alerts.append(DRILL_ALERT)
     for alert, count in sorted(Counter(module_alerts + service_alerts + duty_alerts).items()):
         if count > 1:
             findings.append(
@@ -1030,6 +1035,7 @@ def check_manifest(
     findings += [Finding(*problem) for problem in status_problems(manifest)]
     findings += [Finding(*problem) for problem in reporter_problems(manifest)]
     findings += [Finding(*problem) for problem in sentinel_problems(manifest)]
+    findings += [Finding(*problem) for problem in drill_problems(manifest)]
     findings += [Finding(*problem) for problem in link_problems(manifest)]
     findings += [Finding(*problem) for problem in autopilot_problems(manifest)]
     findings += [Finding(*problem) for problem in manifest_problems(manifest.raw)]

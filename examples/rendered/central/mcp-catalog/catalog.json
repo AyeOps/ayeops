@@ -66,6 +66,28 @@
       "summary": "{{ .Labels.provider }} spent today more than three times its median day of the last week",
       "title": "AI spend today far above the usual day"
     },
+    "alert-delivery-failing": {
+      "expr": "max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_last_attempt_ok) == bool 0",
+      "for": "10m",
+      "module": "grafana",
+      "name": "alert-delivery-failing",
+      "runbook": "alert-delivery-failing",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-failing.md",
+      "severity": "critical",
+      "summary": "The last notification Grafana on {{ .Labels.host }} sent to the {{ .Labels.receiver }} contact point failed: alerts are not reaching the channel",
+      "title": "Grafana fails to deliver notifications"
+    },
+    "alert-delivery-stale": {
+      "expr": "time() - max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_last_success_timestamp_seconds) > bool max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_max_age_seconds)",
+      "for": "1h",
+      "module": "grafana",
+      "name": "alert-delivery-stale",
+      "runbook": "alert-delivery-stale",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-stale.md",
+      "severity": "warning",
+      "summary": "Grafana on {{ .Labels.host }} has delivered nothing to the {{ .Labels.receiver }} contact point for longer than its drill period: the alert drill did not arrive, so real alerts may not either",
+      "title": "No alert delivered within a drill period"
+    },
     "autopilot-cap-reached": {
       "expr": "max by (host, project, group, cap) (ayeops_autopilot_cap_reached) == bool 1",
       "for": "0m",
@@ -1215,6 +1237,16 @@
       "text": "# AI spend today far above the usual day\n\nToday's cost of a provider (UTC day so far) is more than three times its median day over the\nseven days before, and above `spike_floor_usd` (default $1), so a few cents never page.\n\n## What to do\n\n1. `AyeOps / AI` → «Spend of the day so far by model»: which model, since when.\n2. «Tokens of the day so far by kind»: more output tokens means longer answers or more calls;\n   more uncached input with fewer cache reads means caching broke (a timestamp or a changing\n   field in the cached prefix).\n3. Find the caller by the API key or project in the provider console's usage page.\n4. If it is expected (a backfill, a batch), ignore it for today; the median adapts within a week.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/ai-spend-spike.md"
     },
+    "alert-delivery-failing": {
+      "name": "alert-delivery-failing",
+      "text": null,
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-failing.md"
+    },
+    "alert-delivery-stale": {
+      "name": "alert-delivery-stale",
+      "text": null,
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-stale.md"
+    },
     "autopilot-cap-reached": {
       "name": "autopilot-cap-reached",
       "text": "# Autopilot spend cap reached\n\nThe next autopilot run would cross one of its caps, so runs do not start until the cap resets.\nCritical alerts keep arriving in the ops channel and on-call as usual, without a diagnosis. Each\nalert that came in the meantime is in the journal as `\"status\":\"skipped\"` with\n`\"reason\":\"cap:<cap>\"`.\n\n| `cap` | Resets | Default |\n|---|---|---|\n| `hour` | an hour after the oldest of the last runs | 4 runs an hour (`runs_per_hour`) |\n| `day` | at midnight in `timezone` | 3 USD (`day_usd`) |\n| `night` | at the end of quiet hours | 2 USD for the whole night (`night_usd`) |\n\nA run is counted at `run_usd` when it starts and at its real cost when it ends, so a cap stops\nthe run that could cross it, not the one after. What to check:\n\n- An alert storm: many critical fingerprints at once. `ayeops_autopilot_runs_last_hour` and the\n  `alertname` of the skipped lines show which alert. Fix the storm; raising the cap only spends\n  more on the same answer.\n- Expensive runs: `cost_usd` per line of the journal. Opus runs (an alert of a service in\n  `critical_services`, or the same alert twice within a day) cost about twice as much.\n- A cap set too low for the fleet: raise `day_usd`, `night_usd` or `runs_per_hour` in the\n  manifest, `aye render`, deploy.\n\nThe monthly budget of the provider is the [ai-usage](../modules.md#ai-usage) module's, and its\n`ai-budget-80` alert covers the autopilot's spend together with everything else on that key.\n",
@@ -1957,9 +1989,11 @@
       "alerts": [
         "grafana-reader-failing",
         "dashboards-unmanaged",
+        "alert-delivery-stale",
+        "alert-delivery-failing",
         "target-down"
       ],
-      "description": "Keeps a Grafana service account with role Viewer and a token for it in the grafana-reader volume, so agents on the Grafana host read alert rules, silences, alerts and alert annotations without the admin password; checks the token every 5 minutes, writes a new one only when the file is missing or Grafana refuses it, counts the dashboards that no file provisions, and serves the result on 9137.",
+      "description": "Keeps a Grafana service account with role Viewer and a token for it in the grafana-reader volume, so agents on the Grafana host read alert rules, silences, alerts and alert annotations without the admin password; checks the token every 5 minutes, writes a new one only when the file is missing or Grafana refuses it, counts the dashboards that no file provisions, with an alert drill records when Grafana last delivered a notification to the contact point, and serves the result on 9137.",
       "host": "central",
       "id": "central/grafana-reader",
       "logs": "docker",
@@ -1968,7 +2002,10 @@
         "ayeops_grafana_reader_endpoint_ok",
         "ayeops_grafana_reader_last_success_timestamp_seconds",
         "ayeops_grafana_reader_rotations_total",
-        "ayeops_grafana_reader_dashboards_unmanaged"
+        "ayeops_grafana_reader_dashboards_unmanaged",
+        "ayeops_grafana_reader_delivery_last_success_timestamp_seconds",
+        "ayeops_grafana_reader_delivery_last_attempt_ok",
+        "ayeops_grafana_reader_delivery_max_age_seconds"
       ],
       "name": "grafana-reader",
       "source": "module grafana",

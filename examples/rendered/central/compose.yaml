@@ -183,7 +183,7 @@ services:
       timeout: 10s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: 35169f231980ccb0
+      io.ayeops.config-hash: eca2672d5b92a8be
       io.ayeops.module: autopilot
       io.ayeops.service: autopilot
     logging:
@@ -597,7 +597,7 @@ services:
       timeout: 5s
     image: grafana/grafana:13.2.7@sha256:9fd7619deb8923fc422f2183c3f82fc8dc2f668fd2b54b087336f597cfd92b0d
     labels:
-      io.ayeops.config-hash: 44990c452fb8c6cd
+      io.ayeops.config-hash: fb4c1e1bde73747b
       io.ayeops.module: grafana
       io.ayeops.service: grafana
     logging:
@@ -629,6 +629,9 @@ services:
     environment:
       AYE_GRAFANA_ADMIN_PASSWORD: ${AYE_GRAFANA_ADMIN_PASSWORD:?set AYE_GRAFANA_ADMIN_PASSWORD}
       AYE_GRAFANA_ADMIN_USER: ${AYE_GRAFANA_ADMIN_USER:?set AYE_GRAFANA_ADMIN_USER}
+      AYE_GRAFANA_READER_DELIVERY_FILE: /tmp/delivery.json
+      AYE_GRAFANA_READER_DELIVERY_MAX_AGE: '3110400'
+      AYE_GRAFANA_READER_DELIVERY_RECEIVER: telegram
       AYE_GRAFANA_READER_PORT: '9137'
       AYE_GRAFANA_READER_TOKEN_FILE: /tmp/token
       AYE_GRAFANA_URL: http://grafana:3000
@@ -646,7 +649,7 @@ services:
       timeout: 10s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: 036c48f8f09288f1
+      io.ayeops.config-hash: cdb709dbfd107d73
       io.ayeops.module: grafana
       io.ayeops.service: grafana-reader
     logging:
@@ -792,7 +795,7 @@ services:
       timeout: 5s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: 51f5a82aaf4d7c87
+      io.ayeops.config-hash: ebc1d87663432154
       io.ayeops.module: mcp
       io.ayeops.service: mcp-catalog
     logging:

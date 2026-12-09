@@ -8,6 +8,14 @@
       "severity": "critical",
       "title": "AI provider budget exceeded"
     },
+    "aye-alert-delivery-failing": {
+      "expr": "max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_last_attempt_ok) == bool 0",
+      "module": "grafana",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-failing.md",
+      "service": null,
+      "severity": "critical",
+      "title": "Grafana fails to deliver notifications"
+    },
     "aye-backup-missing": {
       "expr": "max by (host, project, group, backup) (time() - (max by (host, project, group, backup) (ayeops_backup_last_success_timestamp_seconds) or max by (host, project, group, backup) (ayeops_backup_declared_timestamp_seconds)) > bool on (host, project, group, backup) max by (host, project, group, backup) (ayeops_backup_max_age_seconds))",
       "module": "backups",
