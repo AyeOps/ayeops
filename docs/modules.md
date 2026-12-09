@@ -113,15 +113,19 @@ every one is published for `linux/amd64` and `linux/arm64`, which CI verifies.
 
 ## metrics
 
-VictoriaMetrics `v1.153.0` single-node and vmagent `v1.153.0`.
+VictoriaMetrics `v1.153.0` single-node, vmagent `v1.153.0` and, with `ingest_auth`, vmauth
+`v1.153.0`.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `role` | `server` | `server` runs storage and vmagent; `agent` runs only vmagent |
 | `retention` | `30d` | `-retentionPeriod` of storage |
 | `scrape_interval` | `30s` | global scrape interval of vmagent |
-| `queue_max` | `1GB` | on-disk buffer per remote_write URL while the target is unreachable |
-| `remote_write` | none | `{host: <name>}` or `{url: <url>}`; required for `agent` |
+| `queue_max` | `1GB` | on-disk buffer per remote_write URL while the target is unreachable; each target has its own |
+| `remote_write` | none | `{host: <name>}`, or `{url: <url>}` with `token_env: <VAR>` for a bearer token or `user` and `password_env: <VAR>` for basic auth; required for `agent`, see [two targets](#two-targets) |
+| `mirror` | none | a second target in the same forms, with its own queue, see [two targets](#two-targets) |
+| `ingest_auth` | `false` | `server` only: vmauth answers port `8428` and writes need a token, see [authenticated ingest](#authenticated-ingest) |
+| `without_auth` | none | the reason a `server` that exposes `8428` takes writes without `ingest_auth`, or `{reason, until}`; silences rule `metrics-ingest-auth`, see [waivers end](rules.md#waivers-end) |
 | `networks` | `[]` | existing docker networks vmagent joins besides its own, e.g. the default network of your application's compose project, so a scrape job reaches its services by name without a published port; declared `external`, so the application stack never depends on this one |
 | `backup` | `false` | `server` only: a daily snapshot archive of the store and a weekly restore test of it, see [backup of the store](#backup-of-the-store); needs [`backups`](#backups) on the host |
 | `backup_hour` | `2` | UTC hour from which the daily archive runs |
@@ -139,8 +143,10 @@ target exposes. Samples written straight to VictoriaMetrics (the reports of `aye
 GitHub importer, the recording rules of `delivery`) do not pass vmagent and keep their own
 labels; their `project` is the reporting project. With `remote_write: {host: central}` it
 writes to `http://<central address>:8428/api/v1/write`; the central host must run `role: server`
-and expose `8428` on a private `public_bind` address, since VictoriaMetrics has no
-authentication. A laptop that sleeps keeps its samples on disk and replays them on wake.
+and expose `8428` on a private `public_bind` address. VictoriaMetrics single-node has no
+authentication of its own, so without [`ingest_auth`](#authenticated-ingest) that private
+address is all that protects the store. A laptop that sleeps keeps its samples on disk and
+replays them on wake.
 
 While storage is out of reach, vmagent buffers to `/vmagent-data` up to `queue_max`, then drops
 the oldest blocks. With `-remoteWrite.inmemoryQueues=1` it sends freshly scraped samples ahead of
@@ -151,13 +157,109 @@ in the in-memory queue, a few hundred blocks, before they move to disk, so a har
 host loses them; `docker compose stop` writes them to disk first.
 
 Alerts: `target-down`; `metrics-shipping-backlog` (warning) when for 15 minutes the queue of a
-host holds more than 30 minutes of its own traffic, compressed bytes as
+target holds more than 30 minutes of its host's traffic, compressed bytes as
 `rate(vmagent_remotewrite_block_size_bytes_sum[1h])` measures them, or more than half of its
-room; `metrics-shipping-dropped` (critical) when in the last hour the full queue dropped blocks
-or storage rejected one with `400` or `409`. The queue's own gauges travel through the queue:
+room; `metrics-shipping-dropped` (critical) when in the last hour the full queue of a target
+dropped blocks or its store rejected one with `400` or `409`. Both fire per target, with the
+label `url` that vmagent gives the series of each queue: `1:secret-url` for `remote_write` (or
+the local store of a server), `2:secret-url` for the `mirror`; vmagent hides the URL itself,
+which may hold a key. The free room and the dropped blocks of a queue carry it as `name`, which
+the alerts copy to `url`. The queue's own gauges travel through the queue:
 while a host cannot reach storage at all, `host-down` fires and holds both back, and the drops
 of such an outage show once the host reports again. The store's own alerts,
 `metrics-store-budget` and `metrics-store-forecast`, are described below.
+
+### Authenticated ingest
+
+VictoriaMetrics single-node answers every request on `8428`: writes, queries, but also
+`/api/v1/admin/tsdb/delete_series`, `/snapshot/*` and `/internal/force_merge`. Its only switch,
+`-httpAuth.username` and `-httpAuth.password`, guards all of them with one password, so every
+reader (Grafana, the portal, the sentinel, the MCP hub, the backup, the scrape of its own
+`/metrics`) would need it, and so would every agent host, which could then delete as well as
+write. So a server with `ingest_auth: true` keeps VictoriaMetrics off the host's ports and puts
+vmauth `v1.153.0`, the proxy of the same project, on `8428` in front of it:
+
+```yaml
+metrics:
+  role: server
+  expose: [8428]
+  ingest_auth: true
+```
+
+| Service | Limit | Role |
+|---|---|---|
+| `vmauth` | 128 MiB, 0.5 CPU | listens on `8428` (published on `public_bind` when exposed, else `127.0.0.1`), its own `/health` and `/metrics` on `8426` inside the compose network only; read-only root, no capabilities; config `metrics/vmauth.yaml` |
+
+| Who | Credential | May reach |
+|---|---|---|
+| `agents` | `Authorization: Bearer <AYE_METRICS_INGEST_TOKEN>` | `/api/v1/write`: the vmagent of every agent, and of another server that mirrors here |
+| `reports` | `Authorization: Bearer <AYE_METRICS_REPORT_TOKEN>` | `/api/v1/import/prometheus`: [`aye report`](delivery.md#where-the-samples-go) and `ci/deploy.sh` from a runner on the private network |
+| anyone else, or a wrong token | none | `/health` (of VictoriaMetrics), the query API (`/api/v1/query`, `query_range`, `query_exemplars`, `series`, `labels`, `label/<name>/values`, `metadata`), `/api/v1/status/buildinfo`, `tsdb`, `top_queries`, `active_queries`, and `/vmui`: what the [sentinel](#sentinel) and a person at vmui read, as before |
+
+Everything else answers `401` on the network: a write without its token, deletes, snapshots,
+force merges, `/metrics` of the store. Reads stay as open as the private address makes them;
+a token of one role cannot use the path of the other. The services of the server's own compose
+project (vmagent, Grafana, the GitHub importer, the delivery recording rules, the backup)
+reach `victoriametrics:8428` inside the compose network as before and need no token, and so
+does vmui through an ingress route to `victoriametrics:8428`. On the host itself, the store's
+admin calls go through the container:
+`docker compose exec victoriametrics wget -qO- http://127.0.0.1:8428/snapshot/list`.
+
+The two tokens are generated values of the server (`aye secrets gen --manifest <file> --host
+<server>` writes them, 32 random bytes as hex) and reach vmauth through its environment; the
+rendered `metrics/vmauth.yaml` holds the placeholders `%{AYE_METRICS_INGEST_TOKEN}` and
+`%{AYE_METRICS_REPORT_TOKEN}`, which vmauth fills from it. A host whose `remote_write` or
+`mirror` names that server sends the token from its own `.env` as
+`AYE_METRICS_WRITE_TOKEN_<SERVER>` (the host name in capitals, `-` as `_`), a copy of the
+server's `AYE_METRICS_INGEST_TOKEN`: `-remoteWrite.bearerToken=${AYE_METRICS_WRITE_TOKEN_CENTRAL:?...}`
+in its compose file, which `aye secrets gen` lists as a value to set. The token is the same for
+every agent of one server: to rotate it, write the new value on the server and on its agents,
+then deploy the server and the agents; an agent with the old token gets `401`, keeps its samples
+in its queue and ships them once its token matches.
+
+`aye check` **warns** (rule `metrics-ingest-auth`) for a `role: server` that exposes `8428` on a
+`public_bind` that is not a loopback address without `ingest_auth`: anyone who reaches that
+address may write, delete and snapshot the store. `without_auth: <why>`, or
+`{reason, until}`, states the reason and silences the warning, a [waiver that ends](rules.md#waivers-end)
+like the others; `ingest_auth` on an `agent` fails the same rule. vmauth is scraped as job
+`vmauth`; `target-down` covers it, and while it is down the agents' queues grow
+(`metrics-shipping-backlog`).
+
+### Two targets
+
+`mirror` gives vmagent a second `-remoteWrite.url`: every sample, after the drop list, goes to
+both, each through its own on-disk queue of up to `queue_max` under
+`/vmagent-data/persistent-queue/<n>_<hash>`. vmagent pushes to the queues side by side, so a
+target that is down fills its own queue and the other one keeps shipping; vmagent would block
+only with `-remoteWrite.disableOnDiskQueue`, which the module never sets. A server mirrors its
+own vmagent (the local store stays the first target); an agent mirrors what it sends to its
+`remote_write`.
+
+```yaml
+metrics:
+  role: agent
+  remote_write: {host: central}
+  mirror:
+    url: https://prometheus.example.net/api/prom/push
+    user: "123456"
+    password_env: AYE_MIRROR_PASSWORD
+```
+
+The mirror is another AyeOps metrics server, `{host: <name>}` (with its token when that server
+has `ingest_auth`), or any store that takes the Prometheus remote_write protocol,
+`{url: <url>}`, with `token_env` naming the `.env` variable of a bearer token, or `user` and
+`password_env` for basic auth. vmagent takes one value per target for each credential flag, in
+the order of the URLs, and applies a lone value to every URL, so the module always writes one
+per target, empty for a target without it: a credential never reaches the other store. vmagent
+splits these values at commas, so a URL or user with a comma is refused by the schema, and a
+secret must not hold one. `aye check` refuses (rule `remote-write-target`) a mirror that names
+the host itself or repeats `remote_write`, and checks a `{host}` mirror like a `remote_write`
+host. The portal draws it as a second `write` edge.
+
+Only what passes the host's vmagent is mirrored: the reports of `aye report`, the GitHub
+importer and the recording rules of `delivery` write to the server's VictoriaMetrics directly
+and stay there. Grafana and the alerts read the server of the fleet, so the queue gauges of a
+mirror reach them like every other sample of the host, through the first target.
 
 ### Store budget and drop list
 
@@ -221,8 +323,10 @@ or a `metric` alone becomes `action: drop` on `__name__`, an entry with labels b
 
 - on `role: server`, VictoriaMetrics reads it with `-relabelConfig` and applies it to every
   sample it ingests: from every host's vmagent, from `aye report` and from the GitHub importer;
-- on `role: agent`, its vmagent reads it with `-remoteWrite.relabelConfig` and drops before it
-  ships, which also spares the link and the queue.
+- on `role: agent`, and on a server whose vmagent also writes elsewhere (a `remote_write` or a
+  `mirror`), its vmagent reads it with `-remoteWrite.relabelConfig` and drops before it ships,
+  which also spares the link and the queues; the flag applies to every target, so both
+  targets of a [mirror](#two-targets) receive the same series.
 
 A server's list therefore covers the whole fleet; an agent's covers what it ships. A series
 dropped never existed for the store: what it held before stays until retention ends. Dropping

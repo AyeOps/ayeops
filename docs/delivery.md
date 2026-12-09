@@ -53,7 +53,10 @@ branch coverage is on; `aye report` reports the two apart.
 VictoriaMetrics and Loki have no authentication of their own, so the private network is the
 allowlist: both ports are exposed only on the `public_bind` address of the host, which is on
 the private network. A URL with `user:password@` sends basic auth and `AYE_METRICS_TOKEN` or
-`AYE_LOGS_TOKEN` a bearer token, for storage behind an authenticating proxy.
+`AYE_LOGS_TOKEN` a bearer token, for storage behind an authenticating proxy. A metrics server
+with [`ingest_auth: true`](modules.md#authenticated-ingest) is such a store: set
+`AYE_METRICS_TOKEN` of the runner to the server's `AYE_METRICS_REPORT_TOKEN`, which may import
+and nothing else.
 
 The artifact importer does not trust the artifact: it keeps only lines of `aye_*` series with a
 timestamp from the last `lookback_hours` (up to an hour ahead), sets `repo` to the repository it
