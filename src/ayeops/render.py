@@ -28,6 +28,8 @@ from ayeops.checks import baseline_sources, checks_context, service_alerts
 from ayeops.dashboards import build, localize, requirement_met
 from ayeops.datastores import job_rpos, offsite_max_age
 from ayeops.downtime import Downtime
+from ayeops.drill import LABEL as DRILL_LABEL
+from ayeops.drill import alert_drill_context, drill_alert, spec_of
 from ayeops.duties import SCOPE as DUTY_SCOPE
 from ayeops.duties import overdue_alert, runbook_annotation
 from ayeops.eol import tracked as eol_tracked
@@ -420,6 +422,7 @@ def host_context(
         "mcp": mcp_context(manifest, host, all_settings.get("mcp")),
         "autopilot": autopilot_context(manifest, host, all_settings),
         "grafana_reader": grafana_reader.context(reader and "grafana" in all_settings),
+        "alert_drill": alert_drill_context(all_settings.get("grafana"), manifest.contact),
     }
 
 
@@ -449,7 +452,7 @@ def host_render(
     settings: dict[str, Any] | None = None,
 ) -> HostRender:
     all_settings = host_settings(manifest, host, modules) if settings is None else settings
-    reader = grafana_reader.consumed(all_settings, modules)
+    reader = grafana_reader.wanted(all_settings, modules)
     return HostRender(all_settings, host_context(manifest, host, all_settings, reader))
 
 
@@ -832,7 +835,7 @@ def held_module_alert(
 
 def reader_rendered(manifest: Manifest, modules: dict[str, Module]) -> bool:
     return any(
-        "grafana" in names and grafana_reader.consumed(names, modules)
+        "grafana" in names and grafana_reader.wanted(names, modules)
         for names in (manifest.host_modules(host) for host in manifest.hosts)
     )
 
@@ -939,6 +942,14 @@ def grafana_rules(
         rule["annotations"]["runbook_url"] = escape_provisioning(runbook_annotation(manifest))
         groups.append(
             {"orgId": 1, "name": "duties", "folder": FOLDER, "interval": "1m", "rules": [rule]}
+        )
+    drill = spec_of((grafana_host(manifest, modules) or {}).get("grafana"))
+    if drill is not None:
+        rule = grafana_rule(
+            drill_alert(drill), MODULE_RUNBOOK_BASE, {DRILL_LABEL: "true"}, ("OK", "Error")
+        )
+        groups.append(
+            {"orgId": 1, "name": "drill", "folder": FOLDER, "interval": "1m", "rules": [rule]}
         )
     return {"apiVersion": 1, "groups": groups}
 

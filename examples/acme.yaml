@@ -60,6 +60,8 @@ hosts:
       grafana:
         root_url: https://grafana.ops.acme.example
         dashboards: dashboards
+        drill:
+          at: "10:00"
         datasources:
           - name: Acme orders
             uid: acme-orders

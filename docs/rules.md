@@ -43,7 +43,7 @@ or an external kept while its last client moves, is work in progress, not a brok
 | `cloud-limit` | each cloud dependency has `limit` and `on_exceed` | free tiers and quotas end in throttling or bills; both should be known before they happen |
 | `service-provided` | a module, a compose file or a declared unit on the service's host provides it | dead entries make the catalog lie |
 | `alert-dashboard` | an alert's `dashboard` names a dashboard uid, and a panel id, that a module or project dashboard has | a link to a dashboard that does not exist sends whoever is paged to an empty page |
-| `alert-unique` | alert names are unique across modules and services, and none is `duty-overdue` while the manifest has [duties](manifest.md#duties) | the name is the rule uid |
+| `alert-unique` | alert names are unique across modules and services, and none is `duty-overdue` while the manifest has [duties](manifest.md#duties), nor `alert-drill` while grafana has a [drill](modules.md#alert-drill) | the name is the rule uid |
 | `baseline-skip`, `baseline-quiet`, `baseline-empty` | a [baseline alert](modules.md#flow-baselines) skips only on labels of its series (`by`, with `host` also `project` and `group`), has no quiet window that starts where it ends, and counts empty answers only on a counter; a skip is a [waiver](#waivers-end) | an opt-out on a label the rule never groups by, or an empty window, matches nothing and looks like it works |
 | `alert-filter-nodata` | an alert whose no data counts as firing (every service alert, and a module alert with `no_data: alerting`) does not filter at the top level: `> 120` must be `> bool 120`, unless an `or` branch always returns a series | a filtering comparison returns no series while healthy, so with no data as firing the alert fires exactly when everything is fine; `bool` yields 0 or 1 and keeps the series |
 | `service-cost` | a [`cost`](manifest.md#cost) has one of `monthly_revenue` and `value_query`, not both; a `monthly_revenue` above 0; a `value_query` that parses as PromQL; its shape (an object, a number, a non-empty string) is checked by the `schema` | two prices for one minute, a price of 0 or less, or a query VictoriaMetrics refuses would put money on the dashboards that nobody can trust, or none at all, without a word |
@@ -53,7 +53,8 @@ The built-in modules are held to the same rules: every service a module can run 
 entry with a description, metrics, alerts, a log source and a status mark, and every built-in
 alert has a page under [runbooks](runbooks/). Tests enforce both, and the other direction too:
 every page under runbooks is named after an alert of a built-in module (or the sentinel's
-`sentinel-central-down`, or `duty-overdue` of the [duties](manifest.md#duties)), or is one of the few operating pages of a module (`glitchtip`,
+`sentinel-central-down`, `duty-overdue` of the [duties](manifest.md#duties), or `alert-drill` of the
+[alert drill](modules.md#alert-drill)), or is one of the few operating pages of a module (`glitchtip`,
 `infisical`, `oauth2-proxy`, `offsite`, `offsite-append-only`, `flow-baseline`), listed in
 `tests/test_unused.py` and linked from [modules](modules.md). Tests also read every built-in
 alert expression: each metric must be produced by a captured exporter, a module script or a
@@ -120,6 +121,7 @@ once, at the anchor. The same loader reads:
 | `grafana-dashboard-uid` | a project dashboard uid is used once, and not by a module dashboard |
 | `grafana-datasource` | every datasource a project dashboard names is declared in `datasources`, is `victoriametrics`, a Grafana built-in or a `${variable}` |
 | `grafana-datasource-unique` | datasource uids and names are unique and leave `victoriametrics` / `VictoriaMetrics` to the module |
+| `alert-drill` | a grafana [`drill`](modules.md#alert-drill) has a contact point to deliver to: `alerting.contact` is not `none` |
 | `grafana-reader-mount` | a service whose catalog entry says `grafana_reader: true` runs on the grafana host, mounts `grafana-reader:/run/grafana-reader:ro`, sets `AYE_GRAFANA_READER_TOKEN_FILE=/run/grafana-reader/token`, adds group `10470` and waits for `grafana-reader` to be healthy; no other service mounts that volume, see [grafana-reader](modules.md#grafana-reader) |
 | `remote-write-target` | an agent has `remote_write`; a target host exists, runs a metrics server, exposes `8428` and has an `address` |
 | `logs-push-target` | a logs agent has `push`; a target host exists, runs a logs server, exposes `3100` and has an `address` |

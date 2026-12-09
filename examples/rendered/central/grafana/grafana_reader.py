@@ -11,6 +11,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,8 @@ ENDPOINTS = {
 }
 FILTERED = ("rules", "annotations")
 SEARCH_LIMIT = 5000
+RECEIVERS = "/api/alertmanager/grafana/config/api/v1/receivers"
+NEVER_YEAR = 1970
 
 Http = Callable[[urllib.request.Request, float], tuple[int, bytes]]
 Clock = Callable[[], float]
@@ -55,6 +58,19 @@ class Report:
     checked: float
 
 
+@dataclass(frozen=True)
+class Delivery:
+    receiver: str
+    max_age: int
+    path: Path
+
+
+@dataclass(frozen=True)
+class Record:
+    since: float
+    delivered: float | None = None
+
+
 @dataclass
 class State:
     report: Report = field(default_factory=lambda: Report(False, {}, "not checked yet", 0.0))
@@ -63,6 +79,9 @@ class State:
     ready: bool = False
     unmanaged: int | None = None
     dashboards_error: str = ""
+    record: Record | None = None
+    attempt_ok: bool | None = None
+    delivery_error: str = ""
 
 
 def basic(user: str, password: str) -> str:
@@ -181,6 +200,55 @@ def count_unmanaged(grafana: Grafana, admin: str) -> int:
     return count
 
 
+def attempt_time(text: Any) -> float | None:
+    try:
+        moment = datetime.fromisoformat(str(text))
+    except ValueError:
+        return None
+    if moment.tzinfo is None or moment.year < NEVER_YEAR:
+        return None
+    return moment.timestamp()
+
+
+def attempts(data: Any, receiver: str) -> list[tuple[float, bool]]:
+    found: list[tuple[float, bool]] = []
+    for entry in data:
+        if entry.get("name") != receiver:
+            continue
+        for integration in entry.get("integrations") or []:
+            moment = attempt_time(integration.get("lastNotifyAttempt"))
+            if moment is not None:
+                found.append((moment, not integration.get("lastNotifyAttemptError")))
+    return found
+
+
+def last_attempt_ok(found: list[tuple[float, bool]]) -> bool | None:
+    if not found:
+        return None
+    return max(found)[1]
+
+
+def delivered(record: Record, found: list[tuple[float, bool]]) -> Record:
+    times = [moment for moment, ok in found if ok]
+    if record.delivered is not None:
+        times.append(record.delivered)
+    return Record(record.since, max(times) if times else None)
+
+
+def read_record(path: Path, now: float) -> Record:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        since = float(data["since"])
+        last = data.get("delivered")
+        return Record(since, None if last is None else float(last))
+    except (OSError, ValueError, KeyError, TypeError):
+        return Record(now)
+
+
+def record_text(record: Record) -> str:
+    return json.dumps({"since": record.since, "delivered": record.delivered}, sort_keys=True)
+
+
 def find_account(grafana: Grafana, admin: str, name: str) -> dict[str, Any] | None:
     query = urllib.parse.urlencode({"query": name, "perpage": 100})
     found = grafana.admin("GET", f"/api/serviceaccounts/search?{query}", admin)
@@ -250,6 +318,7 @@ class Reconciler:
     name: str = ACCOUNT
     state: State = field(default_factory=State)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    delivery: Delivery | None = None
 
     def check(self) -> tuple[dict[str, bool], str, bool]:
         account = ensure_account(self.grafana, self.admin, self.name)
@@ -284,7 +353,35 @@ class Reconciler:
         if report.error != previous.error:
             log(report.error if report.error else "the reader token reads every endpoint")
         self.count_dashboards()
+        self.check_delivery(now)
         return report
+
+    def check_delivery(self, now: float) -> None:
+        if self.delivery is None:
+            return
+        with self.lock:
+            record = self.state.record
+        if record is None:
+            record = read_record(self.delivery.path, now)
+        try:
+            answer = self.grafana.admin("GET", RECEIVERS, self.admin)
+            found: list[tuple[float, bool]] | None = attempts(answer, self.delivery.receiver)
+            problem = ""
+        except (GrafanaError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            found, problem = None, str(error) or type(error).__name__
+        latest = delivered(record, found or [])
+        if latest != record or not self.delivery.path.exists():
+            try:
+                self.writer(self.delivery.path, record_text(latest))
+            except OSError as error:
+                problem = problem or f"cannot write {self.delivery.path}: {error}"
+        with self.lock:
+            previous = self.state.delivery_error
+            self.state.record = latest
+            self.state.attempt_ok = None if found is None else last_attempt_ok(found)
+            self.state.delivery_error = problem
+        if problem != previous:
+            log(f"delivery: {problem}" if problem else "delivery: read again")
 
     def count_dashboards(self) -> None:
         try:
@@ -306,15 +403,32 @@ class Reconciler:
                 self.state.last_success,
                 self.state.rotations,
                 unmanaged=self.state.unmanaged,
+                record=self.state.record,
+                attempt_ok=self.state.attempt_ok,
             )
-        return metrics_text(state)
+        return metrics_text(state, self.delivery)
 
     def ready(self) -> bool:
         with self.lock:
             return self.state.ready
 
 
-def metrics_text(state: State) -> str:
+def delivery_lines(state: State, delivery: Delivery | None) -> list[str]:
+    if delivery is None or state.record is None:
+        return []
+    labels = f'{{receiver="{delivery.receiver}"}}'
+    record = state.record
+    last = record.since if record.delivered is None else record.delivered
+    lines = [
+        f"{PREFIX}delivery_max_age_seconds{labels} {delivery.max_age}",
+        f"{PREFIX}delivery_last_success_timestamp_seconds{labels} {int(last)}",
+    ]
+    if state.attempt_ok is not None:
+        lines.append(f"{PREFIX}delivery_last_attempt_ok{labels} {int(state.attempt_ok)}")
+    return lines
+
+
+def metrics_text(state: State, delivery: Delivery | None = None) -> str:
     report = state.report
     lines = [f"{PREFIX}ok {int(report.ok)}"]
     for endpoint in ENDPOINTS:
@@ -325,6 +439,7 @@ def metrics_text(state: State) -> str:
         lines.append(f"{PREFIX}last_success_timestamp_seconds {int(state.last_success)}")
     if state.unmanaged is not None:
         lines.append(f"{PREFIX}dashboards_unmanaged {state.unmanaged}")
+    lines += delivery_lines(state, delivery)
     return "".join(f"{line}\n" for line in lines)
 
 
@@ -358,7 +473,16 @@ def from_env(environ: Mapping[str, str], http: Http = urlopen_http) -> Reconcile
     grafana = Grafana(environ.get("AYE_GRAFANA_URL", "http://grafana:3000").rstrip("/"), http)
     admin = basic(environ["AYE_GRAFANA_ADMIN_USER"], environ["AYE_GRAFANA_ADMIN_PASSWORD"])
     path = Path(environ.get("AYE_GRAFANA_READER_TOKEN_FILE", "/tmp/token"))
-    return Reconciler(grafana, admin, path)
+    return Reconciler(grafana, admin, path, delivery=delivery_from(environ))
+
+
+def delivery_from(environ: Mapping[str, str]) -> Delivery | None:
+    receiver = environ.get("AYE_GRAFANA_READER_DELIVERY_RECEIVER", "")
+    if not receiver:
+        return None
+    max_age = int(environ["AYE_GRAFANA_READER_DELIVERY_MAX_AGE"])
+    path = Path(environ.get("AYE_GRAFANA_READER_DELIVERY_FILE", "/tmp/delivery.json"))
+    return Delivery(receiver, max_age, path)
 
 
 def main(environ: Mapping[str, str] = os.environ) -> None:

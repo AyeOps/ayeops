@@ -94,6 +94,11 @@ services:
       AYE_GRAFANA_ADMIN_PASSWORD: "${AYE_GRAFANA_ADMIN_PASSWORD:?set AYE_GRAFANA_ADMIN_PASSWORD}"
       AYE_GRAFANA_READER_TOKEN_FILE: /tmp/token
       AYE_GRAFANA_READER_PORT: "9137"
+{% if alert_drill %}
+      AYE_GRAFANA_READER_DELIVERY_RECEIVER: {{ alert_drill.receiver | tojson }}
+      AYE_GRAFANA_READER_DELIVERY_MAX_AGE: {{ alert_drill.max_age | string | tojson }}
+      AYE_GRAFANA_READER_DELIVERY_FILE: {{ alert_drill.file | tojson }}
+{% endif %}
     volumes:
       - "./grafana/grafana_reader.py:/app/grafana_reader.py:ro"
       - {{ (grafana_reader.volume_name ~ ":/tmp") | tojson }}

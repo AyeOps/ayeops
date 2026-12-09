@@ -49,6 +49,8 @@ class FakeGrafana:
         self.down = False
         self.dashboards: dict[str, Any] = {}
         self.dashboard_status = 200
+        self.receivers: list[dict[str, Any]] = []
+        self.receivers_status = 200
         self.calls: list[tuple[str, str]] = []
 
     def new_id(self) -> int:
@@ -100,6 +102,8 @@ class FakeGrafana:
             meta = {"provisioned": self.dashboards[uid]}
             board: dict[str, Any] = {"meta": meta, "dashboard": {"uid": uid}}
             return self.dashboard_status, json.dumps(board).encode()
+        if path == reader.RECEIVERS:
+            return self.receivers_status, json.dumps(self.receivers).encode()
         if path == "/api/serviceaccounts/search":
             name = urllib.parse.parse_qs(query)["query"][0]
             found = [a for a in self.accounts.values() if name in a["name"]]
@@ -478,6 +482,7 @@ def without_consumers(data: dict[str, Any]) -> dict[str, Any]:
     for name in ("status", "incidents", "mcp"):
         modules.pop(name, None)
     modules["ingress"]["routes"].pop("hub", None)
+    modules["grafana"].pop("drill", None)
     return data
 
 
@@ -524,3 +529,228 @@ def test_a_consumer_on_another_host_does_not_render_the_reader(
     data = consumer(tmp_path, without_consumers(data), host="edge")
     assert set(reader_parts(data, modules).values()) == {False}
     assert "grafana-reader-mount" in rules_hit(data)
+
+
+NEVER = "0001-01-01T00:00:00.000Z"
+AT_1 = "2026-12-07T10:00:31.123Z"
+AT_2 = "2026-12-07T10:15:02.000Z"
+T_1 = 1796637631.123
+T_2 = 1796638502.0
+SUCCESS = 'delivery_last_success_timestamp_seconds{receiver="telegram"}'
+ATTEMPT = 'delivery_last_attempt_ok{receiver="telegram"}'
+
+
+def receiver(name: str, *integrations: tuple[str, str]) -> dict[str, Any]:
+    return {
+        "active": True,
+        "name": name,
+        "integrations": [
+            {
+                "lastNotifyAttempt": moment,
+                "lastNotifyAttemptDuration": "0s",
+                "lastNotifyAttemptError": error,
+                "name": "telegram",
+                "sendResolved": True,
+            }
+            for moment, error in integrations
+        ],
+    }
+
+
+def test_an_attempt_time_is_read_from_grafanas_iso_format() -> None:
+    assert reader.attempt_time(AT_1) == T_1
+    assert reader.attempt_time("2026-12-07T12:00:31.123+02:00") == T_1
+    assert reader.attempt_time("1970-01-01T00:00:00Z") == 0.0
+
+
+@pytest.mark.parametrize("text", [NEVER, "1969-12-31T23:59:59Z", "2026-12-07T10:00:31", "", None])
+def test_no_attempt_yet_or_a_time_without_zone_is_no_attempt(text: Any) -> None:
+    assert reader.attempt_time(text) is None
+
+
+def test_attempts_of_the_contact_point_only() -> None:
+    data = [
+        receiver("autopilot", (AT_2, "")),
+        receiver("telegram", (AT_1, ""), (NEVER, ""), (AT_2, "401 Unauthorized")),
+        {"name": "empty"},
+    ]
+    assert reader.attempts(data, "telegram") == [(T_1, True), (T_2, False)]
+    assert reader.attempts(data, "empty") == []
+    assert reader.attempts(data, "slack") == []
+
+
+def test_the_newest_attempt_decides_whether_delivery_works() -> None:
+    assert reader.last_attempt_ok([]) is None
+    assert reader.last_attempt_ok([(T_1, True), (T_2, False)]) is False
+    assert reader.last_attempt_ok([(T_2, True), (T_1, False)]) is True
+
+
+def test_the_record_keeps_the_newest_successful_delivery() -> None:
+    start = reader.Record(100.0)
+    assert reader.delivered(start, []) == reader.Record(100.0, None)
+    assert reader.delivered(start, [(T_1, True), (T_2, False)]) == reader.Record(100.0, T_1)
+    known = reader.Record(100.0, T_2)
+    assert reader.delivered(known, [(T_1, True)]) == known
+    assert reader.delivered(reader.Record(100.0, T_1), [(T_2, True)]) == reader.Record(100.0, T_2)
+
+
+def test_the_record_survives_a_restart_in_its_file(tmp_path: Path) -> None:
+    path = tmp_path / "delivery.json"
+    assert reader.read_record(path, 50.0) == reader.Record(50.0)
+    path.write_text(reader.record_text(reader.Record(10.0, T_1)), encoding="utf-8")
+    assert json.loads(path.read_text(encoding="utf-8")) == {"since": 10.0, "delivered": T_1}
+    assert reader.read_record(path, 50.0) == reader.Record(10.0, T_1)
+    path.write_text(reader.record_text(reader.Record(10.0)), encoding="utf-8")
+    assert reader.read_record(path, 50.0) == reader.Record(10.0, None)
+
+
+@pytest.mark.parametrize(
+    "text", ["not json", "{}", '{"since": "x"}', "[]", '{"since": 1, "delivered": "y"}']
+)
+def test_a_broken_record_starts_again_from_now(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "delivery.json"
+    path.write_text(text, encoding="utf-8")
+    assert reader.read_record(path, 50.0) == reader.Record(50.0)
+
+
+def delivery_state(record: Any, ok: bool | None) -> Any:
+    return reader.State(record=record, attempt_ok=ok)
+
+
+def test_metrics_carry_the_delivery_with_the_contact_point(tmp_path: Path) -> None:
+    delivery = reader.Delivery("telegram", 3110400, tmp_path / "d.json")
+    text = reader.metrics_text(delivery_state(reader.Record(10.0, T_1), False), delivery)
+    assert metric(text, 'delivery_max_age_seconds{receiver="telegram"}') == "3110400"
+    assert metric(text, SUCCESS) == "1796637631"
+    assert metric(text, ATTEMPT) == "0"
+    ok = reader.metrics_text(delivery_state(reader.Record(10.0, T_1), True), delivery)
+    assert metric(ok, ATTEMPT) == "1"
+
+
+def test_before_the_first_delivery_the_record_counts_from_its_start(tmp_path: Path) -> None:
+    delivery = reader.Delivery("slack", 691200, tmp_path / "d.json")
+    text = reader.metrics_text(delivery_state(reader.Record(1700000000.9), None), delivery)
+    assert metric(text, 'delivery_last_success_timestamp_seconds{receiver="slack"}') == (
+        "1700000000"
+    )
+    assert "delivery_last_attempt_ok" not in text
+
+
+def test_no_delivery_metrics_without_a_drill_or_before_a_round(tmp_path: Path) -> None:
+    assert "delivery" not in reader.metrics_text(delivery_state(reader.Record(1.0, 2.0), True))
+    delivery = reader.Delivery("telegram", 1, tmp_path / "d.json")
+    assert "delivery" not in reader.metrics_text(delivery_state(None, True), delivery)
+
+
+def drilled(grafana: FakeGrafana, tmp_path: Path) -> Any:
+    rec = reconciler(grafana, tmp_path)
+    rec.delivery = reader.Delivery("telegram", 3110400, tmp_path / "delivery.json")
+    return rec
+
+
+def recorded(tmp_path: Path) -> Any:
+    return json.loads((tmp_path / "delivery.json").read_text(encoding="utf-8"))
+
+
+def test_a_round_records_a_delivery_and_keeps_it_across_a_restart(tmp_path: Path) -> None:
+    grafana = FakeGrafana()
+    rec = drilled(grafana, tmp_path)
+    rec.refresh()
+    assert ("GET", reader.RECEIVERS) in grafana.calls
+    assert recorded(tmp_path) == {"since": 1700000000.0, "delivered": None}
+    assert metric(rec.metrics(), SUCCESS) == "1700000000"
+    grafana.receivers = [receiver("telegram", (AT_1, ""))]
+    rec.refresh()
+    assert recorded(tmp_path) == {"since": 1700000000.0, "delivered": T_1}
+    assert metric(rec.metrics(), ATTEMPT) == "1"
+    grafana.receivers = [receiver("telegram", (NEVER, ""))]
+    again = drilled(grafana, tmp_path)
+    again.refresh()
+    text = again.metrics()
+    assert metric(text, SUCCESS) == "1796637631"
+    assert "delivery_last_attempt_ok" not in text
+
+
+def test_a_failed_attempt_is_reported_and_keeps_the_last_delivery(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    grafana = FakeGrafana()
+    grafana.receivers = [receiver("telegram", (AT_1, ""))]
+    rec = drilled(grafana, tmp_path)
+    rec.refresh()
+    grafana.receivers = [receiver("telegram", (AT_2, "Forbidden: bot was kicked"))]
+    rec.refresh()
+    text = rec.metrics()
+    assert metric(text, ATTEMPT) == "0"
+    assert metric(text, SUCCESS) == "1796637631"
+    assert "kicked" not in capsys.readouterr().err
+
+
+def test_a_failing_read_is_logged_once_and_keeps_the_record(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    grafana = FakeGrafana()
+    grafana.receivers = [receiver("telegram", (AT_1, ""))]
+    rec = drilled(grafana, tmp_path)
+    rec.refresh()
+    capsys.readouterr()
+    grafana.receivers_status = 500
+    rec.refresh()
+    rec.refresh()
+    text = rec.metrics()
+    assert "delivery_last_attempt_ok" not in text
+    assert metric(text, SUCCESS) == "1796637631"
+    lines = [line for line in capsys.readouterr().err.splitlines() if "delivery" in line]
+    assert lines == [
+        "grafana-reader: delivery: GET /api/alertmanager/grafana/config/api/v1/receivers"
+        " answered HTTP 500"
+    ]
+    grafana.receivers_status = 200
+    rec.refresh()
+    assert capsys.readouterr().err.splitlines()[-1] == "grafana-reader: delivery: read again"
+
+
+def test_an_unwritable_record_is_logged(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    grafana = FakeGrafana()
+    rec = drilled(grafana, tmp_path)
+    rec.delivery = reader.Delivery("telegram", 1, tmp_path / "missing" / "delivery.json")
+    rec.refresh()
+    assert "grafana-reader: delivery: cannot write" in capsys.readouterr().err
+    assert metric(rec.metrics(), SUCCESS) == "1700000000"
+
+
+def test_without_a_drill_the_contact_points_are_not_read(tmp_path: Path) -> None:
+    grafana = FakeGrafana()
+    rec = reconciler(grafana, tmp_path)
+    rec.refresh()
+    assert ("GET", reader.RECEIVERS) not in grafana.calls
+    assert "delivery" not in rec.metrics()
+
+
+def test_the_drill_settings_come_from_the_environment() -> None:
+    assert reader.delivery_from({}) is None
+    assert reader.delivery_from({"AYE_GRAFANA_READER_DELIVERY_RECEIVER": ""}) is None
+    found = reader.delivery_from(
+        {
+            "AYE_GRAFANA_READER_DELIVERY_RECEIVER": "email",
+            "AYE_GRAFANA_READER_DELIVERY_MAX_AGE": "7",
+        }
+    )
+    assert found == reader.Delivery("email", 7, Path("/tmp/delivery.json"))
+    own = reader.delivery_from(
+        {
+            "AYE_GRAFANA_READER_DELIVERY_RECEIVER": "telegram",
+            "AYE_GRAFANA_READER_DELIVERY_MAX_AGE": "3110400",
+            "AYE_GRAFANA_READER_DELIVERY_FILE": "/tmp/d.json",
+        }
+    )
+    assert own == reader.Delivery("telegram", 3110400, Path("/tmp/d.json"))
+    environ = {
+        "AYE_GRAFANA_ADMIN_USER": "a",
+        "AYE_GRAFANA_ADMIN_PASSWORD": "b",
+        "AYE_GRAFANA_READER_DELIVERY_RECEIVER": "slack",
+        "AYE_GRAFANA_READER_DELIVERY_MAX_AGE": "691200",
+    }
+    assert reader.from_env(environ).delivery == reader.Delivery(
+        "slack", 691200, Path("/tmp/delivery.json")
+    )

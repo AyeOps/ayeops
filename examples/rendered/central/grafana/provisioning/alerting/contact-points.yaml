@@ -45,6 +45,9 @@ policies:
     - - severity
       - =~
       - critical|page
+    - - drill
+      - '!='
+      - 'true'
     receiver: autopilot
   - continue: true
     object_matchers:

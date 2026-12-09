@@ -66,6 +66,28 @@
       "summary": "{{ .Labels.provider }} spent today more than three times its median day of the last week",
       "title": "AI spend today far above the usual day"
     },
+    "alert-delivery-failing": {
+      "expr": "max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_last_attempt_ok) == bool 0",
+      "for": "10m",
+      "module": "grafana",
+      "name": "alert-delivery-failing",
+      "runbook": "alert-delivery-failing",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-failing.md",
+      "severity": "critical",
+      "summary": "The last notification Grafana on {{ .Labels.host }} sent to the {{ .Labels.receiver }} contact point failed: alerts are not reaching the channel",
+      "title": "Grafana fails to deliver notifications"
+    },
+    "alert-delivery-stale": {
+      "expr": "time() - max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_last_success_timestamp_seconds) > bool max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_max_age_seconds)",
+      "for": "1h",
+      "module": "grafana",
+      "name": "alert-delivery-stale",
+      "runbook": "alert-delivery-stale",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-stale.md",
+      "severity": "warning",
+      "summary": "Grafana on {{ .Labels.host }} has delivered nothing to the {{ .Labels.receiver }} contact point for longer than its drill period: the alert drill did not arrive, so real alerts may not either",
+      "title": "No alert delivered within a drill period"
+    },
     "autopilot-cap-reached": {
       "expr": "max by (host, project, group, cap) (ayeops_autopilot_cap_reached) == bool 1",
       "for": "0m",
@@ -1238,6 +1260,16 @@
       "text": "# AI spend today far above the usual day\n\nToday's cost of a provider (UTC day so far) is more than three times its median day over the\nseven days before, and above `spike_floor_usd` (default $1), so a few cents never page.\n\n## What to do\n\n1. `AyeOps / AI` → «Spend of the day so far by model»: which model, since when.\n2. «Tokens of the day so far by kind»: more output tokens means longer answers or more calls;\n   more uncached input with fewer cache reads means caching broke (a timestamp or a changing\n   field in the cached prefix).\n3. Find the caller by the API key or project in the provider console's usage page.\n4. If it is expected (a backfill, a batch), ignore it for today; the median adapts within a week.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/ai-spend-spike.md"
     },
+    "alert-delivery-failing": {
+      "name": "alert-delivery-failing",
+      "text": "# Grafana fails to deliver notifications\n\nThe newest notification Grafana sent to the contact point (`receiver` label) ended with an\nerror, as the contact point page shows it (\"last delivery attempt\" and its error), and no later\nattempt succeeded for 10 minutes. Alerts fire and are evaluated, but they do not reach the\nchannel. `grafana-reader` reads this state every 5 minutes on a fleet with an\n[alert drill](../modules.md#alert-drill).\n\nThis alert is critical, so with the [`oncall`](../modules.md#oncall) module it reaches GoAlert\nthrough its own webhook even while the Telegram, Slack or email leg is broken; without it, you\nsee it in Grafana, and the [sentinel](../modules.md#sentinel) and\n[`alert-delivery-stale`](alert-delivery-stale.md) speak up once the period passes without a\ndelivery.\n\n## What to do\n\n1. Grafana on the central host, Alerting, Contact points: the error of the last attempt.\n   `docker compose logs grafana | grep -i notify` has the same with the time.\n2. Telegram: `401 Unauthorized` means `AYE_TELEGRAM_BOT_TOKEN` is wrong or was revoked;\n   `400 chat not found` or `403 bot was kicked` means `AYE_TELEGRAM_CHAT_ID` is wrong or the\n   bot left the chat. Slack: `403`, `404` or `410` mean the incoming webhook in\n   `AYE_SLACK_WEBHOOK_URL` was revoked or its channel is gone or archived. Email: an SMTP\n   error names the relay of [`mail`](../manifest.md#mail) and its answer.\n3. A timeout or connection error: the Grafana host cannot reach `api.telegram.org`,\n   `hooks.slack.com` or the mail relay; check its DNS and outbound firewall.\n4. Fix the value in the `.env` of the Grafana host (and of the sentinel's host, which uses the\n   same bot or webhook), then `docker compose up -d grafana`.\n5. Prove it with the `curl` line of `aye drill`: a drill through the whole path. The Test\n   button of the contact point sends a message too, but through a temporary copy of the\n   contact point, so do not count on it to change the recorded attempt. The alert clears within\n   5 minutes of the first successful attempt.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-failing.md"
+    },
+    "alert-delivery-stale": {
+      "name": "alert-delivery-stale",
+      "text": "# No alert delivered within a drill period\n\nGrafana has not delivered a single notification to the contact point (`receiver` label) for\nlonger than the period of the [alert drill](../modules.md#alert-drill): 8 days with\n`every: week`, 36 days with `every: month`, the longest gap between two drills plus a day. The\ndrill should have fired at least once in that time, so either it did not fire, or it fired and\ndid not reach the channel. Real alerts take the same path, so assume they are lost too until\nthis clears.\n\n`grafana-reader` asks Grafana every 5 minutes, with the admin password, for the state of its\ncontact points (`GET /api/alertmanager/grafana/config/api/v1/receivers`, the \"last delivery\nattempt\" of the contact point page) and keeps the time of the newest attempt without an error in\n`/tmp/delivery.json` of the `grafana-reader` volume, so a restart of Grafana or of the reader\ndoes not reset it. Before the first delivery it counts from the reader's first start.\n\nWhen this alert cannot reach you, the [sentinel](../modules.md#sentinel), if one watches the\nGrafana host, reads the same record (its check `delivery`) and sends its own message, and its\ndead-man ping stops until a delivery is recorded again.\n\n## What to do\n\n1. On the Grafana host, Alerting, Contact points: the contact point shows its last delivery\n   attempt and the error, if any. An error: follow\n   [alert-delivery-failing](alert-delivery-failing.md).\n2. No attempt at all: Alerting, Alert rules, group `drill`: is the rule `aye-alert-drill`\n   there, and is it silenced (Alerting, Silences)? A silence over `drill=\"true\"` or over every\n   alert swallows the drill. Is Grafana evaluating rules at all (the `AyeOps / Health`\n   dashboard, `grafana_alerting_rule_evaluations_total`)?\n3. Start a drill by hand: `aye drill` next to the manifest prints the `curl` line that pushes\n   one sample of `ayeops_alert_drill_requested` into VictoriaMetrics; the rule fires within 3\n   minutes and the message should arrive. If the push fails, VictoriaMetrics is the problem.\n4. The reader itself: `docker compose logs grafana-reader` on the Grafana host; lines starting\n   with `delivery:` name the HTTP status of the contact point request or a write error of the\n   record. `ayeops_grafana_reader_delivery_last_success_timestamp_seconds` is the recorded time.\n5. The alert clears within 5 minutes of the next delivered notification, plus the hour of `for`\n   if it fires again.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-stale.md"
+    },
     "autopilot-cap-reached": {
       "name": "autopilot-cap-reached",
       "text": "# Autopilot spend cap reached\n\nThe next autopilot run would cross one of its caps, so runs do not start until the cap resets.\nCritical alerts keep arriving in the ops channel and on-call as usual, without a diagnosis. Each\nalert that came in the meantime is in the journal as `\"status\":\"skipped\"` with\n`\"reason\":\"cap:<cap>\"`.\n\n| `cap` | Resets | Default |\n|---|---|---|\n| `hour` | an hour after the oldest of the last runs | 4 runs an hour (`runs_per_hour`) |\n| `day` | at midnight in `timezone` | 3 USD (`day_usd`) |\n| `night` | at the end of quiet hours | 2 USD for the whole night (`night_usd`) |\n\nA run is counted at `run_usd` when it starts and at its real cost when it ends, so a cap stops\nthe run that could cross it, not the one after. What to check:\n\n- An alert storm: many critical fingerprints at once. `ayeops_autopilot_runs_last_hour` and the\n  `alertname` of the skipped lines show which alert. Fix the storm; raising the cap only spends\n  more on the same answer.\n- Expensive runs: `cost_usd` per line of the journal. Opus runs (an alert of a service in\n  `critical_services`, or the same alert twice within a day) cost about twice as much.\n- A cap set too low for the fleet: raise `day_usd`, `night_usd` or `runs_per_hour` in the\n  manifest, `aye render`, deploy.\n\nThe monthly budget of the provider is the [ai-usage](../modules.md#ai-usage) module's, and its\n`ai-budget-80` alert covers the autopilot's spend together with everything else on that key.\n",
@@ -1990,9 +2022,11 @@
       "alerts": [
         "grafana-reader-failing",
         "dashboards-unmanaged",
+        "alert-delivery-stale",
+        "alert-delivery-failing",
         "target-down"
       ],
-      "description": "Keeps a Grafana service account with role Viewer and a token for it in the grafana-reader volume, so agents on the Grafana host read alert rules, silences, alerts and alert annotations without the admin password; checks the token every 5 minutes, writes a new one only when the file is missing or Grafana refuses it, counts the dashboards that no file provisions, and serves the result on 9137.",
+      "description": "Keeps a Grafana service account with role Viewer and a token for it in the grafana-reader volume, so agents on the Grafana host read alert rules, silences, alerts and alert annotations without the admin password; checks the token every 5 minutes, writes a new one only when the file is missing or Grafana refuses it, counts the dashboards that no file provisions, with an alert drill records when Grafana last delivered a notification to the contact point, and serves the result on 9137.",
       "host": "central",
       "id": "central/grafana-reader",
       "logs": "docker",
@@ -2001,7 +2035,10 @@
         "ayeops_grafana_reader_endpoint_ok",
         "ayeops_grafana_reader_last_success_timestamp_seconds",
         "ayeops_grafana_reader_rotations_total",
-        "ayeops_grafana_reader_dashboards_unmanaged"
+        "ayeops_grafana_reader_dashboards_unmanaged",
+        "ayeops_grafana_reader_delivery_last_success_timestamp_seconds",
+        "ayeops_grafana_reader_delivery_last_attempt_ok",
+        "ayeops_grafana_reader_delivery_max_age_seconds"
       ],
       "name": "grafana-reader",
       "source": "module grafana",

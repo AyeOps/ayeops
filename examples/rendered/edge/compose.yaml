@@ -713,7 +713,7 @@ services:
     - /app/sentinel.py
     cpus: 0.05
     environment:
-      AYE_SENTINEL_CHECKS: '[{"contains": "\"database\": \"ok\"", "kind": "http", "name": "grafana", "url": "https://grafana.ops.acme.example/api/health"}, {"kind": "http", "name": "victoriametrics", "url": "http://10.8.0.1:8428/health"}, {"kind": "fresh", "max_age_seconds": 180, "name": "samples", "url": "http://10.8.0.1:8428/api/v1/query"}]'
+      AYE_SENTINEL_CHECKS: '[{"contains": "\"database\": \"ok\"", "kind": "http", "name": "grafana", "url": "https://grafana.ops.acme.example/api/health"}, {"kind": "http", "name": "victoriametrics", "url": "http://10.8.0.1:8428/health"}, {"kind": "fresh", "max_age_seconds": 180, "name": "samples", "url": "http://10.8.0.1:8428/api/v1/query"}, {"kind": "fresh", "max_age_seconds": 3110400, "name": "delivery", "query": "time() - max(ayeops_grafana_reader_delivery_last_success_timestamp_seconds)", "url": "http://10.8.0.1:8428/api/v1/query"}]'
       AYE_SENTINEL_DIGEST_AT: 08:00
       AYE_SENTINEL_DIGEST_TIMEZONE: Europe/Kyiv
       AYE_SENTINEL_DIGEST_URL: http://10.8.0.1:8428/api/v1/query

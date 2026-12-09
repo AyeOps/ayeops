@@ -18,6 +18,14 @@ from ayeops.sentinel import (
 from tests.conftest import check_once, manifest_from, pinned, render_once, rules_hit, tag_of
 from tests.test_sentinel import GRAFANA, SCRIPT, VM_HEALTH, VM_QUERY, s
 
+DELIVERY = {
+    "name": "delivery",
+    "kind": "fresh",
+    "url": VM_QUERY,
+    "query": "time() - max(ayeops_grafana_reader_delivery_last_success_timestamp_seconds)",
+    "max_age_seconds": 3110400,
+}
+
 
 def acme_with_sentinel(data: dict[str, Any], **settings: Any) -> dict[str, Any]:
     data["hosts"]["edge"]["modules"]["sentinel"] = {"watch": "central", **settings}
@@ -56,6 +64,7 @@ def test_example_renders_the_sentinel_on_edge_with_checks_derived_from_central(
         {"name": "grafana", "kind": "http", "url": GRAFANA, "contains": '"database": "ok"'},
         {"name": "victoriametrics", "kind": "http", "url": VM_HEALTH},
         {"name": "samples", "kind": "fresh", "url": VM_QUERY, "max_age_seconds": 180},
+        DELIVERY,
     ]
     assert tree["edge/sentinel/sentinel.py"] == SCRIPT.read_text(encoding="utf-8").replace(
         "\r\n", "\n"
@@ -74,6 +83,7 @@ def test_rendered_checks_parse_in_the_script(
         "grafana",
         "victoriametrics",
         "samples",
+        "delivery",
     ]
 
 
@@ -91,6 +101,7 @@ def test_checks_override_by_name_disable_and_add(
     assert rendered_checks(data, modules) == [
         {"name": "victoriametrics", "kind": "http", "url": VM_HEALTH},
         {"name": "samples", "kind": "fresh", "url": VM_QUERY, "max_age_seconds": 300},
+        DELIVERY,
         {"name": "tls", "kind": "tls", "host": "grafana.ops.acme.example"},
     ]
     assert rules_hit(data) == set()
@@ -112,7 +123,8 @@ def test_grafana_without_https_root_url_is_checked_on_its_exposed_port(
 ) -> None:
     grafana = data["hosts"]["central"]["modules"]["grafana"]
     grafana["root_url"] = "http://grafana.local"
-    assert [c["name"] for c in rendered_checks(data, modules)] == ["victoriametrics", "samples"]
+    names = [c["name"] for c in rendered_checks(data, modules)]
+    assert names == ["victoriametrics", "samples", "delivery"]
     grafana["expose"] = [3000]
     assert rendered_checks(data, modules)[0]["url"] == "http://10.8.0.1:3000/api/health"
 

@@ -37,6 +37,10 @@ def consumed(names: Iterable[str], modules: Mapping[str, Any]) -> bool:
     )
 
 
+def wanted(settings: Mapping[str, Any], modules: Mapping[str, Any]) -> bool:
+    return consumed(settings, modules) or bool((settings.get("grafana") or {}).get("drill"))
+
+
 def environment(service: dict[str, Any]) -> dict[str, str]:
     raw = service.get("environment") or {}
     if isinstance(raw, dict):

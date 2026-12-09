@@ -64,3 +64,4 @@ vulns-scan-stale: {when: "> 180000", healthy: 87300, failing: 259200, why: the s
 check-tls-expiring: {when: "< 14", healthy: 60, failing: 7, why: days until the certificate of a check expires}
 link-down: {when: "== 0", healthy: 1, failing: 0}
 dashboards-unmanaged: {when: "> 0", healthy: 0, failing: 2, why: dashboards no file provisions}
+alert-delivery-failing: {when: "== 0", healthy: 1, failing: 0, why: whether the newest attempt to the contact point had no error}

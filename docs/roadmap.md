@@ -132,10 +132,15 @@ Ships: vulnerability monitoring of the images in the rendered compose projects a
 [`eol`](modules.md#eol), from endoflife.date: the cycles the image tags carry, the base system
 Trivy finds inside each image (so `redis:7` and `latest` count down to their Debian or Alpine
 base), the host OS and listed components; both draw a row of `AyeOps / Hosts` that their alerts
-link to.
+link to. The alert path proves itself: the grafana
+[alert drill](modules.md#alert-drill) fires on a schedule or by hand through the real contact
+point, and `alert-delivery-stale`, `alert-delivery-failing` and the sentinel's `delivery` check
+say when Grafana stopped delivering.
 
 Next:
 
+- The drill's acknowledgement as its own record (who saw it, in which channel), beyond the
+  delivery Grafana reports.
 - Images whose tag is only known on the host (`${TAG}`). Neither agent sees which containers
   run: the socket proxy of `vulns` answers image reads only, and the local image list does not
   say which tag of a repository a container uses. It needs the container list, which a
