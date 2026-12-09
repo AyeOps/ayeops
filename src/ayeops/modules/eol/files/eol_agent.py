@@ -43,6 +43,25 @@ OS_PRODUCTS: dict[str, tuple[str, int]] = {
     "opensuse-leap": ("opensuse", 2),
 }
 
+IMAGE_SYSTEMS: dict[str, tuple[str, int]] = {
+    "alpine": ("alpine-linux", 2),
+    "debian": ("debian", 1),
+    "ubuntu": ("ubuntu", 2),
+    "redhat": ("rhel", 1),
+    "centos": ("centos", 1),
+    "rocky": ("rocky-linux", 1),
+    "alma": ("almalinux", 1),
+    "fedora": ("fedora", 1),
+    "amazon": ("amazon-linux", 1),
+    "oracle": ("oracle-linux", 1),
+    "opensuse-leap": ("opensuse", 2),
+    "opensuse.leap": ("opensuse", 2),
+}
+IMAGE_OS = re.compile(r"^ayeops_vulns_image_os\{(.*)\}\s+1\s*$", re.MULTILINE)
+LABEL = re.compile(r'([a-z_]+)="((?:\\.|[^"\\])*)"')
+ESCAPED = re.compile(r"\\(.)")
+LEADING = re.compile(r"^(\d+(?:\.\d+)*)(?:\s|$)")
+
 
 @dataclass(frozen=True)
 class Component:
@@ -103,6 +122,61 @@ def host_os(path: Path | None) -> tuple[Component | None, bool]:
     except (OSError, UnicodeDecodeError):
         return None, True
     return os_component(fields), True
+
+
+def leading_cycle(version: str, parts: int) -> str | None:
+    match = LEADING.match(version.strip())
+    if match is None:
+        return None
+    numbers = match.group(1).split(".")
+    if len(numbers) < parts:
+        return None
+    return ".".join(numbers[:parts])
+
+
+def image_systems(text: str) -> dict[str, tuple[str, str]]:
+    found: dict[str, tuple[str, str]] = {}
+    for line in IMAGE_OS.finditer(text):
+        labels = {key: ESCAPED.sub(r"\1", value) for key, value in LABEL.findall(line.group(1))}
+        image, family, version = (labels.get(key, "") for key in ("image", "family", "version"))
+        if image and family and version:
+            found[image.partition("@")[0]] = (family, version)
+    return found
+
+
+def read_systems(path: Path | None) -> dict[str, tuple[str, str]]:
+    if path is None:
+        return {}
+    try:
+        return image_systems(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return {}
+
+
+def system_component(image: str, family: str, version: str) -> Component | None:
+    known = IMAGE_SYSTEMS.get(family.lower())
+    if known is None:
+        return None
+    product, parts = known
+    cycle = leading_cycle(version, parts)
+    return None if cycle is None else Component(image, product, cycle)
+
+
+def with_systems(
+    components: list[Component], unmapped: list[str], systems: Mapping[str, tuple[str, str]]
+) -> tuple[list[Component], list[str]]:
+    images = set(unmapped) | {component.name for component in components}
+    found, left = list(components), list(unmapped)
+    for image, (family, version) in sorted(systems.items()):
+        component = system_component(image, family, version) if image in images else None
+        if component is None or any(
+            known.name == image and known.product == component.product for known in found
+        ):
+            continue
+        found.append(component)
+        if image in left:
+            left.remove(image)
+    return found, left
 
 
 def parse_date(text: Any) -> date | None:
@@ -279,6 +353,7 @@ class Settings:
     os_release: Path | None = Path("/host/os-release")
     components: tuple[Component, ...] = ()
     unmapped: tuple[str, ...] = ()
+    vulns: Path | None = None
 
     @property
     def state(self) -> Path:
@@ -310,6 +385,7 @@ def unmapped_from(text: str) -> tuple[str, ...]:
 
 def settings_from(environ: Mapping[str, str]) -> Settings:
     os_release = environ.get("AYE_EOL_OS_RELEASE", "/host/os-release")
+    vulns = environ.get("AYE_EOL_VULNS", "")
     return Settings(
         schedule=parse_schedule(environ.get("AYE_EOL_SCHEDULE", "05:30")),
         api=environ.get("AYE_EOL_API", "https://endoflife.date/api/v1").rstrip("/"),
@@ -318,12 +394,14 @@ def settings_from(environ: Mapping[str, str]) -> Settings:
         os_release=Path(os_release) if os_release else None,
         components=components_from(environ.get("AYE_EOL_COMPONENTS", "[]")),
         unmapped=unmapped_from(environ.get("AYE_EOL_UNMAPPED", "[]")),
+        vulns=Path(vulns) if vulns else None,
     )
 
 
 def tracked(settings: Settings) -> tuple[list[Component], list[str]]:
-    components = list(settings.components)
-    unmapped = list(settings.unmapped)
+    components, unmapped = with_systems(
+        list(settings.components), list(settings.unmapped), read_systems(settings.vulns)
+    )
     found, wanted = host_os(settings.os_release)
     if found is not None:
         components.append(found)
@@ -517,6 +595,7 @@ def serve(
             planned = next_run(written, *settings.schedule)
             due = planned if state.ok else min(planned, written + RETRY)
         elif written is None or now - written >= REWRITE:
+            due = min(due, first_due(settings, products_of(tracked(settings)[0]), now))
             write_metrics(settings, state, now)
             written = now
         sleep(max(1.0, min(NAP, due - wall())))

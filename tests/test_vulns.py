@@ -215,6 +215,55 @@ def test_render_metrics_write_every_severity_with_and_without_a_fix() -> None:
     ]
 
 
+def test_os_of_reads_the_family_and_version_trivy_found_in_the_image() -> None:
+    assert agent.os_of(fixture(DEBIAN)) == ("debian", "10.1")
+    assert agent.os_of(fixture(ALPINE)) == ("alpine", "3.9.4")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        {"Metadata": []},
+        {"Metadata": {}},
+        {"Metadata": {"OS": "debian"}},
+        {"Metadata": {"OS": {"Family": "debian"}}},
+        {"Metadata": {"OS": {"Name": "12.7"}}},
+        {"Metadata": {"OS": {"Family": "", "Name": "12.7"}}},
+        {"Metadata": {"OS": {"Family": "debian", "Name": ""}}},
+        {"Metadata": {"OS": {"Family": "debian", "Name": 12}}},
+        {"Metadata": {"OS": {"Family": 1, "Name": "12.7"}}},
+    ],
+)
+def test_os_of_is_nothing_without_a_family_and_a_version(data: dict[str, Any]) -> None:
+    assert agent.os_of(data) is None
+
+
+def test_scans_keep_the_os_of_each_scanned_image(tmp_path: Path) -> None:
+    folder = write_scans(
+        tmp_path, "000 0 debian:10\n001 1 broken:1\n", {"000": fixture(DEBIAN), "001": {}}
+    )
+    found = agent.scans(folder, ["debian:10", "broken:1"])
+    assert [(s.image, s.os) for s in found] == [
+        ("broken:1", None),
+        ("debian:10", ("debian", "10.1")),
+    ]
+
+
+def test_render_metrics_name_the_os_of_each_scanned_image_that_has_one() -> None:
+    debian = agent.Scan("d:1@sha256:ab", True, 0, Counter(), ("debian", "12.7"))
+    failed = agent.Scan("f:1", False, 1, Counter(), ("alpine", "3.20.3"))
+    lines = agent.render_metrics(
+        agent.Run(1.0, 2.0, 0), [debian, failed, scan("n:1")], 2.0, None
+    ).splitlines()
+    assert [line for line in lines if "image_os" in line] == [
+        'ayeops_vulns_image_os{family="debian",image="d:1@sha256:ab",version="12.7"} 1'
+    ]
+    position = lines.index('ayeops_vulns_image_scan_success{image="d:1@sha256:ab"} 1')
+    assert lines[position + 1].startswith("ayeops_vulns_image_os{")
+    assert lines[position + 2].startswith("ayeops_vulns_vulnerabilities{")
+
+
 def test_render_metrics_without_a_database_date_and_with_a_failed_download() -> None:
     text = agent.render_metrics(agent.Run(1.0, 2.0, 124), [], 2.0, None)
     assert "ayeops_vulns_db_update_success 0\n" in text
