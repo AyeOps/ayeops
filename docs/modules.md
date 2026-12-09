@@ -2920,6 +2920,13 @@ route in `probes.http` so `probe-failing` and `tls-expiring` watch it. Keep the 
 without a browser sign-in in front of it: hosts call `/api/` through it with their machine
 identity.
 
+A MongoDB app connection, dynamic secret or credential rotation in Infisical needs the port of
+its host, and a host without a `mongodb+srv://` prefix. Otherwise Infisical looks the host up
+as `mongodb+srv://`, and the MongoDB driver
+of `v0.167.14` (6.8.1, CVE-2026-126837, fixed in 7.8.0 that no Infisical release ships yet)
+can follow a forged SRV answer to another host, TLS included. With a port it connects to the
+host it was given.
+
 Variables, all required. The passwords are hex because they end up inside connection URLs.
 
 | Variable | Generate with |

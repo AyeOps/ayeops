@@ -25,6 +25,12 @@
       "expires": "2027-02-01"
     },
     {
+      "id": "CVE-2026-126837",
+      "image": "infisical/infisical",
+      "reason": "mongodb 6.8.1, the Node driver of the MongoDB app connection, dynamic secret and credential rotation, none of which the module sets up; the advisory (2026-12-08, fixed in 7.8.0) lets a forged DNS answer redirect a mongodb+srv:// lookup, which Infisical makes only for a MongoDB host given without a port, so docs/modules.md says to give one; v0.167.23 (2026-12-04) and the backend lockfile of main on 2026-12-09 still pin 6.8.1",
+      "expires": "2027-02-01"
+    },
+    {
       "id": "CVE-2026-144304",
       "image": "glitchtip/glitchtip",
       "reason": "certifi 2026.7.22 still trusts the emSign roots that 2026.10.18 removed (advisory 2026-12-03); GlitchTip 7.0.0 is the newest release and the uv.lock of its master still pins 2026.7.22 on 2026-12-04",
