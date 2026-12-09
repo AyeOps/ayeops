@@ -135,6 +135,7 @@ Next:
   tag is only known on the host (`${TAG}`).
 - The cycle of images whose tag says nothing (`redis:7`, `latest`) from the version inside the
   image, which Trivy's package list of [`vulns`](modules.md#vulns) knows.
-- AMD GPUs in the `gpu` module, and XID errors of NVIDIA GPUs once the NVML image of the
-  exporter is published for `arm64` and leaves its experimental status.
+- AMD GPUs in the `gpu` module, and XID errors of NVIDIA GPUs from the exporter's NVML backend,
+  its default since `2.0.0`, once `gpu-collect-failing` has an equal for a driver library the
+  exporter cannot load.
 - `aye discover` for macOS and Windows hosts, and for podman containers.

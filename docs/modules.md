@@ -388,11 +388,12 @@ fails only on the NVMe temperature bit, «Temperature warning» in orange.
 
 ## gpu
 
-[nvidia_gpu_exporter](https://github.com/utkuozdemir/nvidia_gpu_exporter) `1.19.0` from
-`utkuozdemir/nvidia_gpu_exporter`. It runs `nvidia-smi`, which the NVIDIA Container Toolkit
-injects into the container through a device reservation with the `utility` capability; the host
-needs the NVIDIA driver and the toolkit (`nvidia-ctk runtime configure --runtime=docker`). The
-healthcheck runs `nvidia-smi -L` in the container, so it fails when the driver is out of reach.
+[nvidia_gpu_exporter](https://github.com/utkuozdemir/nvidia_gpu_exporter) `2.0.0` from
+`utkuozdemir/nvidia_gpu_exporter`, started with `--collect.backend=exec`. It runs `nvidia-smi`,
+which the NVIDIA Container Toolkit injects into the container through a device reservation with
+the `utility` capability; the host needs the NVIDIA driver and the toolkit
+(`nvidia-ctk runtime configure --runtime=docker`). The healthcheck runs `nvidia-smi -L` in the
+container, so it fails when the driver is out of reach.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -400,10 +401,14 @@ healthcheck runs `nvidia-smi -L` in the container, so it fails when the driver i
 
 Why not `dcgm-exporter`: DCGM supports data-center GPUs; on GeForce cards most of its fields are
 unsupported, and consumer GPUs are the common case in a small fleet. `nvidia-smi` answers the
-same way on every card. The exporter's NVML backend also counts XID errors; since `1.16.0` the
-`-nvml` variant of its image is no longer experimental and is published for `linux/amd64` and
-`linux/arm64`, but the module still runs the `nvidia-smi` backend, so XIDs are not collected
-yet; `gpu-collect-failing` covers the worst of them (XID 79 makes `nvidia-smi` fail).
+same way on every card. Since `2.0.0` the exporter reads the driver library through NVML by
+default, which also counts XID errors; the module passes `--collect.backend=exec` to stay on
+`nvidia-smi`. With NVML an exporter that cannot load `libnvidia-ml.so.1` exits at startup,
+so a host that lost its driver would show a restarting container instead of
+`nvidia_smi_last_collect_success 0`, and the collection status metric would change from
+`nvidia_smi_command_exit_code` to `nvidia_smi_nvml_return_code`. The other metrics keep their
+names on both backends. XIDs are therefore not collected yet; `gpu-collect-failing` covers the
+worst of them (XID 79 makes `nvidia-smi` fail).
 AMD GPUs are planned; `aye discover` lists them as suggested, not enabled.
 
 Alerts: `gpu-temperature-high` (above 85 °C for 10m), `gpu-memory-full` (above 95 % for 15m),
