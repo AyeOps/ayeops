@@ -165,7 +165,7 @@ aye --version
 
 ```yaml
 version: 1
-ayeops: ">=0.4,<0.5"
+ayeops: ">=0.5,<0.6"
 project: acme
 ```
 
