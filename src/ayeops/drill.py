@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sys
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -102,20 +102,32 @@ def alert_drill_context(settings: dict[str, Any] | None, contact: str) -> dict[s
     return {"receiver": contact, "max_age": stale_seconds(spec), "file": DELIVERY_FILE}
 
 
-def is_drill_day(day: datetime, spec: dict[str, Any]) -> bool:
-    weekday = DAYS[(day.weekday() + 1) % len(DAYS)]
-    return weekday == spec["day"] and (spec["every"] == "week" or day.day <= FIRST_WEEK)
+def iso_weekday(day: str) -> int:
+    return (DAYS.index(day) - 1) % len(DAYS)
+
+
+def first_in_month(year: int, month: int, weekday: int) -> date:
+    first = date(year, month, 1)
+    return first + timedelta(days=(weekday - first.weekday()) % len(DAYS))
+
+
+def drill_at(day: date, spec: dict[str, Any]) -> datetime:
+    at = minutes(str(spec["at"]))
+    return datetime.combine(day, time(at // 60, at % 60), tzinfo=UTC)
 
 
 def next_drill(spec: dict[str, Any], now: datetime) -> datetime:
-    at = minutes(str(spec["at"]))
-    start = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    for offset in range(STALE["month"] // DAY + 1):
-        day = start + timedelta(days=offset)
-        moment = datetime.combine(day.date(), time(at // 60, at % 60), tzinfo=UTC)
-        if is_drill_day(day, spec) and moment >= now:
-            return moment
-    raise ValueError("no drill day within 36 days")
+    now = now.astimezone(UTC)
+    weekday = iso_weekday(str(spec["day"]))
+    if spec["every"] == "week":
+        day = now.date() + timedelta(days=(weekday - now.weekday()) % len(DAYS))
+        moment = drill_at(day, spec)
+        return moment if moment >= now else moment + timedelta(days=len(DAYS))
+    moment = drill_at(first_in_month(now.year, now.month, weekday), spec)
+    if moment >= now:
+        return moment
+    year, month = (now.year + 1, 1) if now.month == 12 else (now.year, now.month + 1)
+    return drill_at(first_in_month(year, month, weekday), spec)
 
 
 def grafana_place(manifest: Manifest) -> tuple[str, dict[str, Any]] | None:

@@ -1464,6 +1464,7 @@ Without `checks`, the watched host's own modules give the defaults:
 | `grafana` | `http` | `grafana.root_url` over HTTPS, else `http://<address>:3000` if exposed | `/api/health` answers 2xx with `"database": "ok"` |
 | `victoriametrics` | `http` | `metrics` server exposing `8428` | `/health` answers 2xx |
 | `samples` | `fresh` | the same | `time() - max(timestamp(up))` is at most `max_age_seconds` (180): vmagent still writes into storage |
+| `delivery` | `fresh` | the same, with a grafana [`drill`](#alert-drill) on the watched host | `time() - max(ayeops_grafana_reader_delivery_last_success_timestamp_seconds)` is at most the drill period (36 or 8 days): Grafana still delivers to its contact point |
 
 An entry with a known name changes that check (`{name: samples, max_age_seconds: 300}`),
 `enabled: false` drops it, and a new name adds one. Kinds:
@@ -2317,6 +2318,7 @@ one host.
 | `dashboards` | none | a directory, relative to the manifest, whose `*.json` dashboards go into a folder named after `project`, next to the `AyeOps` folder |
 | `datasources` | `[]` | extra datasources for those dashboards, see below |
 | `locale` | `portal.locale` | language of the titles and legends of the AyeOps dashboards, `en` or `uk` |
+| `drill` | none | `{at, day, every, severity}`: the [alert drill](#alert-drill), `at` (`HH:MM`, UTC) is required, `day` defaults to `mon`, `every` to `month` (`week` or `month`), `severity` to `warning` |
 
 Provisioned: the VictoriaMetrics datasource (uid `victoriametrics`), the dashboards and alert
 rules of every module enabled on any host plus the alerts of your services and, with
@@ -2396,6 +2398,7 @@ at 0 instead of vanishing:
 | `host-gone` | none from the hold: it judges the volatile hosts itself, by `1 - ((max by (host) (max_over_time(<up>[<volatile>])) + on (host) group_right () (0 * last_over_time(<up>[<volatile> + 7d]))) or 0 * last_over_time(<up>[<volatile> + 7d]))` with `<up>` `up{job="node", host=~"<hosts>"}`, one term per duration |
 | every rule, both of these included, but `duty-overdue` | `unless on (host) (label_replace(<windows>, "host", "<host>", "", "") or ...)` for every host with a window |
 | `duty-overdue` | none, neither from the hold nor from a window: a [duty](manifest.md#duties) is done by a person, not on a host, and its series carry no `host` label, so a host guard could never match them |
+| `alert-drill` | none, for the same reason: the [drill](#alert-drill) is about the alert path, not a host |
 | a service rule of a service whose `host` is volatile | also `unless on () (max by (host) (<node up of that host over <volatile> + 7d>) == 0)` |
 | a service rule of a service whose `host` has windows | also `unless on () (<windows of that host>)` |
 
@@ -2497,6 +2500,50 @@ With [`auth`](#auth) on the same host Grafana signs people in itself with the sa
 (`GF_AUTH_GOOGLE_*` for `google`, `GF_AUTH_GENERIC_OAUTH_*` for `oidc`): sign-up is allowed, the
 `admins` get `GrafanaAdmin`, the other `emails` get `Viewer`, and `role_attribute_strict` refuses
 every other account. The admin password form stays as break-glass.
+
+### Alert drill
+
+Every rule above ends in a notification that nobody checks until the night it matters: a bot
+removed from the chat, a revoked webhook, a silence left over, Grafana no longer evaluating
+rules. An alert path that broke this way stays silent, and silence reads as a quiet fleet.
+`drill` makes the path prove itself on a schedule and turns a missing proof into an alert:
+
+```yaml
+grafana:
+  drill:
+    at: "10:00"
+```
+
+| Part | What it does |
+|---|---|
+| rule `alert-drill` (group `drill`) | fires for 10 minutes on the first `day` of every month (every `day` with `every: week`) at `at` UTC, with the label `drill="true"` and the declared `severity`, and goes through the notification policy like any alert: the contact point, GoAlert with `critical` or `page` and [oncall](#oncall); never the [autopilot](#autopilot), whose route skips `drill="true"`. Its message says it is a drill ([runbook](runbooks/alert-drill.md)) |
+| a drill by hand | the rule also fires for 15 minutes after a sample of `ayeops_alert_drill_requested` above 0 arrives in VictoriaMetrics; `aye drill` prints the schedule, the next drill and the `curl` line that pushes it, on the Grafana host or from the private network when the store exposes `8428`. The sample takes the whole path, push, store, rule, policy and contact point, so it is also the check after a new bot token or chat |
+| record of the last delivery | `grafana-reader`, rendered for the drill even without another consumer, reads the contact point's last delivery attempt and its error from Grafana every 5 minutes, with the admin password (`GET /api/alertmanager/grafana/config/api/v1/receivers`, what the contact point page shows), and keeps the newest attempt without an error in `/tmp/delivery.json` of its volume, so a restart of Grafana, which forgets its attempts, or of the reader keeps it; until the first delivery it counts from the reader's first start |
+| `alert-delivery-stale` (warning, 1h) | no delivery recorded for longer than the longest gap between two drills plus a day: 36 days with `every: month`, 8 with `week` ([runbook](runbooks/alert-delivery-stale.md)) |
+| `alert-delivery-failing` (critical, 10m) | the newest attempt failed; critical, so with oncall it reaches GoAlert through its own webhook while the chat leg is broken ([runbook](runbooks/alert-delivery-failing.md)) |
+| sentinel check `delivery` | a [sentinel](#sentinel) watching the Grafana host adds a `fresh` check of the same record with the same period, so a lost path is also reported by the sentinel's own message and by its dead-man ping stopping |
+
+Any delivered notification counts, not only the drill's: the question is whether the path
+works, and a busy fleet proves it every day. The drill is there for the quiet fleet, so that a
+month without a notification means the path is broken rather than that nothing happened.
+`aye check` refuses a drill with `alerting.contact: none` (rule
+[`alert-drill`](rules.md#host-and-module-rules)), which has nowhere to deliver.
+
+The metrics of the reader: `ayeops_grafana_reader_delivery_last_success_timestamp_seconds`,
+`ayeops_grafana_reader_delivery_last_attempt_ok` (only while Grafana remembers an attempt) and
+`ayeops_grafana_reader_delivery_max_age_seconds`, each with the label `receiver`, the contact
+point. A failed read of the contact points is logged once (`delivery: ...`) and leaves the
+record as it was, so it ends in `alert-delivery-stale` if it lasts.
+
+The pipeline of the metrics themselves already has its own checks: `target-down` per scrape
+job, the `metrics-shipping-*` alerts of vmagent's queue, and the sentinel's `samples` check,
+which asks the store from another host whether `up` is fresh. The drill does not repeat them;
+its sample by hand adds the push path that `aye report` uses.
+
+What it does not prove: that someone reads the channel. A muted chat accepts the message as
+well as a watched one. Run the drill with `severity: critical` and oncall to cover that too:
+GoAlert repeats it until someone presses the button, and with [incidents](#incidents) the
+journal holds who acknowledged it and when.
 
 ### Dashboards drawn in Grafana
 

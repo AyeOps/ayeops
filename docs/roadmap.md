@@ -127,10 +127,15 @@ Next:
 Ships: vulnerability monitoring of the images in the rendered compose projects as
 [`vulns`](modules.md#vulns), with Trivy, and end of support of what runs as
 [`eol`](modules.md#eol), from endoflife.date: the cycles the image tags carry, the host OS and
-listed components.
+listed components. The alert path proves itself: the grafana
+[alert drill](modules.md#alert-drill) fires on a schedule or by hand through the real contact
+point, and `alert-delivery-stale`, `alert-delivery-failing` and the sentinel's `delivery` check
+say when Grafana stopped delivering.
 
 Next:
 
+- The drill's acknowledgement as its own record (who saw it, in which channel), beyond the
+  delivery Grafana reports.
 - A row of the vulnerability findings and of the days left on `AyeOps / Hosts`, and images whose
   tag is only known on the host (`${TAG}`).
 - The cycle of images whose tag says nothing (`redis:7`, `latest`) from the version inside the
