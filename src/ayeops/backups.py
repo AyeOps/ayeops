@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import posixpath
 import re
 import shlex
 from collections.abc import Iterable
@@ -17,6 +18,15 @@ from ayeops.registry import load_modules
 MODULE = "backups"
 METRICS = "metrics"
 SERVER = "server"
+GRAFANA = "grafana"
+POSTGRES = "postgres"
+DUMPS = "backup-dumps"
+DUMP_SCRIPT = "/backups/db_dump.sh"
+DUMP_ROOT = "/var/backups"
+DUMP_STAMP = "$(date -u +%Y%m%dT%H%MZ)"
+DEFAULT_KEEP_DAYS = 14
+LOOPBACK = re.compile(r"^(localhost|127(\.[0-9]{1,3}){3})$")
+BARE_NAME = re.compile(r"^[A-Za-z0-9-]+$")
 FIELDS = (
     ("minute", 0, 59),
     ("hour", 0, 23),
@@ -172,24 +182,92 @@ class Job:
     output: str | None = None
     module: str = MODULE
     service: str | None = None
+    database: str | None = None
+    version: int | None = None
+    user: str | None = None
+    password_env: str | None = None
+    keep_days: int = DEFAULT_KEEP_DAYS
 
     def age(self) -> int | None:
         return max_age({"schedule": self.schedule, "grace": self.grace}, self.timezone)
 
 
+def dump_output(name: str, job: dict[str, Any]) -> str:
+    folder = str(job.get("directory") or f"{DUMP_ROOT}/{name}").rstrip("/")
+    return f"{folder}/{name}-{DUMP_STAMP}.dump"
+
+
+def manifest_job(name: str, job: dict[str, Any], zone: str) -> Job:
+    grace = str(job.get("grace") or DEFAULT_GRACE)
+    if not job.get("database"):
+        return Job(
+            name, str(job.get("schedule")), zone, grace, job.get("command"), job.get("output")
+        )
+    return Job(
+        name,
+        str(job.get("schedule")),
+        zone,
+        grace,
+        output=dump_output(name, job),
+        database=str(job["database"]),
+        version=job.get("version"),
+        user=job.get("user"),
+        password_env=job.get("password_env"),
+        keep_days=int(job.get("keep_days", DEFAULT_KEEP_DAYS)),
+    )
+
+
 def manifest_jobs(settings: dict[str, Any]) -> list[Job]:
     zone = str(settings.get("timezone") or "UTC")
     return [
-        Job(
-            str(name),
-            str(job.get("schedule")),
-            zone,
-            str(job.get("grace") or DEFAULT_GRACE),
-            job.get("command"),
-            job.get("output"),
-        )
+        manifest_job(str(name), job, zone)
         for name, job in sorted((settings.get("jobs") or {}).items())
     ]
+
+
+Databases = dict[str, tuple[str, dict[str, Any]]]
+
+
+def known_databases(manifest: Manifest) -> Databases:
+    found: Databases = {}
+    for host in manifest.hosts:
+        grafana = manifest.host_modules(host).get(GRAFANA) or {}
+        for source in grafana.get("datasources") or []:
+            found.setdefault(str(source.get("uid")), (host, dict(source)))
+    return found
+
+
+def dump_source(job: Job, databases: Databases) -> dict[str, Any] | None:
+    found = databases.get(job.database) if job.database else None
+    if found is None or found[1].get("type") != POSTGRES:
+        return None
+    return found[1]
+
+
+def dump_login(job: Job, source: dict[str, Any]) -> tuple[str, str]:
+    if job.user:
+        return job.user, job.password_env or ""
+    return str(source.get("user") or ""), str(source.get("password_env") or "")
+
+
+def dump_jobs(jobs: list[Job], databases: Databases) -> list[tuple[Job, dict[str, Any]]]:
+    return [
+        (job, source)
+        for job in jobs
+        for source in [dump_source(job, databases)]
+        if source is not None
+    ]
+
+
+def dumps_context(jobs: list[Job], databases: Databases) -> dict[str, Any]:
+    chosen = dump_jobs(jobs, databases)
+    if not chosen:
+        return {}
+    return {
+        "version": max(job.version or 0 for job, _ in chosen),
+        "env": sorted({dump_login(job, source)[1] for job, source in chosen} - {""}),
+        "directories": sorted({posixpath.dirname(str(job.output)) for job, _ in chosen}),
+    }
 
 
 def builtin_jobs(all_settings: dict[str, Any]) -> list[Job]:
@@ -236,7 +314,9 @@ def job_ages(jobs: list[Job]) -> dict[str, int]:
 
 
 def backups_context(
-    all_settings: dict[str, Any], rpos: dict[str, int] | None = None
+    all_settings: dict[str, Any],
+    rpos: dict[str, int] | None = None,
+    databases: Databases | None = None,
 ) -> dict[str, Any]:
     if MODULE not in all_settings:
         return {}
@@ -246,11 +326,13 @@ def backups_context(
         for name, age in job_ages(host_jobs(all_settings)).items()
     }
     declared = {name: limits[name] for name in ages if name in limits}
-    return {
+    context = {
         "ages": ages,
         "jobs": " ".join(f"{name}={age}" for name, age in ages.items()),
         "rpo": " ".join(f"{name}={seconds}" for name, seconds in declared.items()),
     }
+    dumps = dumps_context(manifest_jobs(all_settings[MODULE]), databases or {})
+    return context | {"dumps": dumps} if dumps else context
 
 
 def calendar_field(values: frozenset[int], low: int, high: int) -> str:
@@ -284,18 +366,42 @@ def unit_name(host: str, job: str) -> str:
     return f"ayeops-{host}-backup-{job}"
 
 
-def job_script(host: str, job: Job, textfile: str | None) -> str:
+def shell_command(job: Job) -> list[str]:
+    return ["/bin/sh", "-c", shlex.quote(str(job.command))]
+
+
+def dump_command(host: str, job: Job, source: dict[str, Any]) -> list[str]:
+    address, _, port = str(source["url"]).rpartition(":")
+    user, password_env = dump_login(job, source)
+    words = [
+        address,
+        port,
+        str(source["database"]),
+        user,
+        password_env,
+        "require" if source.get("tls") else "prefer",
+        str(job.keep_days),
+    ]
+    return [
+        "docker",
+        "compose",
+        "-f",
+        f"{HOST_ROOT}/{host}/compose.yaml",
+        "exec",
+        "-T",
+        DUMPS,
+        "sh",
+        DUMP_SCRIPT,
+        '"$AYE_BACKUP_OUTPUT"',
+        *(shlex.quote(word) for word in words),
+    ]
+
+
+def job_script(host: str, job: Job, textfile: str | None, command: list[str]) -> str:
     words = ["exec", "/bin/sh", f"{HOST_ROOT}/{host}/backups/backup_run.sh"]
     if textfile:
         words += ["-d", shlex.quote(textfile)]
-    words += [
-        "-o",
-        '"$AYE_BACKUP_OUTPUT"',
-        job.name,
-        "/bin/sh",
-        "-c",
-        shlex.quote(str(job.command)),
-    ]
+    words += ["-o", '"$AYE_BACKUP_OUTPUT"', job.name, *command]
     return (
         "#!/bin/sh\nset -eu\n"
         f'AYE_BACKUP_OUTPUT="{job.output}"\n'
@@ -328,21 +434,33 @@ def timer_unit(host: str, job: Job, calendar: list[str]) -> str:
     )
 
 
-def backup_units(host: str, all_settings: dict[str, Any]) -> dict[str, str]:
+def job_command(host: str, job: Job, databases: Databases) -> list[str] | None:
+    if job.database:
+        source = dump_source(job, databases)
+        return None if source is None else dump_command(host, job, source)
+    if not job.command or not job.output:
+        return None
+    return shell_command(job)
+
+
+def backup_units(
+    host: str, all_settings: dict[str, Any], databases: Databases | None = None
+) -> dict[str, str]:
     settings = all_settings.get(MODULE)
     if settings is None:
         return {}
     textfile = (all_settings.get("node") or {}).get("textfile_dir")
     files: dict[str, str] = {}
     for job in manifest_jobs(settings):
-        if not job.command or not job.output:
+        command = job_command(host, job, databases or {})
+        if command is None:
             continue
         try:
             cron = parse_cron(job.schedule)
         except CronError:
             continue
         unit = unit_name(host, job.name)
-        files[f"{SCRIPTS}/{job.name}.sh"] = job_script(host, job, textfile)
+        files[f"{SCRIPTS}/{job.name}.sh"] = job_script(host, job, textfile, command)
         files[f"{UNITS}/{unit}.service"] = service_unit(host, job)
         files[f"{UNITS}/{unit}.timer"] = timer_unit(host, job, on_calendar(cron, job.timezone))
     return dict(sorted(files.items()))
@@ -376,6 +494,7 @@ def job_problems(path: str, job: Job) -> list[tuple[str, str, str]]:
 def backups_problems(manifest: Manifest) -> list[tuple[str, str, str]]:
     problems: list[tuple[str, str, str]] = []
     registry = load_modules()
+    databases = known_databases(manifest)
     for host in sorted(manifest.hosts):
         modules = manifest.host_modules(host)
         if MODULE not in modules:
@@ -411,7 +530,76 @@ def backups_problems(manifest: Manifest) -> list[tuple[str, str, str]]:
                     )
                 )
             problems += job_problems(where, job)
+            problems += database_problems(where, host, job, databases)
+        problems += version_problems(path, jobs)
     return problems
+
+
+def database_problems(
+    path: str, host: str, job: Job, databases: Databases
+) -> list[tuple[str, str, str]]:
+    if not job.database:
+        return []
+    where = f"{path}.database"
+    found = databases.get(job.database)
+    if found is None:
+        known = sorted(
+            uid for uid, (_, source) in databases.items() if source.get("type") == POSTGRES
+        )
+        return [
+            (
+                where,
+                "backup-database",
+                f"no datasource with uid {job.database!r} under modules.grafana.datasources of"
+                f" any host; the postgres ones: {', '.join(known) or 'none'}",
+            )
+        ]
+    home, source = found
+    if source.get("type") != POSTGRES:
+        return [
+            (
+                where,
+                "backup-database",
+                f"the datasource {job.database} is of type {source.get('type')}; a dump job dumps"
+                " postgres only",
+            )
+        ]
+    address = str(source.get("url")).rpartition(":")[0]
+    if LOOPBACK.match(address):
+        return [
+            (
+                where,
+                "backup-database",
+                f"{address} is the container the dump runs in, not the database: give the"
+                f" datasource {job.database} an address the host reaches",
+            )
+        ]
+    if BARE_NAME.match(address) and home != host:
+        return [
+            (
+                where,
+                "backup-database",
+                f"{address} is a name on the compose network of {home}, where Grafana reads the"
+                f" database, and {host} cannot resolve it: run the job on {home} or give the"
+                f" datasource {job.database} an address",
+            )
+        ]
+    return []
+
+
+def version_problems(path: str, jobs: list[Job]) -> list[tuple[str, str, str]]:
+    chosen = [job for job in jobs if job.database]
+    if len({job.version for job in chosen}) < 2:
+        return []
+    listed = ", ".join(f"{job.name} {job.version}" for job in chosen)
+    return [
+        (
+            f"{path}.jobs",
+            "backup-database",
+            f"the database jobs of a host dump in one {DUMPS} container, with one pg_dump: give"
+            f" them one version ({listed})",
+        )
+    ]
 
 
 def metrics_settings(manifest: Manifest) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:

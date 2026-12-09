@@ -1,5 +1,5 @@
 name: backups
-summary: The metrics contract of every dump job on a host, its own and the built-in dumps of other modules, each wrapped by backups/backup_run.sh, with an alert on a failed run and one on a missing run whose threshold follows from the cron schedule, and systemd timers for the jobs whose command the manifest gives.
+summary: The metrics contract of every dump job on a host, its own and the built-in dumps of other modules, each wrapped by backups/backup_run.sh, with an alert on a failed run and one on a missing run whose threshold follows from the cron schedule, and systemd timers for the jobs whose command the manifest gives or whose pg_dump of a Grafana PostgreSQL datasource it writes.
 requires:
   metrics: {}
   node: {}
@@ -24,6 +24,14 @@ settings_schema:
         dependentRequired:
           command: [output]
           output: [command]
+          database: [version]
+          version: [database]
+          directory: [database]
+          keep_days: [database]
+          user: [database]
+          password_env: [user]
+        not:
+          required: [command, database]
         properties:
           schedule:
             type: string
@@ -37,6 +45,26 @@ settings_schema:
           output:
             type: string
             pattern: '^/[^"\\`\x00-\x1f\x7f]+$'
+          database:
+            type: string
+            pattern: "^[A-Za-z0-9_-]{1,40}$"
+          version:
+            type: integer
+            minimum: 14
+            maximum: 19
+          directory:
+            type: string
+            pattern: '^(/[^/"\\`$:\x00-\x1f\x7f]+)+/?$'
+          keep_days:
+            type: integer
+            minimum: 1
+            maximum: 3650
+          user:
+            type: string
+            pattern: '^[^\x00-\x1f\x7f]+$'
+          password_env:
+            type: string
+            pattern: "^[A-Z][A-Z0-9_]*$"
     timezone:
       type: string
       pattern: '^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$'
@@ -52,6 +80,15 @@ services:
     metrics: [ayeops_backup_max_age_seconds, ayeops_backup_rpo_seconds, ayeops_backup_declared_timestamp_seconds, ayeops_backup_last_success_timestamp_seconds, ayeops_backup_last_run_success, ayeops_backup_last_size_bytes, ayeops_backup_last_duration_seconds]
     alerts: [backup-missing, backup-failed]
     logs: docker
+    status:
+      internal: users never see a dump until a restore needs it
+  backup-dumps:
+    description: Holds pg_dump of the PostgreSQL major the host's database jobs name and the passwords of their logins, idle until a job's timer runs a dump in it with docker compose exec, which writes the dump into the job's directory on the host.
+    memory: 256m
+    cpus: 1.0
+    metrics: [ayeops_backup_last_run_success, ayeops_backup_last_success_timestamp_seconds, ayeops_backup_last_size_bytes, ayeops_backup_last_duration_seconds]
+    alerts: [backup-failed, backup-missing]
+    logs: journald
     status:
       internal: users never see a dump until a restore needs it
 alerts:
@@ -76,3 +113,14 @@ files:
     dest: backups/backup_run.sh
   - src: files/backup_jobs.sh
     dest: backups/backup_jobs.sh
+  - src: files/db_dump.sh
+    dest: backups/db_dump.sh
+    when: backups.dumps
+permissions:
+  - issuer: "postgres at {{ datasources[item.database].url }}"
+    credential: "database login {{ item.user or datasources[item.database].user }}"
+    env: ["{{ item.password_env if item.user else datasources[item.database].password_env }}"]
+    each: "settings.jobs.values() | selectattr('database') | list"
+    when: "item.password_env if item.user else datasources[item.database].password_env"
+    grants:
+      - "read every table, sequence and large object of {{ datasources[item.database].database }} for pg_dump: membership in pg_read_all_data on PostgreSQL 14 and later; no write, no superuser"
