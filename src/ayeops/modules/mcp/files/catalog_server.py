@@ -7,7 +7,10 @@ import socket
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,6 +34,13 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 CRITICALITIES = ["critical", "high", "normal", "low"]
 STATUS_KINDS = ["public", "internal", "none"]
+DEPLOY_TOOL = "list_deploys"
+DEPLOY_METRIC = "ayeops_deploy_timestamp_seconds"
+DEPLOY_DAYS = 7
+MAX_DAYS = 90
+DEPLOY_LIMIT = 50
+QUERY_TIMEOUT = 5.0
+QUERY_BYTES = 4194304
 READ_ONLY = {
     "readOnlyHint": True,
     "destructiveHint": False,
@@ -41,6 +51,7 @@ INSTRUCTIONS = (
     "The service catalog of this AyeOps fleet and the runbooks of its alerts, read-only and"
     " built when the stack was rendered. Start with list_services, read one service with"
     " get_service, its alerts with list_alerts and what to do about an alert with get_runbook."
+    " When list_deploys is listed, it reads the recent aye deploys of each host from the metrics."
 )
 
 
@@ -96,10 +107,26 @@ TOOLS: dict[str, dict[str, Any]] = {
         "properties": {"alert": string_arg("the alert name, for example target-down")},
         "required": ["alert"],
     },
+    DEPLOY_TOOL: {
+        "description": "Recent aye deploys, newest first, read from the metrics of the fleet:"
+        " host, time, manifest commit, build time, who ran it, result (ok, unhealthy, up-failed,"
+        " ps-failed) and the services whose image or configuration changed or that were removed"
+        " (null when the host kept no record of the deploy before).",
+        "properties": {
+            "host": string_arg("only the deploys of this host"),
+            "days": {"type": "integer", "minimum": 1, "maximum": MAX_DAYS},
+            "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT},
+        },
+        "required": [],
+    },
 }
 
 
-def tool_list() -> list[dict[str, Any]]:
+def available(catalog: Mapping[str, Any]) -> list[str]:
+    return [name for name in TOOLS if name != DEPLOY_TOOL or catalog.get("metrics_url")]
+
+
+def tool_list(catalog: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [
         {
             "name": name,
@@ -113,6 +140,7 @@ def tool_list() -> list[dict[str, Any]]:
             "annotations": READ_ONLY,
         }
         for name, spec in TOOLS.items()
+        if name in available(catalog)
     ]
 
 
@@ -251,12 +279,85 @@ def get_runbook(catalog: Mapping[str, Any], arguments: Mapping[str, Any]) -> dic
     return result
 
 
+def fetch(url: str, timeout: float) -> bytes:
+    with urllib.request.urlopen(url, timeout=timeout) as reply:
+        body: bytes = reply.read(QUERY_BYTES)
+    return body
+
+
+FETCH: Callable[[str, float], bytes] = fetch
+
+
+def selector(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def deploy_query(host: str | None, days: int) -> str:
+    match = f'{{host="{selector(host)}"}}' if host is not None else ""
+    return f"last_over_time({DEPLOY_METRIC}{match}[{days}d])"
+
+
+def query_metrics(base: str, query: str) -> list[dict[str, Any]]:
+    url = f"{base.rstrip('/')}/api/v1/query?{urllib.parse.urlencode({'query': query})}"
+    try:
+        answer = json.loads(FETCH(url, QUERY_TIMEOUT))
+    except (OSError, ValueError) as error:
+        raise ToolError(f"the metrics store did not answer: {type(error).__name__}") from error
+    if not isinstance(answer, dict) or answer.get("status") != "success":
+        raise ToolError("the metrics store answered without success")
+    result = (answer.get("data") or {}).get("result")
+    return [item for item in result if isinstance(item, dict)] if isinstance(result, list) else []
+
+
+def service_names(text: str) -> list[str]:
+    return [name for name in text.split(",") if name]
+
+
+def deploy_row(item: Mapping[str, Any]) -> dict[str, Any] | None:
+    metric = item.get("metric") or {}
+    value = item.get("value") or []
+    try:
+        at = float(value[1])
+    except (IndexError, TypeError, ValueError):
+        return None
+    known = metric.get("baseline") == "yes"
+    return {
+        "host": str(metric.get("host") or ""),
+        "time": datetime.fromtimestamp(at, UTC).isoformat(timespec="seconds"),
+        "epoch": at,
+        "commit": str(metric.get("commit") or ""),
+        "build_time": str(metric.get("build_time") or ""),
+        "by": str(metric.get("by") or ""),
+        "result": str(metric.get("result") or ""),
+        "changed": service_names(str(metric.get("changed") or "")) if known else None,
+        "removed": service_names(str(metric.get("removed") or "")) if known else None,
+    }
+
+
+def list_deploys(catalog: Mapping[str, Any], arguments: Mapping[str, Any]) -> dict[str, Any]:
+    host = arguments.get("host")
+    if host is not None and host not in catalog["hosts"]:
+        raise ToolError(f"no host {host}; list_hosts names them")
+    days = int(arguments.get("days", DEPLOY_DAYS))
+    found = query_metrics(str(catalog["metrics_url"]), deploy_query(host, days))
+    rows = [row for item in found if (row := deploy_row(item)) is not None]
+    rows.sort(key=lambda row: (-row["epoch"], row["host"]))
+    limit = int(arguments.get("limit", DEPLOY_LIMIT))
+    return {
+        "days": days,
+        "count": len(rows),
+        "truncated": len(rows) > limit,
+        "deploys": rows[:limit],
+    }
+
+
 HANDLERS: dict[str, Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]]] = {
     "list_hosts": list_hosts,
     "list_services": list_services,
     "get_service": get_service,
     "list_alerts": list_alerts,
     "get_runbook": get_runbook,
+    DEPLOY_TOOL: list_deploys,
 }
 
 
@@ -314,7 +415,7 @@ def tool_result(payload: dict[str, Any], error: bool = False) -> dict[str, Any]:
 
 def call_tool(catalog: Mapping[str, Any], params: Mapping[str, Any], metrics: Metrics) -> Any:
     name = params.get("name")
-    if not isinstance(name, str) or name not in TOOLS:
+    if not isinstance(name, str) or name not in available(catalog):
         raise RpcError(INVALID_PARAMS, f"unknown tool {name}")
     try:
         arguments = check_args(name, params.get("arguments"))
@@ -351,7 +452,7 @@ def dispatch(
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": tool_list()}
+        return {"tools": tool_list(catalog)}
     if method == "tools/call":
         return call_tool(catalog, params, metrics)
     raise RpcError(METHOD_NOT_FOUND, f"method {method} is not served")

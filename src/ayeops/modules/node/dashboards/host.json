@@ -1,4 +1,26 @@
 {
+  "annotations": {
+    "list": [
+      {
+        "datasource": {
+          "type": "prometheus",
+          "uid": "victoriametrics"
+        },
+        "enable": true,
+        "expr": "ayeops_deploy_timestamp_seconds{host=~\"$host\"} * 1000",
+        "iconColor": "blue",
+        "name": {
+          "en": "Deploys",
+          "uk": "Деплої"
+        },
+        "step": "60s",
+        "tagKeys": "host,result",
+        "textFormat": "changed: {{changed}} removed: {{removed}} build: {{build_time}} by: {{by}}",
+        "titleFormat": "aye deploy {{commit}}",
+        "useValueForTime": true
+      }
+    ]
+  },
   "editable": false,
   "panels": [
     {

@@ -707,3 +707,234 @@ def test_a_service_without_a_status_mark_is_listed_as_none() -> None:
 def test_a_description_of_exactly_the_limit_is_kept_whole() -> None:
     assert server.short("x" * 200) == "x" * 200
     assert server.short("x" * 201) == "x" * 197 + "..."
+
+
+DEPLOYS = {**CATALOG, "metrics_url": "http://victoriametrics:8428/"}
+
+
+def deploy_sample(value: Any, **labels: str) -> dict[str, Any]:
+    return {
+        "metric": {"__name__": "ayeops_deploy_timestamp_seconds", **labels},
+        "value": [9, value],
+    }
+
+
+class FakeMetrics:
+    def __init__(self, answer: Any) -> None:
+        self.answer = answer
+        self.asked: list[tuple[str, float]] = []
+
+    def __call__(self, url: str, timeout: float) -> bytes:
+        self.asked.append((url, timeout))
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        if isinstance(self.answer, bytes):
+            return self.answer
+        return json.dumps(self.answer).encode()
+
+
+def vm_result(*items: Any) -> dict[str, Any]:
+    return {"status": "success", "data": {"resultType": "vector", "result": list(items)}}
+
+
+def use_metrics(monkeypatch: pytest.MonkeyPatch, answer: Any) -> FakeMetrics:
+    fake = FakeMetrics(answer)
+    monkeypatch.setattr(server, "FETCH", fake)
+    return fake
+
+
+def test_list_deploys_is_listed_only_when_the_catalog_names_a_metrics_store() -> None:
+    def names(catalog: Any) -> list[str]:
+        reply = server.handle(catalog, rpc("tools/list"), server.Metrics())
+        return [tool["name"] for tool in reply["result"]["tools"]]
+
+    assert names(DEPLOYS)[-1] == "list_deploys"
+    assert len(names(DEPLOYS)) == 6
+    assert "list_deploys" not in names(CATALOG)
+    assert "list_deploys" not in names({**CATALOG, "metrics_url": ""})
+    assert server.available(DEPLOYS) == [*server.available(CATALOG), "list_deploys"]
+    reply = server.handle(CATALOG, rpc("tools/call", {"name": "list_deploys"}), server.Metrics())
+    assert reply["error"] == {"code": server.INVALID_PARAMS, "message": "unknown tool list_deploys"}
+    schema = server.TOOLS["list_deploys"]["properties"]
+    assert schema["days"] == {"type": "integer", "minimum": 1, "maximum": 90}
+    assert schema["limit"]["maximum"] == server.MAX_LIMIT
+
+
+def test_list_deploys_reads_the_deploy_series_newest_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = use_metrics(
+        monkeypatch,
+        vm_result(
+            deploy_sample(
+                "1767225600",
+                host="edge",
+                at="1767225600",
+                baseline="yes",
+                build_time="2026-01-01 00:00 UTC",
+                by="ci",
+                changed="web,db",
+                commit="abc1234",
+                removed="",
+                result="ok",
+            ),
+            deploy_sample("1767229200", host="central", baseline="no", result="unhealthy"),
+            deploy_sample("1767225600", host="central", baseline="yes", changed="", removed="old"),
+            deploy_sample("soon", host="edge"),
+            {"metric": {"host": "edge"}},
+            "noise",
+        ),
+    )
+    found = payload(call("list_deploys", {}, DEPLOYS))
+    assert fake.asked == [
+        (
+            "http://victoriametrics:8428/api/v1/query?query="
+            "last_over_time%28ayeops_deploy_timestamp_seconds%5B7d%5D%29",
+            5.0,
+        )
+    ]
+    assert found == {
+        "days": 7,
+        "count": 3,
+        "truncated": False,
+        "deploys": [
+            {
+                "host": "central",
+                "time": "2026-01-01T01:00:00+00:00",
+                "epoch": 1767229200.0,
+                "commit": "",
+                "build_time": "",
+                "by": "",
+                "result": "unhealthy",
+                "changed": None,
+                "removed": None,
+            },
+            {
+                "host": "central",
+                "time": "2026-01-01T00:00:00+00:00",
+                "epoch": 1767225600.0,
+                "commit": "",
+                "build_time": "",
+                "by": "",
+                "result": "",
+                "changed": [],
+                "removed": ["old"],
+            },
+            {
+                "host": "edge",
+                "time": "2026-01-01T00:00:00+00:00",
+                "epoch": 1767225600.0,
+                "commit": "abc1234",
+                "build_time": "2026-01-01 00:00 UTC",
+                "by": "ci",
+                "result": "ok",
+                "changed": ["web", "db"],
+                "removed": [],
+            },
+        ],
+    }
+
+
+def test_list_deploys_narrows_to_a_host_a_window_and_a_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [deploy_sample(str(1767225600 + i), host="edge", baseline="yes") for i in range(3)]
+    fake = use_metrics(monkeypatch, vm_result(*rows))
+    found = payload(call("list_deploys", {"host": "edge", "days": 30, "limit": 2}, DEPLOYS))
+    wanted = "last_over_time%28ayeops_deploy_timestamp_seconds%7Bhost%3D%22edge%22%7D%5B30d%5D%29"
+    assert fake.asked[0][0].endswith(f"?query={wanted}")
+    assert (found["days"], found["count"], found["truncated"]) == (30, 3, True)
+    assert [row["epoch"] for row in found["deploys"]] == [1767225602.0, 1767225601.0]
+    exact = payload(call("list_deploys", {"limit": 3}, DEPLOYS))
+    assert (exact["count"], exact["truncated"], len(exact["deploys"])) == (3, False, 3)
+    many = [deploy_sample(str(1767225600 + i), host="edge") for i in range(51)]
+    use_metrics(monkeypatch, vm_result(*many))
+    default = payload(call("list_deploys", {}, DEPLOYS))
+    assert (default["count"], default["truncated"], len(default["deploys"])) == (51, True, 50)
+
+
+def test_deploy_query_escapes_the_host_selector() -> None:
+    assert server.deploy_query('a"b\\c', 1) == (
+        'last_over_time(ayeops_deploy_timestamp_seconds{host="a\\"b\\\\c"}[1d])'
+    )
+    assert server.deploy_query(None, 90) == "last_over_time(ayeops_deploy_timestamp_seconds[90d])"
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (OSError("refused"), "the metrics store did not answer: OSError"),
+        (b"not json", "the metrics store did not answer: JSONDecodeError"),
+        ({"status": "error"}, "the metrics store answered without success"),
+        ([1], "the metrics store answered without success"),
+    ],
+)
+def test_list_deploys_says_when_the_metrics_store_fails(
+    monkeypatch: pytest.MonkeyPatch, answer: Any, message: str
+) -> None:
+    use_metrics(monkeypatch, answer)
+    assert failure(call("list_deploys", {}, DEPLOYS)) == message
+
+
+def test_list_deploys_takes_an_empty_or_odd_answer_as_no_deploys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for data in ({}, {"result": None}, {"result": "x"}):
+        use_metrics(monkeypatch, {"status": "success", "data": data})
+        assert payload(call("list_deploys", {}, DEPLOYS))["count"] == 0
+    use_metrics(monkeypatch, {"status": "success"})
+    assert payload(call("list_deploys", {}, DEPLOYS))["deploys"] == []
+
+
+def test_list_deploys_refuses_an_unknown_host_and_bad_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = use_metrics(monkeypatch, vm_result())
+    assert failure(call("list_deploys", {"host": "nowhere"}, DEPLOYS)) == (
+        "no host nowhere; list_hosts names them"
+    )
+    assert failure(call("list_deploys", {"days": 91}, DEPLOYS)) == "days must be from 1 to 90"
+    assert failure(call("list_deploys", {"days": 0}, DEPLOYS)) == "days must be from 1 to 90"
+    assert fake.asked == []
+
+
+def test_deploy_row_skips_a_sample_without_a_number() -> None:
+    assert server.deploy_row({"metric": {}, "value": [1]}) is None
+    assert server.deploy_row({"metric": {}, "value": [1, None]}) is None
+    assert server.deploy_row({"metric": {}}) is None
+    assert server.deploy_row({"value": [1, "0"]}) == {
+        "host": "",
+        "time": "1970-01-01T00:00:00+00:00",
+        "epoch": 0.0,
+        "commit": "",
+        "build_time": "",
+        "by": "",
+        "result": "",
+        "changed": None,
+        "removed": None,
+    }
+    assert server.service_names(",a,,b,") == ["a", "b"]
+
+
+def test_fetch_reads_at_most_the_query_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, float, int]] = []
+
+    class Reply:
+        def __enter__(self) -> Reply:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def read(self, size: int) -> bytes:
+            seen.append(("read", 0.0, size))
+            return b"{}"
+
+    def urlopen(url: str, timeout: float) -> Reply:
+        seen.append((url, timeout, 0))
+        return Reply()
+
+    monkeypatch.setattr(server.urllib.request, "urlopen", urlopen)
+    assert server.fetch("http://vm/x", 2.5) == b"{}"
+    assert seen == [("http://vm/x", 2.5, 0), ("read", 0.0, 4194304)]
+    assert server.FETCH is server.fetch

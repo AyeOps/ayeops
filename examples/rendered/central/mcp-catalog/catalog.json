@@ -1188,6 +1188,7 @@
       "zone": "office"
     }
   },
+  "metrics_url": "http://victoriametrics:8428",
   "project": "acme",
   "runbooks": {
     "acme-db-dump-small": {
@@ -2156,7 +2157,7 @@
         "memory-low",
         "swap-out-sustained"
       ],
-      "description": "Exposes CPU, memory, disk and filesystem metrics of the host and the battery textfile.",
+      "description": "Exposes CPU, memory, disk and filesystem metrics of the host, the battery textfile and the record aye deploy keeps of each deploy.",
       "host": "central",
       "id": "central/node-exporter",
       "logs": "docker",
@@ -2705,7 +2706,7 @@
         "memory-low",
         "swap-out-sustained"
       ],
-      "description": "Exposes CPU, memory, disk and filesystem metrics of the host and the battery textfile.",
+      "description": "Exposes CPU, memory, disk and filesystem metrics of the host, the battery textfile and the record aye deploy keeps of each deploy.",
       "host": "edge",
       "id": "edge/node-exporter",
       "logs": "docker",

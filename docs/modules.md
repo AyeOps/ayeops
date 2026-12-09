@@ -318,6 +318,13 @@ it on the next scrape. Create the directory before `docker compose up`, world-re
 node-exporter runs as `nobody`; a host job writes its file to a temporary name in the same
 directory and renames it, so a scrape never reads half a file.
 
+node-exporter reads a second textfile directory, `<dir>/.aye-deploys` of the compose project
+mounted read-only at `/deploys`, where every `aye deploy` leaves its
+[deploy record](deploy.md#deploy-record): `ayeops_deploy_timestamp_seconds{at,baseline,build_time,by,changed,commit,removed,result}`,
+one series per deploy, the last 20 of them, its value the time the deploy ended. The
+`AyeOps / Hosts` dashboard draws each as an annotation, `Deploys`, titled with the commit and
+tagged with the host and the result. A host deployed by other means serves an empty directory.
+
 Alerts: `host-down` (no fresh `up{job="node"}` for three minutes, using MetricsQL `lag`, or the
 exporter answering `up == 0`; judged per host with `max by (host)` and fired on every node
 series of the host seen in the last day, so a series whose labels changed, a host that moved to
@@ -2231,7 +2238,7 @@ dossier, capped at `dossier_tokens`:
 | `series` | VictoriaMetrics `query_range` | the rule's expression without its `> bool N` comparison over `lookback_minutes`: up to 5 series with first, min, max, last and 12 points |
 | `host` | node-exporter | CPU busy, memory available, load per CPU, swap-out rate, the three fullest filesystems of the alert's host |
 | `containers` | cAdvisor | restarts in the last hour and memory of the service's containers, or the five most restarted on the host |
-| `deploys` | `aye report` (`aye_step_finished_timestamp_seconds{step="deploy"}`) | deploys of the last day with project, job, commit, minutes before the alert, success |
+| `deploys` | `aye report` (`aye_step_finished_timestamp_seconds{step="deploy"}`) and the [deploy record](deploy.md#deploy-record) of the alert's host (`ayeops_deploy_timestamp_seconds{host}`) | deploys of the last day, the five nearest the alert: project, job, commit, minutes before the alert, success; a host deploy also its `result` and the services it `changed` and `removed` (`unknown` for a host's first record); who ran it stays out |
 | `logs` | Loki `{host, compose_service or container}` filtered to error words | up to 500 lines grouped into at most 8 signatures (numbers, ids, addresses, times and quoted strings masked) with count, first and last minute, sources and two samples of 200 characters |
 | `service` | the manifest | host, `depends_on`, description |
 | `missing` | | each source that failed or timed out; the run goes on without it |
@@ -2325,14 +2332,16 @@ journal of the [incidents](#incidents) module: the same alert title, the same `h
 |---|---|---|
 | a person | a verdict, see below | as given; it wins over any label, before or after it |
 | `reconciler` | `increase(ayeops_reconciler_successes_total{host}[...])` from VictoriaMetrics over the alert, from 5 minutes before it to its resolve, and with [logs](#logs) the reconciler's own `attempt` lines with `success: true` from Loki | `container-down` on the containers it started (`exact`), or on its compose projects when Loki has no line |
+| `deploy` | the [deploy record](deploy.md#deploy-record) of the run's host from VictoriaMetrics: the last `aye deploy` with `result="ok"` that ended between the alert and 2 minutes after its resolve and changed or removed a service, or whose changes are unknown (the host's first record) | `bad-change` on the services it changed and removed (`exact`), or on the class alone when they are unknown |
 | `incidents` | a host alert in the incident journal (a record with `modules`, such as `host-down`) on the run's host that ended between 5 minutes before the alert and 5 minutes after its resolve; the run's own incident does not count | `host-down` on the host |
 | `none` | nothing of the above (`reason: no-signal`, or `reason: acknowledged` when a person acknowledged the incident in GoAlert), or no resolve within two days (`reason: unresolved`) | none; the run is unexplained, not a miss |
 
 A hypothesis matches when its `cause_class` is the class of the fix and, for an `exact` fix,
 its `target` names one of the fix's targets on whole parts of the name: `web` matches
 `acme-apps-web-1`, `we` and `web-2` do not. `matched_rank` is the rank of the first one that
-matches, `0` when none does. The labeller only reads: VictoriaMetrics, Loki and the incident
-journal, which the render mounts read-only (`incidents-journal:/incidents:ro`) when incidents
+matches, `0` when none does. A deploy before the alert is no fix: it may be the cause, and it
+reaches the model through the dossier, but only what ended the incident labels it. The labeller
+only reads: VictoriaMetrics, Loki and the incident journal, which the render mounts read-only (`incidents-journal:/incidents:ro`) when incidents
 runs on the same host; it writes its own journal and messages nobody.
 
 A person gives a verdict through the agent's authenticated `/outcome` endpoint, from the host:
@@ -3364,6 +3373,7 @@ server. Its tools, `<name>_<tool>` at the client:
 | `get_service` | one service's entry: description, host, group, criticality, url, `depends_on`, `clients`, metrics, alert names, log source, status mark, cloud dependencies; `service` is a name, or `host/name` when it runs on several hosts |
 | `list_alerts` | the alerts of a service: title, severity, `for`, summary, the expression or the baseline metric, the owning module or service, the runbook name and url |
 | `get_runbook` | the runbook of an alert by the alert's name (or by the runbook's): its url and Markdown text |
+| `list_deploys` | recent `aye deploy` runs from the [deploy record](deploy.md#deploy-record), newest first: host, time, commit, build time, who ran it, result and the services changed and removed (`null` for a host's first record); filters `host`, `days` (1 to 90, default 7), `limit` (default 50). Only on a host that runs `metrics` with `role: server`: the render then puts its address, `http://victoriametrics:8428`, into `catalog.json` as `metrics_url` and the server asks `last_over_time(ayeops_deploy_timestamp_seconds[<days>d])` over the compose network; elsewhere the tool is not listed and the default allow rule leaves it out, and `aye check` refuses it in `tools` (`mcp-source`) |
 
 The file holds only these fields, picked one by one: no `login`, `checks`, module settings,
 host address or `public_bind`, no `.env` value and no variable of `aye permissions`; user names,

@@ -46,12 +46,13 @@ Next: the Worker, its D1 database and DNS from the manifest with OpenTofu, see
 
 Ships: the [`mcp`](modules.md#mcp) module renders agentgateway as the hub, with read-only tools
 from Grafana, VictoriaMetrics and S3 stores, the `catalog` source (hosts, services, alerts and
-runbooks, rendered from the manifest), other MCP servers and OpenAPI specs, reached over ssh on
-the host's loopback port; a tool that writes runs only from `allow_write`.
+runbooks, rendered from the manifest, and recent deploys from the
+[deploy record](deploy.md#deploy-record) of each host), other MCP servers and OpenAPI specs,
+reached over ssh on the host's loopback port; a tool that writes runs only from `allow_write`.
 
 Next, from the [design](mcp.md): the `cli` adapter, MCP servers from an image, the ContextForge
-and Docker providers, per-identity rules for the autopilot, the autopilot's tool list on the
-`catalog_*` tools, and recent deploys in the catalog.
+and Docker providers, per-identity rules for the autopilot, and the autopilot's tool list on the
+`catalog_*` tools.
 
 MCP clients through ingress: today oauth2-proxy signs people in with a browser cookie, which
 Claude Code and other MCP clients do not do, so they use the loopback port over ssh. The
@@ -82,12 +83,12 @@ webhook for critical alerts, a dossier collected by plain code with secrets mask
 leaves the host, up to three ranked hypotheses from the model under hard spend caps, and a
 journal of every run with its time to first answer, tokens and cost. It runs no action and
 messages nobody unless asked. After each incident it labels which hypothesis matched what fixed
-it, from the reconciler, a host outage in the incident journal and a person's verdict, tells a
-run a person acknowledged in GoAlert apart, and exports the hit rate per incident class and rank
-to the `Incidents` dashboard.
+it, from the reconciler, an `aye deploy` of the host during the incident, a host outage in the
+incident journal and a person's verdict, tells a run a person acknowledged in GoAlert apart, and
+exports the hit rate per incident class and rank to the `Incidents` dashboard; the dossier holds
+the deploys of the alert's host before it with the services each changed.
 
-Next: deploys during the incident as a further signal, the read-only MCP tools for a bounded
-agent loop, and then level 2 for each incident class whose measured hit rate earns it. A
+Next: the read-only MCP tools for a bounded agent loop, and then level 2 for each incident class whose measured hit rate earns it. A
 service that is down, as opposed to degraded, may then have its hypotheses tested one after
 another with actions that can be undone, before the person on call is awake.
 

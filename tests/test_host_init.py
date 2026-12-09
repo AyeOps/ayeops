@@ -174,16 +174,17 @@ RULE = [
     f"    {HELPER} /opt/ayeops/central up, \\",
     f"    {HELPER} /opt/ayeops/central ps, \\",
     f"    {HELPER} /opt/ayeops/central diff, \\",
-    f"    {HELPER} /opt/ayeops/central timers",
+    f"    {HELPER} /opt/ayeops/central timers, \\",
+    f"    {HELPER} /opt/ayeops/central record",
 ]
 
 
-def test_sudoers_allows_exactly_the_seven_steps_on_one_directory() -> None:
+def test_sudoers_allows_exactly_the_eight_steps_on_one_directory() -> None:
     text = sudoers(Plan("central", "aye"))
     assert text.splitlines() == ["Defaults:aye !requiretty", *RULE]
     assert not set("*?[]") & set(text)
     assert "ALL\n" not in text
-    assert text.endswith("timers\n")
+    assert text.endswith("record\n")
 
 
 def test_the_sudo_rs_rule_is_the_same_command_list_without_defaults() -> None:
@@ -274,6 +275,8 @@ def test_the_script_embeds_the_packaged_helper_scripts_byte_for_byte() -> None:
     assert f"<<'AYE_HOST_INIT_EOF'\n{hostside('diff.sh')}AYE_HOST_INIT_EOF\n" in script
     assert f"<<'AYE_HOST_INIT_EOF'\n{hostside('timers.sh')}AYE_HOST_INIT_EOF\n" in script
     assert 'install_file "$LIB/timers.sh" "$LIB/timers.sh.aye-new" 0:0 0644' in script
+    assert f"<<'AYE_HOST_INIT_EOF'\n{hostside('record.sh')}AYE_HOST_INIT_EOF\n" in script
+    assert 'install_file "$LIB/record.sh" "$LIB/record.sh.aye-new" 0:0 0644' in script
     assert script.splitlines()[-1] == (
         "say 'deploy with: aye deploy acme.yaml --host central --ssh aye@10.8.0.1 --helper'"
     )
@@ -315,6 +318,9 @@ def test_the_script_sets_up_the_host_under_a_fake_root_and_is_idempotent(tmp_pat
     timers = root / "usr/local/libexec/ayeops/timers.sh"
     assert timers.read_text("utf-8") == hostside("timers.sh")
     assert owner(state, timers) == "0:0 644"
+    recorder = root / "usr/local/libexec/ayeops/record.sh"
+    assert recorder.read_text("utf-8") == hostside("record.sh")
+    assert owner(state, recorder) == "0:0 644"
     assert not [line for line in lines if "systemctl" in line]
     rule = root / "etc/sudoers.d/ayeops-aye-central"
     assert rule.read_text("utf-8") == sudoers(plan)
@@ -420,6 +426,7 @@ def patched_helper(tmp_path: Path, bin_dir: Path) -> tuple[Path, Path]:
     (lib / "pull.sh").write_text(hostside("pull.sh"), encoding="utf-8", newline="\n")
     (lib / "swap.sh").write_text(hostside("swap.sh"), encoding="utf-8", newline="\n")
     (lib / "diff.sh").write_text(hostside("diff.sh"), encoding="utf-8", newline="\n")
+    (lib / "record.sh").write_text(hostside("record.sh"), encoding="utf-8", newline="\n")
     units = tmp_path / "units"
     units.mkdir()
     timers = hostside("timers.sh").replace("\nU=/etc/systemd/system\n", f"\nU={posix(units)}\n")
@@ -584,7 +591,21 @@ def test_deploy_through_the_helper_swaps_atomically_and_starts_compose(tmp_path:
         return Result(done.returncode, done.stdout.decode(), done.stderr.decode())
 
     assert deploy(EXAMPLE, "edge", "aye@edge", runner=runner, helper=True) == 0
-    assert [command.split()[-1] for command in seen] == ["pull", "swap", "up", "timers", "ps"]
+    assert [command.split()[-1] for command in seen] == [
+        "pull",
+        "swap",
+        "up",
+        "timers",
+        "ps",
+        "record",
+    ]
+    journal = base / "edge" / ".aye-deploys" / "ayeops_deploy.prom"
+    (line,) = [x for x in journal.read_text("utf-8").splitlines() if not x.startswith("#")]
+    assert 'baseline="no"' in line
+    assert 'result="ok"' in line
+    assert (base / "edge" / ".aye-deploys" / "services").read_text("utf-8").count("\n") == len(
+        compose["services"]
+    )
     unit = "ayeops-edge-backup-acme-db"
     installed = tmp_path / "units"
     assert sorted(path.name for path in installed.iterdir()) == [

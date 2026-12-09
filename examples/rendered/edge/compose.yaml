@@ -499,6 +499,7 @@ services:
     command:
     - --path.rootfs=/host
     - --collector.textfile.directory=/textfile
+    - --collector.textfile.directory=/deploys
     cpus: 0.25
     healthcheck:
       interval: 30s
@@ -529,6 +530,7 @@ services:
     volumes:
     - /:/host:ro,rslave
     - /var/lib/ayeops/textfile:/textfile:ro
+    - ./.aye-deploys:/deploys:ro
   nvidia-gpu-exporter:
     command:
     - --collect.backend=exec

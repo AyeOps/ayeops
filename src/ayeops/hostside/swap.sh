@@ -53,6 +53,9 @@ env_sums() {
   env_sum
 }
 mkdir -p "$D"
+if [ ! -L "$D/.aye-deploys" ]; then
+  mkdir -p "$D/.aye-deploys"
+fi
 rm -rf "$S"
 mkdir -p "$S"
 tar -xzf - --no-same-owner -C "$S"

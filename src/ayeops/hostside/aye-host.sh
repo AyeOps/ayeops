@@ -6,7 +6,7 @@ BASE=/opt/ayeops
 LIB=/usr/local/libexec/ayeops
 SELF=$LIB/aye-host
 RULES=grafana/provisioning/alerting/rules.yaml
-USAGE="usage: aye-host <$BASE/name> rules|pull|swap|up|ps|diff|timers"
+USAGE="usage: aye-host <$BASE/name> rules|pull|swap|up|ps|diff|timers|record"
 
 refuse() {
   echo "aye-host: $*" >&2
@@ -56,6 +56,7 @@ step() {
     ps) exec docker compose ps --all --format json ;;
     diff) exec sh "$LIB/diff.sh" "$1" ;;
     timers) exec sh "$LIB/timers.sh" "$1" ;;
+    record) exec sh "$LIB/record.sh" "$1" ;;
     *) refuse "$USAGE" ;;
   esac
 }
