@@ -281,7 +281,7 @@ groups:
     uid: aye-autopilot-cap-reached
   - annotations:
       __dashboardUid__: ayeops-incidents
-      __panelId__: '39'
+      __panelId__: '45'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/autopilot-action-unhealthy.md
       summary: An action of the autopilot on {{ .Labels.host }} failed or left its service unhealthy within the health window in the last hour; it tries nothing else, a person is needed
     condition: C
@@ -320,7 +320,7 @@ groups:
     uid: aye-autopilot-action-unhealthy
   - annotations:
       __dashboardUid__: ayeops-incidents
-      __panelId__: '43'
+      __panelId__: '49'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/autopilot-executor-failing.md
       summary: The reconciler on {{ .Labels.host }} refused an action of the autopilot or could not be reached in the last hour
     condition: C

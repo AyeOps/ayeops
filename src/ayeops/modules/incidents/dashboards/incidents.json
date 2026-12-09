@@ -1469,9 +1469,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 80
+        "y": 96
       },
-      "id": 38,
+      "id": 44,
       "panels": [],
       "title": "Autopilot actions",
       "type": "row"
@@ -1495,9 +1495,9 @@
         "h": 6,
         "w": 8,
         "x": 0,
-        "y": 81
+        "y": 97
       },
-      "id": 39,
+      "id": 45,
       "options": {
         "displayMode": "basic",
         "orientation": "horizontal"
@@ -1537,9 +1537,9 @@
         "h": 6,
         "w": 8,
         "x": 8,
-        "y": 81
+        "y": 97
       },
-      "id": 40,
+      "id": 46,
       "options": {
         "displayMode": "basic",
         "orientation": "horizontal"
@@ -1579,9 +1579,9 @@
         "h": 3,
         "w": 4,
         "x": 16,
-        "y": 81
+        "y": 97
       },
-      "id": 41,
+      "id": 47,
       "options": {},
       "targets": [
         {
@@ -1618,9 +1618,9 @@
         "h": 3,
         "w": 4,
         "x": 20,
-        "y": 81
+        "y": 97
       },
-      "id": 42,
+      "id": 48,
       "options": {},
       "targets": [
         {
@@ -1657,9 +1657,9 @@
         "h": 3,
         "w": 8,
         "x": 16,
-        "y": 84
+        "y": 100
       },
-      "id": 43,
+      "id": 49,
       "options": {},
       "targets": [
         {
