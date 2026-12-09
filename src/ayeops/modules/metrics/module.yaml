@@ -14,6 +14,8 @@ defaults:
   backup_keep_days: 2
   backup_dir: /var/backups/ayeops/metrics
   restore_test_days: 7
+  budget: {}
+  drop: []
   resources: {}
 settings_schema:
   type: object
@@ -74,13 +76,47 @@ settings_schema:
       type: integer
       minimum: 1
       maximum: 60
+    budget:
+      type: object
+      additionalProperties: false
+      properties:
+        disk:
+          type: string
+          pattern: "^[1-9][0-9]*(KB|MB|GB|TB)$"
+        series:
+          type: integer
+          minimum: 1
+    drop:
+      type: array
+      uniqueItems: true
+      items:
+        oneOf:
+          - type: string
+            minLength: 1
+          - type: object
+            additionalProperties: false
+            anyOf:
+              - required: [metric]
+              - required: [labels]
+            properties:
+              metric:
+                type: string
+                minLength: 1
+              labels:
+                type: array
+                minItems: 1
+                uniqueItems: true
+                items:
+                  type: string
+                  pattern: "^[a-zA-Z_][a-zA-Z0-9_]*$"
+                  not: {pattern: "^__"}
 services:
   victoriametrics:
     description: Stores every metric of the fleet and answers dashboard and alert queries.
     memory: 1g
     cpus: 1.0
-    metrics: [vm_rows, vm_free_disk_space_bytes, vm_http_requests_total]
-    alerts: [target-down]
+    metrics: [vm_rows, vm_data_size_bytes, vm_free_disk_space_bytes, vm_cache_entries, vm_new_timeseries_created_total, vm_http_requests_total]
+    alerts: [target-down, metrics-store-budget, metrics-store-forecast]
     logs: docker
     status:
       internal: storage behind dashboards and alerts, not a user-facing component
@@ -142,6 +178,40 @@ alerts:
     summary: "The restore test of the metrics store backup on {{ .Labels.host }} failed, or none passed within restore_test_days plus one"
     runbook: metrics-restore-test
     no_data: alerting
+  - name: metrics-store-budget
+    setting: budget
+    title: Metrics store over its budget
+    expr: >-
+      label_replace(sum by (host, project, group) (vm_data_size_bytes{job="victoriametrics"})
+      > bool on (host, project, group)
+      max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "budget_disk_bytes")),
+      "budget", "disk", "", "")
+      or label_replace(sum by (host, project, group) (vm_cache_entries{job="victoriametrics", type="storage/hour_metric_ids"})
+      > bool on (host, project, group)
+      max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "budget_series")),
+      "budget", "series", "", "")
+    for: 30m
+    severity: warning
+    summary: "The metrics store on {{ .Labels.host }} is over its declared {{ .Labels.budget }} budget"
+    runbook: metrics-store-budget
+    dashboard: {uid: ayeops-health, panel: 20}
+  - name: metrics-store-forecast
+    title: Metrics store outgrows its room before samples age out
+    expr: >-
+      sum by (host, project, group) (vm_data_size_bytes{job="victoriametrics"})
+      / (sum by (host, project, group) (vm_rows{job="victoriametrics", type!~"indexdb.*"}) > 0)
+      * sum by (host, project, group) (rate(vm_rows_added_to_storage_total{job="victoriametrics"}[1d]))
+      * on (host, project, group)
+      max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "retention_seconds") + 2678400)
+      > bool on (host, project, group)
+      (max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "budget_disk_bytes"))
+      or sum by (host, project, group) (vm_data_size_bytes{job="victoriametrics"})
+      + sum by (host, project, group) (vm_free_disk_space_bytes{job="victoriametrics"} - vm_free_disk_space_limit_bytes{job="victoriametrics"}))
+    for: 6h
+    severity: warning
+    summary: "At its current ingest rate the metrics store on {{ .Labels.host }} needs more than its disk budget, or than its disk, to hold retention plus 31 days of samples"
+    runbook: metrics-store-forecast
+    dashboard: {uid: ayeops-health, panel: 20}
 dashboards: []
 backup_jobs:
   - name: metrics
@@ -154,6 +224,10 @@ files:
   - src: files/backup.sh
     dest: metrics/backup.sh
     when: backup
+  - src: files/relabel.yaml.j2
+    dest: metrics/relabel.yaml
+    template: true
+    when: drop
 host_directories:
   - setting: backup_dir
     owner: "0:0"

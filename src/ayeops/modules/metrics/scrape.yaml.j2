@@ -5,4 +5,5 @@
 - job_name: victoriametrics
   static_configs:
     - targets: ["victoriametrics:8428"]
+  metric_relabel_configs: {{ metrics_store.info | tojson }}
 {% endif %}

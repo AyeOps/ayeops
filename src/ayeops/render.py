@@ -13,7 +13,7 @@ from typing import Any
 import jinja2
 import yaml
 
-from ayeops import downtime, grafana_reader
+from ayeops import downtime, grafana_reader, metricstore
 from ayeops.alert_links import Board, board_from, link_annotations, pick_link
 from ayeops.autopilot import CATALOG_FILE as AUTOPILOT_CATALOG
 from ayeops.autopilot import NAME as AUTOPILOT
@@ -401,6 +401,7 @@ def host_context(
         "contact": manifest.contact,
         "mail": mail_context(manifest),
         "remote_write_url": remote_write_url(manifest, metrics) if metrics else "",
+        "metrics_store": metricstore.context(metrics),
         "checks": checks_context(manifest, host, all_settings.get("checks") or {}),
         "textfile": textfile_source(all_settings),
         "logs": logs_context(manifest, host, all_settings.get("logs")),

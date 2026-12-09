@@ -597,7 +597,7 @@ services:
       timeout: 5s
     image: grafana/grafana:13.2.7@sha256:9fd7619deb8923fc422f2183c3f82fc8dc2f668fd2b54b087336f597cfd92b0d
     labels:
-      io.ayeops.config-hash: 44990c452fb8c6cd
+      io.ayeops.config-hash: c55a78c415e16bf9
       io.ayeops.module: grafana
       io.ayeops.service: grafana
     logging:
@@ -792,7 +792,7 @@ services:
       timeout: 5s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: 51f5a82aaf4d7c87
+      io.ayeops.config-hash: 6b8c86700ab008b0
       io.ayeops.module: mcp
       io.ayeops.service: mcp-catalog
     logging:
@@ -1377,6 +1377,7 @@ services:
     - -retentionPeriod=90d
     - -storageDataPath=/storage
     - -httpListenAddr=:8428
+    - -relabelConfig=/etc/victoriametrics/relabel.yaml
     cpus: 1.0
     healthcheck:
       interval: 30s
@@ -1391,6 +1392,7 @@ services:
       timeout: 5s
     image: victoriametrics/victoria-metrics:v1.153.0@sha256:5eff7af5341e401471002f58d106d399e614a62f3d240f2dbc21901e49eed5dd
     labels:
+      io.ayeops.config-hash: e62c7ef9bd1f9962
       io.ayeops.module: metrics
       io.ayeops.service: victoriametrics
     logging:
@@ -1405,6 +1407,7 @@ services:
     restart: unless-stopped
     volumes:
     - victoriametrics-data:/storage
+    - ./metrics/relabel.yaml:/etc/victoriametrics/relabel.yaml:ro
   vmagent:
     command:
     - -promscrape.config=/etc/vmagent/scrape.yaml
@@ -1429,7 +1432,7 @@ services:
       timeout: 5s
     image: victoriametrics/vmagent:v1.153.0@sha256:474135388ae700b842007d3e186a8ae60ccf7de3dfd776fb6ed27cf8522d8331
     labels:
-      io.ayeops.config-hash: 2a83a90b54e95378
+      io.ayeops.config-hash: 9b72b35d84569005
       io.ayeops.module: metrics
       io.ayeops.service: vmagent
     logging:
