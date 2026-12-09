@@ -38,6 +38,7 @@ ACK_LATE = 60.0
 ACK_CREATE_SPAN = 6 * 3600.0
 ACK_WINDOW = 7 * 86400.0
 MATCH_KEYS = ("host", "service")
+DRILL_LABEL = "drill"
 LABEL_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 ROUTE = re.compile(r"^[a-z][a-z0-9_-]*@[a-z]+$")
 DAY = 86400
@@ -203,6 +204,7 @@ class Tracker:
     open: dict[str, Incident] = field(default_factory=dict)
     peaks: dict[str, float] = field(default_factory=dict)
     pending: list[dict[str, Any]] = field(default_factory=list)
+    drills: int = 0
 
     def to_state(self) -> dict[str, Any]:
         return {
@@ -212,6 +214,7 @@ class Tracker:
             "open": {key: incident.to_state() for key, incident in sorted(self.open.items())},
             "peaks": dict(sorted(self.peaks.items())),
             "pending": [dict(entry) for entry in self.pending],
+            "drills": self.drills,
         }
 
     @classmethod
@@ -225,6 +228,7 @@ class Tracker:
             },
             peaks={str(key): float(value) for key, value in (data.get("peaks") or {}).items()},
             pending=[dict(entry) for entry in data.get("pending") or []],
+            drills=int(data.get("drills") or 0),
         )
 
     def apply(self, transition: Transition) -> Incident | None:
@@ -264,6 +268,9 @@ class Tracker:
             if transition.id in self.recent:
                 continue
             self.recent[transition.id] = transition.time_ms
+            if is_drill(transition.labels):
+                self.drills += int(is_firing(transition.current))
+                continue
             done = self.apply(transition)
             if done is not None:
                 closed.append(done)
@@ -271,6 +278,10 @@ class Tracker:
         floor = self.cursor_ms - 2 * OVERLAP_MS
         self.recent = {key: value for key, value in self.recent.items() if value >= floor}
         return closed
+
+
+def is_drill(labels: Mapping[str, str]) -> bool:
+    return labels.get(DRILL_LABEL) == "true"
 
 
 def is_firing(state: str) -> bool:
@@ -1091,6 +1102,7 @@ COUNTERS = frozenset(
         "ayeops_incident_cost_total",
         "ayeops_incident_priced_total",
         "ayeops_incidents_value_queries_total",
+        "ayeops_incidents_drills_total",
     }
 )
 HISTOGRAMS = {"ayeops_incident_restore_seconds", "ayeops_incident_acknowledge_seconds"}
@@ -1334,6 +1346,7 @@ class Agent:
             last_round = self.last_round
             last_sync = self.last_sync
             transitions = self.transitions
+            drills = self.tracker.drills
             upto = min(self.clock(), self.tracker.cursor_ms / 1000)
         samples = incident_samples(records, open_now, self.config, upto)
         samples = self.never_lower(samples + cost_samples(records, costs, self.config))
@@ -1346,6 +1359,7 @@ class Agent:
         samples.append(("ayeops_incidents_last_sync_timestamp_seconds", (), last_sync))
         samples.append(("ayeops_incidents_journal_records", (), len(records)))
         samples.append(("ayeops_incidents_transitions_total", (), transitions))
+        samples.append(("ayeops_incidents_drills_total", (), drills))
         with self.lock:
             queries = sorted(self.queries.items())
             values = sorted(self.value_queries.items()) if self.config.costs else []

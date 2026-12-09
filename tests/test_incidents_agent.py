@@ -365,6 +365,43 @@ def test_time_to_restore_is_a_histogram_of_closed_incidents(tmp_path: Path) -> N
     assert "# TYPE ayeops_incidents_open gauge" in text
 
 
+def test_a_drill_is_counted_but_never_becomes_an_incident_or_downtime(tmp_path: Path) -> None:
+    grafana = FakeGrafana()
+    clock = FakeClock()
+    agent = a.Agent(config(tmp_path), grafana, clock)
+    outage(grafana, START - 50 * MINUTE, 10, drill="true")
+    grafana.change(START - 5 * MINUTE, "Pending", "Alerting", {**WEB, "drill": "true"})
+    assert agent.tick() == 0
+    assert journal(tmp_path) == []
+    assert agent.tracker.open == {}
+    assert sample(agent, "ayeops_incidents_drills_total") == 2
+    assert sample(agent, "ayeops_incident_downtime_minutes_total", service="web") == 0
+    names = {metric for metric, _, value in agent.samples() if value}
+    assert names & {"ayeops_incidents_total", "ayeops_incident_restore_seconds_count"} == set()
+    assert "# TYPE ayeops_incidents_drills_total counter" in agent.metrics()
+    restarted = a.Agent(config(tmp_path), grafana, clock)
+    assert sample(restarted, "ayeops_incidents_drills_total") == 2
+
+
+@pytest.mark.parametrize("value", ["false", "True", "yes", ""])
+def test_only_drill_true_marks_a_drill(tmp_path: Path, value: str) -> None:
+    grafana = FakeGrafana()
+    agent = a.Agent(config(tmp_path), grafana, FakeClock())
+    outage(grafana, START - 50 * MINUTE, 10, drill=value)
+    assert agent.tick() == 1
+    assert len(journal(tmp_path)) == 1
+    assert sample(agent, "ayeops_incidents_drills_total") == 0
+    assert sample(agent, "ayeops_incident_downtime_minutes_total", service="web") == 10
+
+
+def test_a_state_written_before_drills_were_counted_loads_with_none() -> None:
+    state = a.Tracker(cursor_ms=0).to_state()
+    assert state["drills"] == 0
+    del state["drills"]
+    assert a.Tracker.from_state(state).drills == 0
+    assert a.Tracker.from_state({**state, "drills": 3}).drills == 3
+
+
 def test_pages_are_read_until_the_window_is_complete(tmp_path: Path) -> None:
     grafana = FakeGrafana()
     for index in range(7):
