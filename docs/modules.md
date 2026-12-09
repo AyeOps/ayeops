@@ -1860,7 +1860,8 @@ to restore as the [design](autopilot.md) defines it, alert to healthy.
 | `acknowledged_by`, `acknowledged_via` | the person (`null` when GoAlert names nobody) and how: `telegram`, `web`, a contact method, or `api-key` |
 | `goalert_alert` | the id of the GoAlert alert the incident was matched to |
 | `lost_requests` | the requests the incident cost its services behind the ingress, see below; `null` when none of them is behind the ingress or none could be measured |
-| `requests` | per service behind the ingress: `served`, `expected`, `lost` and the `weeks` of baseline, or `lost: null` with a `reason` |
+| `requests` | per service behind the ingress: `served`, `expected`, `lost` and the `weeks` of baseline, or `lost: null` with a `reason`; for a service priced by `monthly_revenue` also the `traffic` of the four weeks before, see [downtime in money](#downtime-in-money) |
+| `cost` | for a downtime incident, per service of `services` with a [`cost`](manifest.md#cost): `basis` (`estimated` or `measured`), `money` and for an estimate `by` (`requests` or `minutes`), or `money: null` with a `reason`; empty otherwise |
 | `id`, `fingerprint`, `alert`, `rule_id`, `labels`, `timeline` | identity, the rule title, all labels and the state changes in between (at most 50) |
 
 Each closed incident is appended as one JSON line (`schema: 1`, `source: grafana-annotations`)
@@ -1978,6 +1979,52 @@ service overlap, a later-starting one adds only the share of its lost requests t
 outside the earlier ones, assuming the loss spread evenly over its window, so the shared minutes
 count once.
 
+### Downtime in money
+
+A service with a [`cost`](manifest.md#cost) gets the money its downtime cost, next to the
+weighted minutes, for each incident in `downtime_severities`; a host outage prices every
+service of its host by that service's own cost. A degraded incident costs no money: a slow
+service still earns, and pricing its minutes as full minutes of revenue would overstate them,
+so what it lost stays in its lost requests. The design is in
+[What downtime costs](autopilot.md#what-downtime-costs); the kit converts no currency, every
+figure is in the currency of the manifest's `cost` entries and the dashboards show plain
+numbers.
+
+**Estimated**, from `monthly_revenue`, at the close. When the incident's lost requests were
+measured (above), the same query also asks for the successful requests of the four weeks
+before the incident (`increase(...[4w] offset <duration>s)`), and the money is the revenue of
+those four weeks times the share of their requests the incident lost:
+`monthly_revenue * 28 days / month * lost / traffic`, a month being a twelfth of 365.25 days.
+A minute at the evening peak loses more requests than one at 4 a.m. and so costs more, and an
+alert that fired while the requests kept coming costs nothing. Without that share (a service
+outside the ingress, a lost count of `null`, no traffic in the four weeks) every minute costs
+the same, `monthly_revenue / 43830` (the minutes of a month), times the duration. `by` in the
+record says which: `requests` or `minutes`.
+
+**Measured**, from `value_query`, the money per minute the service earns, such as
+`sum(rate(shop_paid_amount_total[5m])) * 60`. Some customers come back and pay after the
+recovery, so the agent waits two hours after the end, plus a minute for the last scrape, then
+asks VictoriaMetrics once: `sum(sum_over_time((<value_query>)[<duration>s:60s]))` over the
+incident and over the two hours after it, each also `offset 1w` to `offset 4w`. `earned` is
+the incident's own window, `expected` the median of the weeks that have data (the median for
+the reason above), `comeback` what the two hours after earned above the median of their own
+weeks, never below 0 and 0 when those weeks have no data, and `money` is
+`expected - earned - comeback`, never below 0: the loss that did not come back. It is `null`
+with a `reason` when the incident is shorter than one minute (one step of the subquery), when
+no week has data, or when the query fails; a failed query is not repeated. The record is
+written at the close and the journal is append-only, so the record says
+`reason: measured two hours after the end, in costs.jsonl`, the wait is kept in `state.json`
+(a restart loses nothing), and the result is one line per incident and service in
+`costs.jsonl` next to the journal: `schema`, the record's `id`, `service`, `basis`, `start_ts`,
+`end_ts`, `earned`, `expected`, `comeback`, `money` and `weeks`, or `money: null` and a
+`reason`. A line that appears twice counts once.
+
+`ayeops_incident_cost_total` sums the money per service and basis, closed incidents only, with
+overlapping incidents of one service sharing their minutes as the lost requests do;
+`ayeops_incident_priced_total` counts the incidents that got a figure, so the dashboard
+divides the two for the cost per incident. Every incident's own figure is in its record and
+its line.
+
 Metrics (job `incidents`; the `host` label is the host that scrapes the agent, so the incident's
 own host is `alert_host`):
 
@@ -1999,18 +2046,24 @@ own host is `alert_host`):
 | `ayeops_incident_lost_requests_total` | `service`, `criticality` | lost requests of closed incidents, for services behind the ingress; never lower than before |
 | `ayeops_incidents_request_queries_total` | `result` (`ok`, `error`) | queries for lost requests and how they ended |
 | `ayeops_incidents_ack_reads_total` | `result` (`ok`, `error`) | with `oncall`: reads of the acknowledgements from the bridge |
+| `ayeops_incident_cost_total` | `service`, `criticality`, `basis` (`estimated`, `measured`) | money downtime cost, for services with a `cost`, see [downtime in money](#downtime-in-money); never lower than before |
+| `ayeops_incident_priced_total` | `service`, `criticality`, `basis` | incidents that got a money figure |
+| `ayeops_service_cost_basis` | `service`, `basis` (`estimated`, `measured`, `tier only`) | 1 for each manifest service: how a minute of its downtime is priced |
+| `ayeops_incidents_cost_pending` | | measurements of a `value_query` waiting for the two hours after their incident |
+| `ayeops_incidents_value_queries_total` | `result` (`ok`, `error`) | with a `cost` in the manifest: queries of a `value_query` and how they ended |
 
 The `AyeOps / Incidents` dashboard shows the weighted downtime in the range and per week by
 service (the north star in tier units), raw downtime minutes, degraded minutes in the range
-and per week by service, lost requests in the range and per service, the modules affected by
+and per week by service, lost requests in the range and per service, the money downtime cost
+in the range by basis, per week by service and per service with how it is priced, the priced
+incidents and the cost per incident, the modules affected by
 host outages (minutes, unweighted), incidents per service, open incidents, night incidents, the
 median, 90th percentile and per-service mean time to restore, with `oncall` next to it the
 median and 90th percentile time to acknowledge, its median per criticality by day and night
 and the incidents closed without an acknowledgement, the weights, the agent itself,
 and, when the [autopilot](#autopilot) is enabled, the hit rate of its hypotheses. Alerts: `incidents-failing` (a step failing for 10 minutes),
-`incidents-stale` (no round for 10 minutes, or no metrics), and `target-down`.
-
-Money (`cost: {monthly_revenue}`, `cost: {value_query}`) is the next slice.
+`incidents-stale` (no round for 10 minutes, or no metrics), and `target-down`. With the
+journal, `AyeOps / Reliability` shows the downtime cost per service over 30 days.
 
 ## status
 
@@ -2446,7 +2499,8 @@ declare), `AyeOps / Services` (every scrape target by host and job:
 up, a timeline, scrape duration and series, and with `containers` per-container CPU, memory,
 traffic and starts) and `AyeOps / Reliability` (30-day availability and minutes down of the
 probed URLs and of each host's internet, alerts over time, the age of the last off-site copy and
-restore test with `offsite`, and of the secrets dump with `secrets`).
+restore test with `offsite`, of the secrets dump with `secrets`, and with `incidents` the
+money downtime cost per service).
 
 The dashboards that pick hosts (`AyeOps / Hosts`, `AyeOps / Services`, `AyeOps / Internet`)
 first offer a `Group` picker from the `group` label of the hosts, `All` by default; it narrows

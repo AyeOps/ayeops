@@ -1251,6 +1251,8 @@ class Agent:
             self.mark("journal", False, error)
             raise
         self.mark("journal", True)
+        for line in lines:
+            log_json({"event": "cost_measured", **{k: line[k] for k in COST_LOG_KEYS}})
         with self.lock:
             self.tracker = tracker
             self.costs.extend(lines)
@@ -1381,6 +1383,7 @@ class Agent:
 
 
 LOG_KEYS = ("id", "alert", "service", "host", "severity", "start", "end", "duration_seconds")
+COST_LOG_KEYS = ("id", "service", "basis", "money")
 
 
 def parse_hhmm(text: str) -> int:

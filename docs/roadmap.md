@@ -104,10 +104,12 @@ Ships: the baseline. The [`incidents`](modules.md#incidents) module records ever
 Grafana's alert state history and shows downtime weighted by service `criticality`, degraded
 minutes, requests lost behind the ingress against a four-week baseline, time to restore and
 night incidents, and with `oncall` who acknowledged each paged incident in GoAlert and the time
-to acknowledge by criticality, day and night.
+to acknowledge by criticality, day and night. A service with a [`cost`](manifest.md#cost) also
+gets the money its downtime cost, per incident and per period: estimated from
+`monthly_revenue`, spread by the service's traffic where it is behind the ingress, or measured
+from a `value_query` against the same four weeks, minus what came back in the two hours after.
 
-Next: downtime in money from `cost: {monthly_revenue}` or `cost: {value_query}`, then the
-`priority`, `failover` and `state` fields of a service and the checks of the
+Next: the `priority`, `failover` and `state` fields of a service and the checks of the
 [design](failover.md#what-aye-check-proves-in-advance).
 
 ## Packaging and infrastructure

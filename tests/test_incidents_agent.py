@@ -1749,7 +1749,9 @@ def test_without_victoriametrics_a_value_query_is_not_measured(tmp_path: Path) -
     assert plain.measurable() is False
 
 
-def test_a_failed_value_query_is_written_as_null_and_counted(tmp_path: Path) -> None:
+def test_a_failed_value_query_is_written_as_null_and_counted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     grafana = FakeGrafana()
     clock = FakeClock()
     value = FakeValue({1: 10}, {})
@@ -1758,9 +1760,19 @@ def test_a_failed_value_query_is_written_as_null_and_counted(tmp_path: Path) -> 
     outage(grafana, START - 30 * MINUTE, 10)
     agent.tick()
     clock.advance(3 * 3600)
+    capsys.readouterr()
     agent.tick()
     [line] = cost_lines(tmp_path)
     assert (line["money"], line["reason"]) == (None, "query failed")
+    logged = [json.loads(text) for text in capsys.readouterr().out.splitlines()]
+    assert [entry["event"] for entry in logged] == ["value_failed", "cost_measured"]
+    assert logged[1] == {
+        "event": "cost_measured",
+        "id": line["id"],
+        "service": "web",
+        "basis": "measured",
+        "money": None,
+    }
     assert sample(agent, "ayeops_incidents_value_queries_total", result="error") == 1
     assert sample(agent, "ayeops_incidents_value_queries_total", result="ok") == 0
     assert sample(agent, PRICED, service="web", basis="measured") == 0
