@@ -113,14 +113,14 @@ Next: downtime in money from `cost: {monthly_revenue}` or `cost: {value_query}`,
 ## Packaging and infrastructure
 
 Ships: docker compose per host, secrets from a self-hosted Infisical with `aye secrets pull` at
-deploy time, or a local `.env` from `aye secrets gen --env-file`.
+deploy time, from a [SOPS](modules.md#sops-with-age) file per host encrypted with age that the
+host decrypts with its own key, or a local `.env` from `aye secrets gen --env-file`.
 
 Next:
 
 - Helm chart rendering the same modules for Kubernetes.
 - OpenTofu for Cloudflare: DNS, tunnels and the status page Worker from the manifest.
-- More providers of the [`secrets`](modules.md#providers) module: OpenBao or Vault, 1Password,
-  SOPS with age.
+- More providers of the [`secrets`](modules.md#providers) module: OpenBao or Vault, 1Password.
 
 ## More signals
 
