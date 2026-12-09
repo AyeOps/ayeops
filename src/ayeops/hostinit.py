@@ -266,6 +266,8 @@ fi
         'ensure_dir "$LIB" 0:0 0755',
         heredoc('"$LIB/aye-host.aye-new"', hostside("aye-host.sh")).rstrip(),
         'install_file "$LIB/aye-host" "$LIB/aye-host.aye-new" 0:0 0755',
+        heredoc('"$LIB/login.sh.aye-new"', hostside("login.sh")).rstrip(),
+        'install_file "$LIB/login.sh" "$LIB/login.sh.aye-new" 0:0 0644',
         heredoc('"$LIB/pull.sh.aye-new"', hostside("pull.sh")).rstrip(),
         'install_file "$LIB/pull.sh" "$LIB/pull.sh.aye-new" 0:0 0644',
         heredoc('"$LIB/swap.sh.aye-new"', hostside("swap.sh")).rstrip(),

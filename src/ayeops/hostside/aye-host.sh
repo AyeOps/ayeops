@@ -6,7 +6,7 @@ BASE=/opt/ayeops
 LIB=/usr/local/libexec/ayeops
 SELF=$LIB/aye-host
 RULES=grafana/provisioning/alerting/rules.yaml
-USAGE="usage: aye-host <$BASE/name> rules|pull|swap|up|ps|diff|timers|record"
+USAGE="usage: aye-host <$BASE/name> rules|login|pull|swap|up|ps|diff|timers|record"
 
 refuse() {
   echo "aye-host: $*" >&2
@@ -50,6 +50,7 @@ step() {
         cat "$RULES"
       fi
       ;;
+    login) exec sh "$LIB/login.sh" "$1" ;;
     pull) exec sh "$LIB/pull.sh" "$1" ;;
     swap) exec sh "$LIB/swap.sh" "$1" ;;
     up) exec docker compose up -d --remove-orphans ;;

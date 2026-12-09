@@ -27,6 +27,7 @@ from ayeops.i18n import is_reserved
 from ayeops.incidents import incidents_problems
 from ayeops.links import link_problems
 from ayeops.local_modules import load_local_modules, with_local_modules
+from ayeops.logins import registry_problems, registry_warnings
 from ayeops.logs import LOKI_DATASOURCE_UID, loki_url, push_problems
 from ayeops.manifest import (
     Manifest,
@@ -964,7 +965,9 @@ def unused_warnings(manifest: Manifest, modules: dict[str, Module]) -> list[tupl
     problems = unused_profiles(manifest.raw)
     if unknown_profiles(manifest.raw) or check_local_modules(manifest, modules):
         return problems
-    return problems + unused_problems(manifest, with_local_modules(manifest, modules))
+    known = with_local_modules(manifest, modules)
+    problems += registry_warnings(manifest, FleetRender(manifest, known).compose)
+    return problems + unused_problems(manifest, known)
 
 
 def check_warnings(
@@ -1025,6 +1028,7 @@ def check_manifest(
     findings += [Finding(*problem) for problem in datastore_problems(manifest)]
     findings += [Finding(*problem) for problem in replication_problems(manifest)]
     findings += [Finding(*problem) for problem in mcp_problems(manifest)]
+    findings += [Finding(*problem) for problem in registry_problems(manifest, renders.compose)]
     findings += check_references(manifest, modules, renders)
     findings += check_alert_traps(manifest, modules)
     findings += [Finding(*problem) for problem in status_problems(manifest)]

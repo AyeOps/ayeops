@@ -7,6 +7,10 @@ rm -rf "$S"
 mkdir -p "$S" || exit 1
 cat > "$F" || exit 1
 echo staged
+if [ -f "$D/.aye-docker/config.json" ] && [ ! -L "$D/.aye-docker" ]; then
+  DOCKER_CONFIG=$D/.aye-docker
+  export DOCKER_CONFIG
+fi
 pull() {
   docker compose --project-directory "$D" -f "$F" pull --quiet --policy missing --ignore-buildable "$@"
 }

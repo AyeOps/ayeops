@@ -169,6 +169,7 @@ def test_the_key_line_forces_the_helper_and_forbids_forwarding_and_a_pty() -> No
 
 RULE = [
     f"aye ALL=(root) NOPASSWD: {HELPER} /opt/ayeops/central rules, \\",
+    f"    {HELPER} /opt/ayeops/central login, \\",
     f"    {HELPER} /opt/ayeops/central pull, \\",
     f"    {HELPER} /opt/ayeops/central swap, \\",
     f"    {HELPER} /opt/ayeops/central up, \\",
@@ -179,7 +180,7 @@ RULE = [
 ]
 
 
-def test_sudoers_allows_exactly_the_eight_steps_on_one_directory() -> None:
+def test_sudoers_allows_exactly_the_nine_steps_on_one_directory() -> None:
     text = sudoers(Plan("central", "aye"))
     assert text.splitlines() == ["Defaults:aye !requiretty", *RULE]
     assert not set("*?[]") & set(text)
@@ -277,6 +278,8 @@ def test_the_script_embeds_the_packaged_helper_scripts_byte_for_byte() -> None:
     assert 'install_file "$LIB/timers.sh" "$LIB/timers.sh.aye-new" 0:0 0644' in script
     assert f"<<'AYE_HOST_INIT_EOF'\n{hostside('record.sh')}AYE_HOST_INIT_EOF\n" in script
     assert 'install_file "$LIB/record.sh" "$LIB/record.sh.aye-new" 0:0 0644' in script
+    assert f"<<'AYE_HOST_INIT_EOF'\n{hostside('login.sh')}AYE_HOST_INIT_EOF\n" in script
+    assert 'install_file "$LIB/login.sh" "$LIB/login.sh.aye-new" 0:0 0644' in script
     assert script.splitlines()[-1] == (
         "say 'deploy with: aye deploy acme.yaml --host central --ssh aye@10.8.0.1 --helper'"
     )
@@ -321,6 +324,9 @@ def test_the_script_sets_up_the_host_under_a_fake_root_and_is_idempotent(tmp_pat
     recorder = root / "usr/local/libexec/ayeops/record.sh"
     assert recorder.read_text("utf-8") == hostside("record.sh")
     assert owner(state, recorder) == "0:0 644"
+    login = root / "usr/local/libexec/ayeops/login.sh"
+    assert login.read_text("utf-8") == hostside("login.sh")
+    assert owner(state, login) == "0:0 644"
     assert not [line for line in lines if "systemctl" in line]
     rule = root / "etc/sudoers.d/ayeops-aye-central"
     assert rule.read_text("utf-8") == sudoers(plan)
