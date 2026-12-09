@@ -52,6 +52,9 @@ score = 85.5
 tests = ["tests/test_links.py"]
 score = 100.0
 
+[modules."src/ayeops/metricstore.py"]
+tests = ["tests/test_metrics_store.py"]
+
 [modules."src/ayeops/modules/eol/files/eol_agent.py"]
 tests = ["tests/test_eol.py"]
 score = 93.1

@@ -2005,6 +2005,86 @@ groups:
     noDataState: OK
     title: vmagent drops metrics
     uid: aye-metrics-shipping-dropped
+  - annotations:
+      __dashboardUid__: ayeops-health
+      __panelId__: '20'
+      runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-store-budget.md
+      summary: The metrics store on {{ .Labels.host }} is over its declared {{ .Labels.budget }} budget
+    condition: C
+    data:
+    - datasourceUid: victoriametrics
+      model:
+        expr: (label_replace(sum by (host, project, group) (vm_data_size_bytes{job="victoriametrics"}) > bool on (host, project, group) max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "budget_disk_bytes")), "budget", "disk", "", "") or label_replace(sum by (host, project, group) (vm_cache_entries{job="victoriametrics", type="storage/hour_metric_ids"}) > bool on (host, project, group) max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "budget_series")), "budget", "series", "", "")) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (label_replace(sum by (host, project, group) (vm_data_size_bytes{job="victoriametrics"}) > bool on (host, project, group) max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "budget_disk_bytes")), "budget", "disk", "", "") or label_replace(sum by (host, project, group)
+          (vm_cache_entries{job="victoriametrics", type="storage/hour_metric_ids"}) > bool on (host, project, group) max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "budget_series")), "budget", "series", "", ""))
+        instant: true
+        refId: A
+      refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+    - datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        expression: A
+        refId: C
+        type: threshold
+      refId: C
+      relativeTimeRange:
+        from: 0
+        to: 0
+    execErrState: Error
+    for: 30m
+    labels:
+      module: metrics
+      scope: '{{ if $$labels.group }}{{ $$labels.group }}{{ else if $$labels.host }}{{ $$labels.host }}{{ end }}'
+      severity: warning
+    noDataState: OK
+    title: Metrics store over its budget
+    uid: aye-metrics-store-budget
+  - annotations:
+      __dashboardUid__: ayeops-health
+      __panelId__: '20'
+      runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-store-forecast.md
+      summary: At its current ingest rate the metrics store on {{ .Labels.host }} needs more than its disk budget, or than its disk, to hold retention plus 31 days of samples
+    condition: C
+    data:
+    - datasourceUid: victoriametrics
+      model:
+        expr: (sum by (host, project, group) (vm_data_size_bytes{job="victoriametrics"}) / (sum by (host, project, group) (vm_rows{job="victoriametrics", type!~"indexdb.*"}) > 0) * sum by (host, project, group) (rate(vm_rows_added_to_storage_total{job="victoriametrics"}[1d])) * on (host, project, group) max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "retention_seconds") + 2678400) > bool on (host, project, group) (max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "budget_disk_bytes")) or sum by (host, project, group) (vm_data_size_bytes{job="victoriametrics"}) + sum by (host, project, group) (vm_free_disk_space_bytes{job="victoriametrics"} - vm_free_disk_space_limit_bytes{job="victoriametrics"}))) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (sum by (host, project, group) (vm_data_size_bytes{job="victoriametrics"}) / (sum by
+          (host, project, group) (vm_rows{job="victoriametrics", type!~"indexdb.*"}) > 0) * sum by (host, project, group) (rate(vm_rows_added_to_storage_total{job="victoriametrics"}[1d])) * on (host, project, group) max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "retention_seconds") + 2678400) > bool on (host, project, group) (max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "budget_disk_bytes")) or sum by (host, project, group) (vm_data_size_bytes{job="victoriametrics"}) + sum by (host, project, group) (vm_free_disk_space_bytes{job="victoriametrics"} - vm_free_disk_space_limit_bytes{job="victoriametrics"})))
+        instant: true
+        refId: A
+      refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+    - datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        expression: A
+        refId: C
+        type: threshold
+      refId: C
+      relativeTimeRange:
+        from: 0
+        to: 0
+    execErrState: Error
+    for: 6h
+    labels:
+      module: metrics
+      scope: '{{ if $$labels.group }}{{ $$labels.group }}{{ else if $$labels.host }}{{ $$labels.host }}{{ end }}'
+      severity: warning
+    noDataState: OK
+    title: Metrics store outgrows its room before samples age out
+    uid: aye-metrics-store-forecast
 - folder: AyeOps
   interval: 1m
   name: network

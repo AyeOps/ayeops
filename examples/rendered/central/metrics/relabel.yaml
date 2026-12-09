@@ -1,0 +1,7 @@
+- action: drop
+  regex: go_.*
+  source_labels:
+  - __name__
+- action: labeldrop
+  if: '{__name__=~"http_request_duration_seconds_bucket"}'
+  regex: path

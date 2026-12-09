@@ -11,7 +11,7 @@ import yaml
 from ayeops.promql import COMPARISON, Query, parse, top_level
 from ayeops.registry import MODULES_DIR, Module
 from tests.conftest import RENDERED, ROOT
-from tests.test_dashboards import exporter_metrics, scrape_jobs
+from tests.test_dashboards import boards, exporter_metrics, exprs, metric_names, scrape_jobs
 
 ALERTS = ROOT / "tests" / "fixtures" / "alerts"
 UNFIXTURED = ALERTS / "unfixtured-metrics.yaml"
@@ -151,10 +151,17 @@ def unsourced(modules: dict[str, Module]) -> list[str]:
     ]
 
 
+@cache
+def dashboard_metrics() -> frozenset[str]:
+    found = [expr for _, _, data in boards() for _, expr in exprs(data)]
+    return frozenset(metric for expr in found for metric in metric_names(expr))
+
+
 def stale_unfixtured(modules: dict[str, Module]) -> dict[str, Any]:
     used = {metric for _, query in queries(modules) for metric in query.metrics}
+    used |= dashboard_metrics()
     return {
-        metric: metric_sources(metric) or "read by no built-in alert"
+        metric: metric_sources(metric) or "read by no built-in alert or system dashboard"
         for metric in unfixtured()
         if metric not in used or metric_sources(metric)
     }
@@ -220,7 +227,8 @@ def test_every_unfixtured_metric_is_still_read_by_an_alert_and_still_has_no_sour
 def test_an_unfixtured_metric_no_alert_reads_any_more_is_stale() -> None:
     stale = stale_unfixtured(fake(("gpu", "nvidia_smi_temperature_gpu > bool 85")))
     assert "nvidia_smi_temperature_gpu" not in stale
-    assert stale["nvidia_smi_memory_used_bytes"] == "read by no built-in alert"
+    assert stale["nvidia_smi_memory_used_bytes"] == "read by no built-in alert or system dashboard"
+    assert "vm_new_timeseries_created_total" not in stale
 
 
 def test_every_unfixtured_metric_has_a_reason() -> None:

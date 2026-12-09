@@ -35,6 +35,13 @@ hosts:
         role: server
         retention: 90d
         expose: [8428]
+        budget:
+          disk: 40GB
+          series: 300000
+        drop:
+          - "go_.*"
+          - metric: http_request_duration_seconds_bucket
+            labels: [path]
       logs:
         role: server
         retention: 30d

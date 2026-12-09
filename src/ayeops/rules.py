@@ -16,7 +16,13 @@ from ayeops.backups import backups_problems, metrics_backup_problems, metrics_ba
 from ayeops.baseline import DASHBOARD_UID as BASELINE_UID
 from ayeops.baseline import dashboard as baseline_dashboard
 from ayeops.baseline import is_baseline, rule_names, spec_problems
-from ayeops.checks import check_alerts, check_problems, service_checks, sql_baseline
+from ayeops.checks import (
+    check_alerts,
+    check_problems,
+    service_alerts,
+    service_checks,
+    sql_baseline,
+)
 from ayeops.datastores import datastore_problems, datastore_warnings
 from ayeops.downtime import downtime_problems
 from ayeops.duties import ALERT as DUTY_ALERT
@@ -36,6 +42,7 @@ from ayeops.manifest import (
     version_problems,
 )
 from ayeops.mcp import mcp_problems
+from ayeops.metricstore import Reader, budget_problems, drop_problems
 from ayeops.offsite import objectstore_problems, offsite_problems
 from ayeops.portal.brand import brand_problems
 from ayeops.portal.graph import reference_findings
@@ -50,9 +57,13 @@ from ayeops.render import (
     SLACK_WEBHOOK_ENV,
     FleetRender,
     all_baseline_sources,
+    applied_alerts,
+    built_dashboards,
     compose_entries,
     compose_file_services,
+    grafana_host,
     host_units,
+    module_rules,
     module_silence,
     project_dashboard_files,
     service_owners,
@@ -391,6 +402,101 @@ def check_remote_write(
     if not manifest.hosts[central].get("address"):
         problems.append(f"{central} has no address")
     return [Finding(path, "remote-write-target", problem) for problem in problems]
+
+
+def alert_readers(manifest: Manifest, modules: dict[str, Module]) -> list[Reader]:
+    readers = [
+        Reader(f"alert {rule['name']}", str(rule["expr"]), str(rule.get("summary") or ""))
+        for name in sorted(manifest.enabled_modules() & set(modules))
+        for alert in applied_alerts(manifest, modules, modules[name])
+        for rule in module_rules(alert)
+    ]
+    readers += [
+        Reader(f"alert {alert['name']}", str(alert["expr"]), str(alert.get("summary") or ""))
+        for service_name, service in sorted(manifest.active_services.items())
+        for alert in service_alerts(manifest, service_name, service)
+    ]
+    return readers
+
+
+def reads_metrics(panel: dict[str, Any], target: dict[str, Any]) -> bool:
+    source = target.get("datasource") or panel.get("datasource") or {}
+    kind = source.get("type", "prometheus") if isinstance(source, dict) else "prometheus"
+    return bool(target.get("expr")) and kind == "prometheus"
+
+
+def dicts(items: Any) -> list[dict[str, Any]]:
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+def board_panels(panels: Any) -> list[dict[str, Any]]:
+    found = []
+    for panel in dicts(panels):
+        found.append(panel)
+        found += board_panels(panel.get("panels"))
+    return found
+
+
+def board_readers(where: str, board: dict[str, Any]) -> list[Reader]:
+    return [
+        Reader(f"{where} panel {panel.get('id')}", str(target["expr"]))
+        for panel in board_panels(board.get("panels"))
+        for target in dicts(panel.get("targets"))
+        if reads_metrics(panel, target)
+    ]
+
+
+def dashboard_readers(manifest: Manifest, modules: dict[str, Module]) -> list[Reader]:
+    settings = grafana_host(manifest, modules)
+    if settings is None:
+        return []
+    grafana = settings["grafana"]
+    readers = []
+    for _, _, board in built_dashboards(manifest, modules, grafana):
+        readers += board_readers(f"dashboard {board['uid']}", board)
+    for path in project_dashboard_files(manifest, grafana):
+        try:
+            board = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if isinstance(board, dict):
+            readers += board_readers(f"dashboard {path.name}", board)
+    return readers
+
+
+def portal_readers(
+    manifest: Manifest, modules: dict[str, Module], renders: FleetRender
+) -> list[Reader]:
+    if not any("portal" in renders.settings(host) for host in manifest.hosts):
+        return []
+    from ayeops.portal.live import live_spec
+
+    spec = live_spec(manifest, modules, [], 0, renders)
+    readers = [Reader(f"portal query {key}", query) for key, query in spec["queries"].items()]
+    ranges = spec["ranges"].items()
+    readers += [Reader(f"portal range {key}", item["query"]) for key, item in ranges]
+    return readers
+
+
+def check_metrics_store(
+    manifest: Manifest, modules: dict[str, Module], renders: FleetRender
+) -> list[Finding]:
+    findings = [Finding(*problem) for problem in budget_problems(manifest)]
+    drops = [
+        (host, list(settings["metrics"]["drop"]))
+        for host in sorted(manifest.hosts)
+        for settings in [renders.settings(host)]
+        if (settings.get("metrics") or {}).get("drop")
+    ]
+    if not drops:
+        return findings
+    readers = alert_readers(manifest, modules)
+    readers += dashboard_readers(manifest, modules)
+    readers += portal_readers(manifest, modules, renders)
+    for host, drop in drops:
+        path = f"hosts.{host}.modules.metrics.drop"
+        findings += [Finding(*problem) for problem in drop_problems(path, drop, readers)]
+    return findings
 
 
 def compose_services(manifest: Manifest, host: str) -> set[str]:
@@ -1006,6 +1112,7 @@ def check_manifest(
     findings += check_grafana(manifest, modules, renders)
     findings += check_grafana_reader(manifest, modules, renders)
     findings += check_alert_dashboards(manifest, modules, renders)
+    findings += check_metrics_store(manifest, modules, renders)
     findings += check_baselines(manifest, modules)
     findings += check_auth(manifest, modules, renders)
     findings += check_icons(manifest)

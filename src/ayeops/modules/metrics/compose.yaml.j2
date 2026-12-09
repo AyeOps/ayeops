@@ -6,8 +6,14 @@ services:
       - {{ ("-retentionPeriod=" ~ settings.retention) | tojson }}
       - "-storageDataPath=/storage"
       - "-httpListenAddr=:8428"
+{% if settings.drop %}
+      - "-relabelConfig=/etc/victoriametrics/relabel.yaml"
+{% endif %}
     volumes:
       - "victoriametrics-data:/storage"
+{% if settings.drop %}
+      - "./metrics/relabel.yaml:/etc/victoriametrics/relabel.yaml:ro"
+{% endif %}
     ports: [8428]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8428/health"]
@@ -62,9 +68,15 @@ services:
       - {{ ("-remoteWrite.maxDiskUsagePerURL=" ~ settings.queue_max) | tojson }}
       - "-remoteWrite.inmemoryQueues=1"
       - "-httpListenAddr=:8429"
+{% if settings.drop and settings.role == "agent" %}
+      - "-remoteWrite.relabelConfig=/etc/vmagent/relabel.yaml"
+{% endif %}
     volumes:
       - "./vmagent/scrape.yaml:/etc/vmagent/scrape.yaml:ro"
       - "vmagent-data:/vmagent-data"
+{% if settings.drop and settings.role == "agent" %}
+      - "./metrics/relabel.yaml:/etc/vmagent/relabel.yaml:ro"
+{% endif %}
     ports: [8429]
 {% if settings.networks %}
     networks:
