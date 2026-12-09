@@ -27,6 +27,7 @@ or an external kept while its last client moves, is work in progress, not a brok
 |---|---|
 | `profile-used` | an entry of `profiles` is the `profile` of no host |
 | `external-used` | an entry of `externals` is named as `external:<name>` by no end of a flow, no `depends_on` and no `clients` entry |
+| `registry-used` | an entry of the top-level `registries` is a registry no host pulls from with it (every host that pulls from it declares its own), or a host's own `registries` entry is a registry none of its services pulls from, see [registries](manifest.md#registries) |
 | `module-used`, `runbook-used` | a local module is enabled on no host, or a page in its `runbooks/` is the runbook of none of its alerts and linked from none, see [modules](modules.md#write-your-own-module) |
 
 ## Service rules
@@ -150,6 +151,8 @@ once, at the anchor. The same loader reads:
 | `expose-bind` | a host that exposes ports declares `public_bind`; nothing is published on all interfaces by default |
 | `memory-budget` | the `mem_limit` of all services plus the host's `reserved` memory fits into `memory_budget_pct` (default 85 %) of the host `memory` |
 | `compose-file` | listed compose files exist |
+| `registry-credential` | a host that pulls an image from a registry the manifest declares in [`registries`](manifest.md#registries), for another host, has a credential for it too: a declared registry is private, and the host's pull would fail or fall back to a login made by hand |
+| `registry-keys` | a registry's `user` and `token` are two different keys, and no compose project of a host reads the credential keys of a registry it logs in to (`${AYE_REGISTRY_...}`): the pull-only token is for `docker login` on the host, not for a container |
 | `ingress-host` | a host with ingress has an IPv4 `address` (its A records point there) and `public_bind` (443 binds there) |
 | `ingress-route` | every route targets a service a module renders on the same host, on a port that service listens on |
 | `ingress-probe` | `probes.http` on the same host probes at least one route over HTTPS, so `tls-expiring` watches the certificate |
