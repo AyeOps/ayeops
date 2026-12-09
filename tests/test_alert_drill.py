@@ -451,6 +451,7 @@ def test_the_rule_renders_in_its_own_group_with_the_drill_label(
     assert rule["title"] == "Alert drill, nothing is broken"
     assert rule["labels"]["drill"] == "true"
     assert rule["labels"]["severity"] == "warning"
+    assert "service" not in rule["labels"]
     assert rule["for"] == "1m"
     assert (rule["noDataState"], rule["execErrState"]) == ("OK", "Error")
     assert rule["data"][0]["model"]["expr"] == drill_expr({**DEFAULTS, "at": "10:00"})

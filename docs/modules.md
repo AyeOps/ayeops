@@ -1959,6 +1959,12 @@ it fires joins the open incident. `Pending` that never fires is no incident; `Re
 `Error` keep an incident open. The start is when the alert fired, so the duration is the time
 to restore as the [design](autopilot.md) defines it, alert to healthy.
 
+**A drill is no incident.** A state change of an instance labelled `drill="true"`, the
+[alert drill](#alert-drill), is read and skipped: no record, no open incident, no downtime or
+degraded minutes, no lost requests, no money and no time to restore, so a fleet that runs the
+drill monthly keeps its downtime at zero. Each change of a drill to `Alerting` counts in
+`ayeops_incidents_drills_total` instead. Only the exact value `true` marks a drill.
+
 | Field | Meaning |
 |---|---|
 | `service` | the `service` label of a service alert; for a module alert the `module` label, e.g. `node` |
@@ -2158,6 +2164,7 @@ own host is `alert_host`):
 | `ayeops_incidents_step_success` | `step` (`read`, `journal`, with `oncall` `acks`) | 1 when the last read of Grafana, write of the journal or read of the acknowledgements worked |
 | `ayeops_incidents_last_round_timestamp_seconds`, `ayeops_incidents_last_sync_timestamp_seconds` | | the last round, and the last one that got through |
 | `ayeops_incidents_journal_records`, `ayeops_incidents_transitions_total` | | records in the journal, state changes read |
+| `ayeops_incidents_drills_total` | | state changes of a drill to `Alerting`, read and kept out of the journal; never lower than before |
 | `ayeops_incident_lost_requests_total` | `service`, `criticality` | lost requests of closed incidents, for services behind the ingress; never lower than before |
 | `ayeops_incidents_request_queries_total` | `result` (`ok`, `error`) | queries for lost requests and how they ended |
 | `ayeops_incidents_ack_reads_total` | `result` (`ok`, `error`) | with `oncall`: reads of the acknowledgements from the bridge |
@@ -2712,8 +2719,19 @@ its sample by hand adds the push path that `aye report` uses.
 
 What it does not prove: that someone reads the channel. A muted chat accepts the message as
 well as a watched one. Run the drill with `severity: critical` and oncall to cover that too:
-GoAlert repeats it until someone presses the button, and with [incidents](#incidents) the
-journal holds who acknowledged it and when.
+GoAlert repeats it until someone presses the button, and its alert log holds who
+acknowledged it and when.
+
+A drill is an alert like any other on its way out and is marked as a drill wherever it would
+be taken for a real one:
+
+| Consumer | A drill |
+|---|---|
+| [incidents](#incidents) | read and skipped: no record, downtime, cost or time to restore; counted in `ayeops_incidents_drills_total` |
+| [oncall](#oncall) bridge | the Telegram message of a drill that pages starts with `🧪 Drill` (`Навчання` in Ukrainian) instead of `🚨 Alert` or `🚨 Page` |
+| [autopilot](#autopilot) | never sees it: its route skips `drill="true"`, and its webhook ignores a drill that reaches it another way, so no run, dossier or deploy label |
+| [status](#status) page | never shows it: the reporter maps only rules with a `service` label to components, and the drill has none |
+| Grafana's `Health` and `Reliability` dashboards | count it as one firing alert for its 10 minutes: `grafana_alerting_alerts` has no label of the rule |
 
 ### Dashboards drawn in Grafana
 

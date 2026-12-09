@@ -2,6 +2,7 @@
   "en": {
     "alert": "Alert",
     "page": "Page",
+    "drill": "Drill",
     "repeat": "repeat {n}",
     "quiet": "quiet hours: no sound, repeats start at {end}",
     "dashboard": "Dashboard",
@@ -24,6 +25,7 @@
   "uk": {
     "alert": "Алерт",
     "page": "Виклик",
+    "drill": "Навчання",
     "repeat": "повтор {n}",
     "quiet": "тихі години: без звуку, повтори почнуться о {end}",
     "dashboard": "Дашборд",
