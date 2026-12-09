@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ayeops.i18n import DEFAULT_LANG, pick
 from ayeops.manifest import Manifest
+from ayeops.metricstore import INGEST_RULE, open_ingest
 
 WARN_DAYS = 14
 DAY = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
@@ -98,11 +99,16 @@ def skip_waivers(path: str, baseline: Any) -> list[Waiver]:
 
 def host_waivers(manifest: Manifest, host: str) -> list[Waiver]:
     modules = manifest.host_modules(host)
+    found = []
     ingress = modules.get("ingress")
-    if ingress is None or "auth" in modules or not ingress.get("without_auth"):
-        return []
-    path = f"hosts.{host}.modules.ingress.without_auth"
-    return [waiver(path, "ingress-auth", ingress["without_auth"])]
+    if ingress is not None and "auth" not in modules and ingress.get("without_auth"):
+        path = f"hosts.{host}.modules.ingress.without_auth"
+        found.append(waiver(path, "ingress-auth", ingress["without_auth"]))
+    metrics = modules.get("metrics") or {}
+    if metrics.get("without_auth") and open_ingest(manifest, host):
+        path = f"hosts.{host}.modules.metrics.without_auth"
+        found.append(waiver(path, INGEST_RULE, metrics["without_auth"]))
+    return found
 
 
 def manifest_waivers(manifest: Manifest) -> list[Waiver]:

@@ -490,7 +490,7 @@
         "type": "prometheus",
         "uid": "victoriametrics"
       },
-      "description": "The on-disk queue of vmagent; it grows while the central host is out of reach.",
+      "description": "The on-disk queue of vmagent per target, 1:secret-url for remote_write and 2:secret-url for the mirror; it grows while its store is out of reach.",
       "fieldConfig": {
         "defaults": {
           "thresholds": {
@@ -528,8 +528,8 @@
             "type": "prometheus",
             "uid": "victoriametrics"
           },
-          "expr": "sum by (host) (vmagent_remotewrite_pending_data_bytes)",
-          "legendFormat": "{{host}}",
+          "expr": "sum by (host, url) (vmagent_remotewrite_pending_data_bytes)",
+          "legendFormat": "{{host}} {{url}}",
           "refId": "A"
         }
       ],
