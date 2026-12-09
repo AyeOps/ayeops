@@ -338,7 +338,9 @@ against cores, pressure (PSI) and hardware temperatures; memory, swap and OOM ki
 fill, free space now and in 7 days at the pace of the last day, disk throughput and busy time.
 Rows that need another module appear only when that module runs on some host: network traffic
 and errors with [network](#network), drives with [smart](#smart), the battery with `battery`, the
-reboot flag with `reboot`.
+reboot flag with `reboot`, pending images with [image-updates](#image-updates), vulnerabilities
+with [vulns](#vulns) and the days left of support with [eol](#eol). On a host that does not run
+the module, the panels of such a row say so instead of drawing an empty chart.
 
 `memory-low` misses a host that keeps enough memory available by swapping out; a large host with
 a database sized close to its RAM does exactly that, which is what `swap-out-sustained` catches.
@@ -1108,6 +1110,10 @@ Metrics, in `ayeops_vulns.prom` in the [node](#node) textfile directory:
 | `ayeops_vulns_last_run_success`, `_run_duration_seconds` | the last run |
 | `ayeops_vulns_db_update_success`, `_db_updated_timestamp_seconds` | the database step of the last run, and when the database in the cache was built |
 
+The Vulnerabilities row of `AyeOps / Hosts` lists each image with its critical and high findings,
+how many of them have a fix and whether its scan worked, the totals of the host and the age of
+the last scan; each alert of the module links to the panel that draws it.
+
 Alerts: `vulns-critical-fixable` (an image with a critical finding that has a fix, for 1h, one
 alert per image), `vulns-scan-failed` (the last run wrote no report for an image, one alert per
 image; all of them at once when the database did not download), `vulns-scan-stale` (no run
@@ -1218,6 +1224,11 @@ Metrics, in `ayeops_eol.prom` in the [node](#node) textfile directory:
 | `ayeops_eol_fetch_success{product}`, `ayeops_eol_data_timestamp_seconds{product}` | the last fetch of the product, and when its cached data was last confirmed |
 | `ayeops_eol_last_fetch_timestamp_seconds`, `ayeops_eol_last_fetch_success` | the last attempt over every product |
 | `ayeops_eol_last_success_timestamp_seconds` | last attempt in which every product was fetched; a fresh agent starts the clock at its first start |
+
+The End of support row of `AyeOps / Hosts` lists each component with the days left of security
+support and of support and whether endoflife.date knows its cycle, soonest first, next to the
+soonest end on the host, the components past security support, of an unknown cycle or not
+mapped, and the age of the data; each alert of the module links to the panel that draws it.
 
 Alerts, all `warning` (an end of support is daytime work, nobody is paged for it at night):
 `eol-soon` (security support of a component ends in under 90 days, one alert per component and

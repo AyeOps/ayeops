@@ -1676,6 +1676,1065 @@
         "uk": "Контейнери за станом образу"
       },
       "type": "stat"
+    },
+    {
+      "ayeopsRequires": [
+        "vulns"
+      ],
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 85
+      },
+      "id": 39,
+      "panels": [],
+      "title": {
+        "en": "Vulnerabilities",
+        "uk": "Вразливості"
+      },
+      "type": "row"
+    },
+    {
+      "ayeopsRequires": [
+        "vulns"
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": {
+        "en": "Known vulnerabilities of each image the host runs, from the last Trivy scan of the vulns module: critical, high, and how many of those a newer package or image already fixes. An image whose scan failed shows only a failed scan.",
+        "uk": "Відомі вразливості кожного образу, який працює на хості, з останнього сканування Trivy модуля vulns: критичні, високі й скільки з них уже виправляє новіший пакет чи образ. Образ, сканування якого не вдалося, показує лише невдале сканування."
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": {
+            "en": "No vulns scan from this host",
+            "uk": "Немає сканування vulns з цього хоста"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": {
+                  "en": "Critical",
+                  "uk": "Критичні"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": {
+                  "en": "High",
+                  "uk": "Високі"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #C"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": {
+                  "en": "Critical and high with a fix",
+                  "uk": "Критичні й високі з виправленням"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #D"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": {
+                  "en": "Scan",
+                  "uk": "Сканування"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "0": {
+                        "color": "red",
+                        "index": 0,
+                        "text": {
+                          "en": "Failed",
+                          "uk": "Не вдалося"
+                        }
+                      },
+                      "1": {
+                        "color": "green",
+                        "index": 1,
+                        "text": {
+                          "en": "OK",
+                          "uk": "OK"
+                        }
+                      }
+                    },
+                    "type": "value"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "image"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": {
+                  "en": "Image",
+                  "uk": "Образ"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 86
+      },
+      "id": 40,
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": true,
+            "displayName": {
+              "en": "Critical",
+              "uk": "Критичні"
+            }
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum by (image) (ayeops_vulns_vulnerabilities{severity=\"critical\",host=~\"$host\"})",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum by (image) (ayeops_vulns_vulnerabilities{severity=\"high\",host=~\"$host\"})",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum by (image) (ayeops_vulns_vulnerabilities{severity=~\"critical|high\",fixed=\"true\",host=~\"$host\"})",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "min by (image) (ayeops_vulns_image_scan_success{host=~\"$host\"})",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "D"
+        }
+      ],
+      "title": {
+        "en": "Vulnerabilities by image",
+        "uk": "Вразливості за образами"
+      },
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "Value #A": 1,
+              "Value #B": 2,
+              "Value #C": 3,
+              "Value #D": 4,
+              "image": 0
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "ayeopsRequires": [
+        "vulns"
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": {
+            "en": "No vulns scan from this host",
+            "uk": "Немає сканування vulns з цього хоста"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 86
+      },
+      "id": 41,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum(ayeops_vulns_vulnerabilities{severity=\"critical\",host=~\"$host\"})",
+          "legendFormat": {
+            "en": "critical",
+            "uk": "критичні"
+          },
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum(ayeops_vulns_vulnerabilities{severity=\"high\",host=~\"$host\"})",
+          "legendFormat": {
+            "en": "high",
+            "uk": "високі"
+          },
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum(ayeops_vulns_vulnerabilities{severity=~\"critical|high\",fixed=\"true\",host=~\"$host\"})",
+          "legendFormat": {
+            "en": "with a fix",
+            "uk": "з виправленням"
+          },
+          "refId": "C"
+        }
+      ],
+      "title": {
+        "en": "Findings on the host",
+        "uk": "Знахідки на хості"
+      },
+      "type": "stat"
+    },
+    {
+      "ayeopsRequires": [
+        "vulns"
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": {
+        "en": "Time since the last finished scan and since the last one that refreshed the database and scanned every image; vulns-scan-stale fires after 2 days without a finished scan.",
+        "uk": "Час від останнього завершеного сканування й від останнього, яке оновило базу і просканувало кожен образ; vulns-scan-stale спрацьовує після 2 днів без завершеного сканування."
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": {
+            "en": "No vulns scan from this host",
+            "uk": "Немає сканування vulns з цього хоста"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 129600
+              },
+              {
+                "color": "red",
+                "value": 180000
+              }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 86
+      },
+      "id": 42,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "time() - max(ayeops_vulns_last_run_timestamp_seconds{host=~\"$host\"})",
+          "legendFormat": {
+            "en": "last scan",
+            "uk": "останнє сканування"
+          },
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "time() - max(ayeops_vulns_last_success_timestamp_seconds{host=~\"$host\"})",
+          "legendFormat": {
+            "en": "last complete scan",
+            "uk": "останнє повне сканування"
+          },
+          "refId": "B"
+        }
+      ],
+      "title": {
+        "en": "Age of the scan",
+        "uk": "Вік сканування"
+      },
+      "type": "stat"
+    },
+    {
+      "ayeopsRequires": [
+        "eol"
+      ],
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 94
+      },
+      "id": 43,
+      "panels": [],
+      "title": {
+        "en": "End of support",
+        "uk": "Кінець підтримки"
+      },
+      "type": "row"
+    },
+    {
+      "ayeopsRequires": [
+        "eol"
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": {
+        "en": "Days until the end of security support and of support of each tracked component, from endoflife.date by the eol module: the cycles of the image tags, the host OS and the listed components. 0 and below means it ended.",
+        "uk": "Дні до кінця підтримки безпеки й підтримки кожного компонента, з endoflife.date модулем eol: цикли з тегів образів, ОС хоста і вказані компоненти. 0 і менше означає, що підтримка скінчилася."
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": {
+            "en": "No eol data from this host",
+            "uk": "Немає даних eol з цього хоста"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": {
+                  "en": "Security support, days left",
+                  "uk": "Підтримка безпеки, днів"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 1
+                    },
+                    {
+                      "color": "green",
+                      "value": 90
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": {
+                  "en": "Support, days left",
+                  "uk": "Підтримка, днів"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 1
+                    },
+                    {
+                      "color": "green",
+                      "value": 90
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #C"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": {
+                  "en": "Cycle known",
+                  "uk": "Цикл відомий"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "0": {
+                        "color": "orange",
+                        "index": 0,
+                        "text": {
+                          "en": "No",
+                          "uk": "Ні"
+                        }
+                      },
+                      "1": {
+                        "color": "green",
+                        "index": 1,
+                        "text": {
+                          "en": "Yes",
+                          "uk": "Так"
+                        }
+                      }
+                    },
+                    "type": "value"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "component"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": {
+                  "en": "Component",
+                  "uk": "Компонент"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "product"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": {
+                  "en": "Product",
+                  "uk": "Продукт"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "cycle"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": {
+                  "en": "Cycle",
+                  "uk": "Цикл"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 95
+      },
+      "id": 44,
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": false,
+            "displayName": {
+              "en": "Security support, days left",
+              "uk": "Підтримка безпеки, днів"
+            }
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "min by (component, product, cycle) (ayeops_eol_security_days_left{host=~\"$host\"})",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "min by (component, product, cycle) (ayeops_eol_support_days_left{host=~\"$host\"})",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "min by (component, product, cycle) (ayeops_eol_cycle_known{host=~\"$host\"})",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "C"
+        }
+      ],
+      "title": {
+        "en": "Days left of support",
+        "uk": "Днів підтримки залишилося"
+      },
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "Value #A": 3,
+              "Value #B": 4,
+              "Value #C": 5,
+              "component": 0,
+              "cycle": 2,
+              "product": 1
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "ayeopsRequires": [
+        "eol"
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": {
+        "en": "The soonest end among every tracked component of the host; eol-soon fires under 90 days of security support.",
+        "uk": "Найближчий кінець серед усіх компонентів хоста; eol-soon спрацьовує, коли до кінця підтримки безпеки менше 90 днів."
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "noValue": {
+            "en": "No eol data from this host",
+            "uk": "Немає даних eol з цього хоста"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "green",
+                "value": 90
+              }
+            ]
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 4,
+        "x": 12,
+        "y": 95
+      },
+      "id": 45,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "min(ayeops_eol_security_days_left{host=~\"$host\"})",
+          "legendFormat": {
+            "en": "security support",
+            "uk": "підтримка безпеки"
+          },
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "min(ayeops_eol_support_days_left{host=~\"$host\"})",
+          "legendFormat": {
+            "en": "support",
+            "uk": "підтримка"
+          },
+          "refId": "B"
+        }
+      ],
+      "title": {
+        "en": "Soonest end, days left",
+        "uk": "Найближчий кінець, днів"
+      },
+      "type": "stat"
+    },
+    {
+      "ayeopsRequires": [
+        "eol"
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": {
+            "en": "No eol data from this host",
+            "uk": "Немає даних eol з цього хоста"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 4,
+        "x": 16,
+        "y": 95
+      },
+      "id": 46,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum(ayeops_eol_security_ended{host=~\"$host\"})",
+          "legendFormat": {
+            "en": "past security support",
+            "uk": "без підтримки безпеки"
+          },
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum(1 - ayeops_eol_cycle_known{host=~\"$host\"})",
+          "legendFormat": {
+            "en": "cycle unknown",
+            "uk": "цикл невідомий"
+          },
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "max(ayeops_eol_unmapped_components{host=~\"$host\"})",
+          "legendFormat": {
+            "en": "not mapped",
+            "uk": "не зіставлено"
+          },
+          "refId": "C"
+        }
+      ],
+      "title": {
+        "en": "Components to look at",
+        "uk": "Компоненти до перегляду"
+      },
+      "type": "stat"
+    },
+    {
+      "ayeopsRequires": [
+        "eol"
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": {
+            "en": "No eol data from this host",
+            "uk": "Немає даних eol з цього хоста"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 172800
+              },
+              {
+                "color": "red",
+                "value": 259200
+              }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 4,
+        "x": 20,
+        "y": 95
+      },
+      "id": 47,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "time() - max(ayeops_eol_last_success_timestamp_seconds{host=~\"$host\"})",
+          "legendFormat": {
+            "en": "last complete fetch",
+            "uk": "останнє повне отримання"
+          },
+          "refId": "A"
+        }
+      ],
+      "title": {
+        "en": "Age of the endoflife.date data",
+        "uk": "Вік даних endoflife.date"
+      },
+      "type": "stat"
     }
   ],
   "refresh": "1m",

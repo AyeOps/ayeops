@@ -932,6 +932,8 @@ groups:
   orgId: 1
   rules:
   - annotations:
+      __dashboardUid__: ayeops-host
+      __panelId__: '44'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/eol-soon.md
       summary: '{{ .Labels.product }} {{ .Labels.cycle }} ({{ .Labels.component }}) on {{ .Labels.host }} gets no security fixes after {{ .Labels.date }}'
     condition: C
@@ -969,6 +971,8 @@ groups:
     title: Security support of a component ends within 90 days
     uid: aye-eol-soon
   - annotations:
+      __dashboardUid__: ayeops-host
+      __panelId__: '46'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/eol-passed.md
       summary: '{{ .Labels.product }} {{ .Labels.cycle }} ({{ .Labels.component }}) on {{ .Labels.host }} is past its end of security support'
     condition: C
@@ -1006,6 +1010,8 @@ groups:
     title: A component no longer gets security fixes
     uid: aye-eol-passed
   - annotations:
+      __dashboardUid__: ayeops-host
+      __panelId__: '44'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/eol-cycle-unknown.md
       summary: endoflife.date lists no cycle {{ .Labels.cycle }} of {{ .Labels.product }} ({{ .Labels.component }}) on {{ .Labels.host }}, so its end of support is unknown
     condition: C
@@ -1043,6 +1049,8 @@ groups:
     title: endoflife.date does not know the cycle of a component
     uid: aye-eol-cycle-unknown
   - annotations:
+      __dashboardUid__: ayeops-host
+      __panelId__: '47'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/eol-data-stale.md
       summary: eol-agent on {{ .Labels.host }} has not fetched every product from endoflife.date for more than 3 days
     condition: C
@@ -3740,6 +3748,8 @@ groups:
   orgId: 1
   rules:
   - annotations:
+      __dashboardUid__: ayeops-host
+      __panelId__: '40'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/vulns-critical-fixable.md
       summary: '{{ .Labels.image }} on {{ .Labels.host }} has a critical vulnerability that a newer package or image fixes'
     condition: C
@@ -3777,6 +3787,8 @@ groups:
     title: A running image has a critical vulnerability with a fix
     uid: aye-vulns-critical-fixable
   - annotations:
+      __dashboardUid__: ayeops-host
+      __panelId__: '40'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/vulns-scan-failed.md
       summary: Trivy on {{ .Labels.host }} could not scan {{ .Labels.image }} in its last run, so its vulnerabilities are unknown
     condition: C
@@ -3814,6 +3826,8 @@ groups:
     title: The vulnerability scan of an image failed
     uid: aye-vulns-scan-failed
   - annotations:
+      __dashboardUid__: ayeops-host
+      __panelId__: '42'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/vulns-scan-stale.md
       summary: Trivy on {{ .Labels.host }} has not finished a vulnerability scan for more than 2 days
     condition: C

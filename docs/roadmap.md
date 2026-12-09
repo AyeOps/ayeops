@@ -127,12 +127,11 @@ Next:
 Ships: vulnerability monitoring of the images in the rendered compose projects as
 [`vulns`](modules.md#vulns), with Trivy, and end of support of what runs as
 [`eol`](modules.md#eol), from endoflife.date: the cycles the image tags carry, the host OS and
-listed components.
+listed components; both draw a row of `AyeOps / Hosts` that their alerts link to.
 
 Next:
 
-- A row of the vulnerability findings and of the days left on `AyeOps / Hosts`, and images whose
-  tag is only known on the host (`${TAG}`).
+- Images whose tag is only known on the host (`${TAG}`).
 - The cycle of images whose tag says nothing (`redis:7`, `latest`) from the version inside the
   image, which Trivy's package list of [`vulns`](modules.md#vulns) knows.
 - AMD GPUs in the `gpu` module, and XID errors of NVIDIA GPUs once the NVML image of the
