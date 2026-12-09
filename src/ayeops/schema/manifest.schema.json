@@ -297,6 +297,15 @@
         "host": {"$ref": "#/$defs/name"},
         "state": {"enum": ["live", "planned", "disabled"]},
         "criticality": {"enum": ["critical", "high", "normal", "low"]},
+        "cost": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "monthly_revenue": {"type": "number"},
+            "value_query": {"type": "string", "pattern": "\\S"}
+          }
+        },
         "data": {"$ref": "#/$defs/data"},
         "replication": {
           "type": "object",

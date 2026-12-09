@@ -678,6 +678,7 @@ services:
     environment:
       AYE_GRAFANA_READER_TOKEN_FILE: /run/grafana-reader/token
       AYE_INCIDENTS_BACKFILL_DAYS: '30'
+      AYE_INCIDENTS_COSTS: '{"web": {"monthly_revenue": 40000.0}}'
       AYE_INCIDENTS_DEGRADED_SEVERITIES: warning
       AYE_INCIDENTS_DOWNTIME_SEVERITIES: critical,page
       AYE_INCIDENTS_GRAFANA: http://grafana:3000
@@ -713,7 +714,7 @@ services:
       timeout: 10s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: 95743af6f5b9ca3c
+      io.ayeops.config-hash: bd0aa805ae1e865d
       io.ayeops.module: incidents
       io.ayeops.service: incidents-agent
     logging:
@@ -792,7 +793,7 @@ services:
       timeout: 5s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: 51f5a82aaf4d7c87
+      io.ayeops.config-hash: a5be26dc50b2474d
       io.ayeops.module: mcp
       io.ayeops.service: mcp-catalog
     logging:
