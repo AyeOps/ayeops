@@ -1,5 +1,5 @@
 name: backups
-summary: The metrics contract of every dump job on a host, its own and the built-in dumps of other modules, each wrapped by backups/backup_run.sh, with an alert on a failed run and one on a missing run whose threshold follows from the cron schedule, and systemd timers for the jobs whose command the manifest gives.
+summary: The metrics contract of every dump job on a host, its own and the built-in dumps of other modules, each wrapped by backups/backup_run.sh, with an alert on a failed run and one on a missing run whose threshold follows from the cron schedule, and systemd timers for the jobs whose command the manifest gives or whose pg_dump of a Grafana PostgreSQL datasource it writes.
 requires:
   metrics: {}
   node: {}

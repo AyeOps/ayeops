@@ -230,7 +230,7 @@ Databases = dict[str, tuple[str, dict[str, Any]]]
 
 def known_databases(manifest: Manifest) -> Databases:
     found: Databases = {}
-    for host in sorted(manifest.hosts):
+    for host in manifest.hosts:
         grafana = manifest.host_modules(host).get(GRAFANA) or {}
         for source in grafana.get("datasources") or []:
             found.setdefault(str(source.get("uid")), (host, dict(source)))
@@ -238,7 +238,7 @@ def known_databases(manifest: Manifest) -> Databases:
 
 
 def dump_source(job: Job, databases: Databases) -> dict[str, Any] | None:
-    found = databases.get(str(job.database))
+    found = databases.get(job.database) if job.database else None
     if found is None or found[1].get("type") != POSTGRES:
         return None
     return found[1]
@@ -254,7 +254,6 @@ def dump_jobs(jobs: list[Job], databases: Databases) -> list[tuple[Job, dict[str
     return [
         (job, source)
         for job in jobs
-        if job.database
         for source in [dump_source(job, databases)]
         if source is not None
     ]

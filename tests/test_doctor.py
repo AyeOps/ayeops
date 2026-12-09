@@ -653,7 +653,7 @@ def test_the_script_runs_end_to_end_through_the_probe(
     result, detail = check_of(lines, "edge", "env")
     assert result == "fail"
     assert "AYE_UPDATES_TOKEN" not in detail
-    assert "missing AYE_ACME_DUMP_PASSWORD, AYE_OFFSITE_ACCESS_KEY_ID" in detail
+    assert "missing AYE_OFFSITE_ACCESS_KEY_ID" in detail
     assert SECRETS[0] not in captured.out + captured.err
     images = [line for line in lines if line[:2] == ["edge", "image"]]
     assert len(images) == len(host_images(example_tree()["edge/compose.yaml"])) > 0

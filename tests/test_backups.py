@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -271,9 +272,7 @@ def test_the_jobs_take_the_manifest_zone_without_their_own(
     del backups(data)["timezone"]
     data["timezone"] = "UTC"
     service = services(data, modules)["backup-jobs"]
-    assert service["environment"]["AYE_BACKUP_JOBS"] == (
-        f"acme-db={DAY + HOUR} acme-orders={DAY + 2 * HOUR}"
-    )
+    assert service["environment"]["AYE_BACKUP_JOBS"] == f"acme-db={DAY + HOUR}"
 
 
 def test_the_dump_jobs_need_the_host_textfile_directory(data: dict[str, Any]) -> None:
@@ -305,7 +304,7 @@ def test_the_declaration_service_writes_into_the_host_textfile_directory_without
     assert "ports" not in service
     assert service["environment"] == {
         "AYE_TEXTFILE_DIR": "/textfile",
-        "AYE_BACKUP_JOBS": f"acme-db={26 * HOUR} acme-orders={27 * HOUR}",
+        "AYE_BACKUP_JOBS": f"acme-db={26 * HOUR}",
         "AYE_BACKUP_RPO": f"acme-db={26 * HOUR}",
         "AYE_BACKUP_INTERVAL": "300",
     }
@@ -742,7 +741,6 @@ def units(data: dict[str, Any], modules: dict[str, Module]) -> dict[str, str]:
 def test_a_job_with_a_command_renders_a_timer_a_service_and_a_job_script(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
-    del backups(data)["jobs"]["acme-orders"]
     found = units(data, modules)
     unit = "backups/systemd/ayeops-edge-backup-acme-db"
     assert set(found) == {f"{unit}.service", f"{unit}.timer", "backups/jobs/acme-db.sh"}
@@ -780,7 +778,6 @@ def test_a_job_without_a_command_and_a_host_without_jobs_render_no_unit(
 ) -> None:
     del job(data)["command"]
     del job(data)["output"]
-    del backups(data)["jobs"]["acme-orders"]
     assert units(data, modules) == {}
     assert backup_units("edge", {"node": {}}) == {}
     assert (
@@ -804,14 +801,13 @@ def test_the_timer_takes_the_manifest_zone_when_backups_names_none(
     timer = units(data, modules)["backups/systemd/ayeops-edge-backup-acme-db.timer"]
     assert "OnCalendar=*-*-* 04:30:00 Asia/Tokyo\n" in timer
     assert services(data, modules)["backup-jobs"]["environment"]["AYE_BACKUP_JOBS"] == (
-        f"acme-db={DAY + HOUR} acme-orders={DAY + 2 * HOUR}"
+        f"acme-db={DAY + HOUR}"
     )
 
 
 def test_every_job_on_the_host_gets_its_own_units_and_the_textfile_directory(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
-    del backups(data)["jobs"]["acme-orders"]
     data["hosts"]["edge"]["modules"]["node"]["textfile_dir"] = "/srv/text file"
     backups(data)["jobs"]["files"] = {
         "schedule": "0 1 1,15 * 1",
@@ -1087,6 +1083,20 @@ SOURCE = {
 DATABASES = {"acme-orders": ("central", SOURCE)}
 
 
+ORDERS = {
+    "schedule": "0 3 * * *",
+    "database": "acme-orders",
+    "version": 18,
+    "user": "acme_dump",
+    "password_env": "AYE_ACME_DUMP_PASSWORD",
+}
+
+
+def with_orders(data: dict[str, Any]) -> dict[str, Any]:
+    backups(data)["jobs"]["acme-orders"] = dict(ORDERS)
+    return data
+
+
 def orders(data: dict[str, Any]) -> dict[str, Any]:
     found: dict[str, Any] = backups(data)["jobs"]["acme-orders"]
     return found
@@ -1109,6 +1119,7 @@ def dump_job(**fields: Any) -> dict[str, Any]:
 def test_a_database_job_dumps_its_datasource_in_backup_dumps_through_the_wrapper(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
+    with_orders(data)
     tree = edge_tree(data, modules)
     script = tree[ORDERS_SCRIPT].splitlines()
     assert script == [
@@ -1133,6 +1144,7 @@ def test_a_database_job_dumps_its_datasource_in_backup_dumps_through_the_wrapper
 def test_backup_dumps_waits_with_the_passwords_and_the_dump_directories_mounted(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
+    with_orders(data)
     found = services(data, modules)
     service = found["backup-dumps"]
     assert tag_of(service["image"]) == pinned("backups", "postgres", r"^18\.")
@@ -1163,6 +1175,7 @@ def test_backup_dumps_waits_with_the_passwords_and_the_dump_directories_mounted(
 def test_the_version_picks_the_pg_dump_major(
     data: dict[str, Any], modules: dict[str, Module], version: int
 ) -> None:
+    with_orders(data)
     orders(data)["version"] = version
     image = services(data, modules)["backup-dumps"]["image"]
     assert tag_of(image) == pinned("backups", "postgres", rf"^{version}\.")
@@ -1171,7 +1184,6 @@ def test_the_version_picks_the_pg_dump_major(
 def test_without_a_database_job_there_is_no_dump_container(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
-    del backups(data)["jobs"]["acme-orders"]
     tree = edge_tree(data, modules)
     assert "backup-dumps" not in services(data, modules)
     assert "backups/db_dump.sh" not in tree
@@ -1186,9 +1198,11 @@ def test_a_database_job_is_a_job_with_its_dump_file_as_output() -> None:
             "a": dump_job(grace="1h", user="dump", password_env="AYE_DUMP", keep_days=3),
             "b": dump_job(directory="/srv/dumps/", version=17),
             "c": {"schedule": "0 1 * * *", "command": "x", "output": "/o"},
+            "d": dump_job(directory="/srv/X"),
         },
     }
-    assert manifest_jobs(settings) == [
+    assert manifest_jobs(settings)[3].output == "/srv/X/d-$(date -u +%Y%m%dT%H%MZ).dump"
+    assert manifest_jobs(settings)[:3] == [
         Job(
             "a",
             "0 3 * * *",
@@ -1296,6 +1310,7 @@ WHERE = "hosts.edge.modules.backups.jobs.acme-orders.database"
 
 
 def test_a_database_no_grafana_declares_fails_backup_database(data: dict[str, Any]) -> None:
+    with_orders(data)
     orders(data)["database"] = "shop"
     assert rules_hit(data) == {"backup-database"}
     assert database_findings(data) == [
@@ -1315,6 +1330,7 @@ def test_a_database_no_grafana_declares_fails_backup_database(data: dict[str, An
 
 
 def test_a_datasource_that_is_not_postgres_fails_backup_database(data: dict[str, Any]) -> None:
+    with_orders(data)
     datasource(data).update(type="loki", url="http://loki:3100")
     for field in ("database", "user", "password_env"):
         del datasource(data)[field]
@@ -1330,6 +1346,7 @@ def test_a_datasource_that_is_not_postgres_fails_backup_database(data: dict[str,
 
 @pytest.mark.parametrize("address", ["localhost", "127.0.0.1", "127.1.2.3"])
 def test_a_loopback_datasource_fails_backup_database(data: dict[str, Any], address: str) -> None:
+    with_orders(data)
     datasource(data)["url"] = f"{address}:5432"
     assert database_findings(data) == [
         (
@@ -1344,6 +1361,7 @@ def test_a_loopback_datasource_fails_backup_database(data: dict[str, Any], addre
 def test_a_bare_name_reaches_the_database_only_from_the_grafana_host(
     data: dict[str, Any],
 ) -> None:
+    with_orders(data)
     datasource(data)["url"] = "orders-db:5432"
     assert rules_hit(data) == {"backup-database"}
     assert database_findings(data) == [
@@ -1365,6 +1383,7 @@ def test_a_bare_name_reaches_the_database_only_from_the_grafana_host(
 
 
 def test_the_database_jobs_of_a_host_share_one_version(data: dict[str, Any]) -> None:
+    with_orders(data)
     backups(data)["jobs"]["billing"] = dump_job(version=17)
     assert rules_hit(data) == {"backup-database"}
     assert database_findings(data) == [
@@ -1401,6 +1420,7 @@ def test_the_database_jobs_of_a_host_share_one_version(data: dict[str, Any]) -> 
 def test_database_job_settings_outside_the_schema_are_rejected(
     data: dict[str, Any], fields: dict[str, Any]
 ) -> None:
+    with_orders(data)
     for name, value in fields.items():
         if value is None:
             orders(data).pop(name)
@@ -1418,6 +1438,8 @@ def test_the_dump_fields_need_a_database(data: dict[str, Any], field: str, value
 
 
 def test_the_dump_login_and_its_grant_are_in_the_permissions(data: dict[str, Any]) -> None:
+    with_orders(data)
+
     def dumps(found: list[Any]) -> list[tuple[str, str, tuple[str, ...], tuple[str, ...]]]:
         return [(c.issuer, c.credential, c.env, c.grants) for c in found]
 
@@ -1550,6 +1572,7 @@ def test_the_dump_script_refuses_arguments_it_cannot_use(
 def test_the_rendered_database_job_dumps_and_reports_through_the_wrapper(
     tmp_path: Path, data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
+    with_orders(data)
     textfile = tmp_path / "textfile"
     textfile.mkdir()
     data["hosts"]["edge"]["modules"]["node"]["textfile_dir"] = textfile.as_posix()
@@ -1593,3 +1616,21 @@ def test_the_rendered_database_job_dumps_and_reports_through_the_wrapper(
     found = metrics(job_file(tmp_path, "acme-orders"))
     assert found[key("last_run_success", "acme-orders")] == "1"
     assert found[key("last_exit_code", "acme-orders")] == "0"
+
+
+def test_a_hostile_database_name_stays_one_shell_word() -> None:
+    hostile = "acme'\"\n`$(id)${HOME} #x"
+    settings = {"node": {}, "backups": {"jobs": {"orders": dump_job()}}}
+    source = {**SOURCE, "database": hostile}
+    units = backup_units("edge", settings, {"acme-orders": ("central", source)})
+    words = shlex.split(units["backups/jobs/orders.sh"])
+    assert words[words.index("/backups/db_dump.sh") + 1 :] == [
+        "$AYE_BACKUP_OUTPUT",
+        "10.8.0.1",
+        "5432",
+        hostile,
+        "grafana_ro",
+        "AYE_GRAFANA_PG_PASSWORD",
+        "prefer",
+        "14",
+    ]

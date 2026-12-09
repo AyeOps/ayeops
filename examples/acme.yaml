@@ -172,12 +172,6 @@ hosts:
             command: >-
               runuser -u postgres -- pg_dump --format=custom --file="$AYE_BACKUP_OUTPUT" acme
               && find /var/backups/acme -name 'acme-*.dump' -mtime +14 -delete
-          acme-orders:
-            schedule: "0 3 * * *"
-            database: acme-orders
-            version: 18
-            user: acme_dump
-            password_env: AYE_ACME_DUMP_PASSWORD
       offsite:
         source: /var/backups/acme/*.dump
         target:

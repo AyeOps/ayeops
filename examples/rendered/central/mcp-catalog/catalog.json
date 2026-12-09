@@ -2469,28 +2469,6 @@
         "internal": "collection pipeline, failures surface as target-down and logs-shipping-failing"
       }
     },
-    "edge/backup-dumps": {
-      "alerts": [
-        "backup-failed",
-        "backup-missing"
-      ],
-      "description": "Holds pg_dump of the PostgreSQL major the host's database jobs name and the passwords of their logins, idle until a job's timer runs a dump in it with docker compose exec, which writes the dump into the job's directory on the host.",
-      "host": "edge",
-      "id": "edge/backup-dumps",
-      "logs": "journald",
-      "metrics": [
-        "ayeops_backup_last_run_success",
-        "ayeops_backup_last_success_timestamp_seconds",
-        "ayeops_backup_last_size_bytes",
-        "ayeops_backup_last_duration_seconds"
-      ],
-      "name": "backup-dumps",
-      "source": "module backups",
-      "state": "live",
-      "status": {
-        "internal": "users never see a dump until a restore needs it"
-      }
-    },
     "edge/backup-jobs": {
       "alerts": [
         "backup-missing",

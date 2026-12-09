@@ -795,7 +795,7 @@ def test_a_host_without_env_misses_every_required_key(capsys: pytest.CaptureFixt
     host = FakeHost(dict(rendered("edge")), env={}, base={}, env_file="absent")
     assert diff(EXAMPLE, ["edge"], runner=host, **STAMP) == 1
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0].endswith("; .env 0 changed, 8 missing, 0 unused")
+    assert lines[0].endswith("; .env 0 changed, 7 missing, 0 unused")
     assert [line.split()[0] for line in lines[2:]] == sorted(edge_env())
 
 
