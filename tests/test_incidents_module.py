@@ -9,11 +9,13 @@ import yaml
 
 from ayeops.incidents import (
     WEIGHTS,
+    cost_problems,
     criticality,
     host_services,
     night_hours,
     request_routes,
     scrape_seconds,
+    service_costs,
     service_criticality,
 )
 from ayeops.permissions import generated
@@ -352,3 +354,124 @@ def test_time_to_acknowledge_sits_next_to_time_to_restore(
         in exprs
     )
     assert "ayeops_incidents_unacknowledged_total" in exprs
+
+
+PAID = "sum(rate(shop_paid_amount_total[5m])) * 60"
+
+
+def test_the_agent_gets_the_cost_of_each_live_service(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    assert data["services"]["web"]["cost"] == {"monthly_revenue": 40000}
+    assert json.loads(agent_env(data, modules)["AYE_INCIDENTS_COSTS"]) == {
+        "web": {"monthly_revenue": 40000.0}
+    }
+    data["services"]["mcp"]["cost"] = {"value_query": f"  {PAID}\n"}
+    data["services"]["acme-db"]["cost"] = {"monthly_revenue": 1}
+    data["services"]["acme-db"]["state"] = "planned"
+    assert service_costs(manifest_from(data)) == {
+        "mcp": {"value_query": PAID},
+        "web": {"monthly_revenue": 40000.0},
+    }
+    assert rules_hit(data) == set()
+
+
+def test_without_any_cost_the_agent_gets_an_empty_map(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    del data["services"]["web"]["cost"]
+    assert agent_env(data, modules)["AYE_INCIDENTS_COSTS"] == "{}"
+
+
+@pytest.mark.parametrize(
+    ("cost", "path", "words"),
+    [
+        ({"monthly_revenue": 100, "value_query": PAID}, "services.web.cost", "not both"),
+        ({"monthly_revenue": -1}, "services.web.cost.monthly_revenue", "-1 is not above 0"),
+        ({"monthly_revenue": 0}, "services.web.cost.monthly_revenue", "0 is not above 0"),
+        ({"value_query": "sum(rate(x[5m]) * 60"}, "services.web.cost.value_query", "unbalanced"),
+        ({"value_query": "nosuch(x)"}, "services.web.cost.value_query", "does not parse"),
+        ({"value_query": "x{job=1}"}, "services.web.cost.value_query", "matchers"),
+    ],
+)
+def test_a_broken_cost_fails_its_rule(
+    data: dict[str, Any], cost: dict[str, Any], path: str, words: str
+) -> None:
+    [(where, rule, message)] = cost_problems("web", cost)
+    assert (where, rule) == (path, "service-cost")
+    assert words in message
+    data["services"]["web"]["cost"] = cost
+    assert rules_hit(data) == {"service-cost"}
+
+
+def test_a_planned_service_and_a_host_without_the_journal_are_checked_too(
+    data: dict[str, Any],
+) -> None:
+    data["services"]["web"]["state"] = "planned"
+    data["services"]["web"]["cost"] = {"monthly_revenue": -1}
+    del central(data)["incidents"]
+    assert "service-cost" in rules_hit(data)
+
+
+def test_a_good_cost_passes(data: dict[str, Any]) -> None:
+    assert cost_problems("web", {"monthly_revenue": 0.01}) == []
+    assert cost_problems("web", {"value_query": PAID}) == []
+
+
+@pytest.mark.parametrize(
+    "cost",
+    [
+        {},
+        {"monthly_revenue": "40000"},
+        {"monthly_revenue": True},
+        {"value_query": "  "},
+        {"value_query": 5},
+        {"revenue": 1},
+    ],
+)
+def test_a_cost_of_the_wrong_shape_is_a_schema_error(
+    data: dict[str, Any], cost: dict[str, Any]
+) -> None:
+    data["services"]["web"]["cost"] = cost
+    assert rules_hit(data) == {"schema"}
+
+
+def test_the_cost_panels_sit_after_the_lost_requests_and_read_the_agent(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    tree = render_once(manifest_from(data), modules)
+    board = json.loads(tree["central/grafana/dashboards/incidents.json"])
+    titles = [panel["title"] for panel in board["panels"]]
+    at = titles.index("Lost requests per service")
+    assert titles[at + 1 : at + 4] == [
+        "Downtime cost in range",
+        "Downtime cost per week",
+        "Downtime cost per service",
+    ]
+    table = board["panels"][at + 3]
+    exprs = [target["expr"] for target in table["targets"]]
+    assert exprs[0] == "max by (service, basis) (ayeops_service_cost_basis)"
+    assert all("by (service, basis)" in expr for expr in exprs)
+    assert "ayeops_incident_priced_total" in exprs[3]
+
+
+def test_the_reliability_board_shows_the_cost_only_with_the_journal(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    def titles() -> list[str]:
+        tree = render_once(manifest_from(data), modules)
+        board = json.loads(tree["central/grafana/dashboards/reliability.json"])
+        return [panel["title"] for panel in board["panels"]]
+
+    assert titles()[-2:] == ["Downtime cost, 30 days", "Downtime cost per service"]
+    del central(data)["incidents"]
+    assert "Downtime cost per service" not in titles()
+    raw = json.loads(
+        (MODULES_DIR / "grafana" / "dashboards" / "reliability.json").read_text(encoding="utf-8")
+    )
+    [bars] = [
+        p for p in raw["panels"] if p.get("title", {}).get("en") == "Downtime cost per service"
+    ]
+    assert bars["targets"][0]["expr"] == (
+        "sort_desc(sum by (service, basis) (increase(ayeops_incident_cost_total[30d])))"
+    )

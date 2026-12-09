@@ -597,7 +597,7 @@ services:
       timeout: 5s
     image: grafana/grafana:13.2.7@sha256:9fd7619deb8923fc422f2183c3f82fc8dc2f668fd2b54b087336f597cfd92b0d
     labels:
-      io.ayeops.config-hash: 44990c452fb8c6cd
+      io.ayeops.config-hash: abde9c1a08c95d4f
       io.ayeops.module: grafana
       io.ayeops.service: grafana
     logging:

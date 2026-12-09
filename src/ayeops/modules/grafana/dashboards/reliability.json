@@ -874,6 +874,74 @@
         }
       ],
       "type": "table"
+    },
+    {
+      "ayeopsRequires": [
+        "incidents"
+      ],
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 50
+      },
+      "id": 40,
+      "panels": [],
+      "title": {
+        "en": "Downtime cost, 30 days",
+        "uk": "Вартість простою, 30 днів"
+      },
+      "type": "row"
+    },
+    {
+      "ayeopsRequires": [
+        "incidents"
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": {
+        "en": "Money the downtime of each service cost in 30 days, from its cost in the manifest: measured from a value_query or estimated from a monthly_revenue. Details per incident are on the Incidents dashboard.",
+        "uk": "Скільки грошей коштував простій кожного сервісу за 30 днів, за його cost у маніфесті: виміряно з value_query або оцінено з monthly_revenue. Подробиці по кожному інциденту на дашборді Incidents."
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 51
+      },
+      "id": 41,
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sort_desc(sum by (service, basis) (increase(ayeops_incident_cost_total[30d])))",
+          "instant": true,
+          "legendFormat": "{{service}} ({{basis}})",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": {
+        "en": "Downtime cost per service",
+        "uk": "Вартість простою за сервісами"
+      },
+      "type": "bargauge"
     }
   ],
   "refresh": "1m",
