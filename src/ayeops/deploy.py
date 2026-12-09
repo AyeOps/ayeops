@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tarfile
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +23,7 @@ import yaml
 
 from ayeops.backups import unit_files
 from ayeops.defaults import add_manifest, only_host
+from ayeops.logins import Login, host_logins
 from ayeops.manifest import Manifest, load_manifest
 from ayeops.mounts import services_touching
 from ayeops.registry import Module, load_modules
@@ -41,7 +42,7 @@ HOSTSIDE = Path(__file__).parent / "hostside"
 HELPER_DIR = "/usr/local/libexec/ayeops"
 HELPER = f"{HELPER_DIR}/aye-host"
 SUDO_RS = "sudo-rs "
-STEPS = ("rules", "pull", "swap", "up", "ps", "diff", "timers", "record")
+STEPS = ("rules", "login", "pull", "swap", "up", "ps", "diff", "timers", "record")
 HELPER_TARGET = re.compile(r"^/opt/ayeops/[A-Za-z0-9_-][A-Za-z0-9._-]*$")
 CENTRAL = ("grafana", "objectstore")
 SERVERS = ("metrics", "logs")
@@ -57,6 +58,9 @@ UNHEALTHY = "unhealthy"
 UP_FAILED = "up-failed"
 PS_FAILED = "ps-failed"
 SUM_CHARS = 12
+LOGGED_IN = "ok"
+LOGIN_KEPT = "kept"
+LOGIN_WORDS = (LOGGED_IN, LOGIN_KEPT, "missing", "failed", "refused")
 
 
 @dataclass(frozen=True)
@@ -175,6 +179,10 @@ def record_script(directory: str) -> str:
     return f"set -- {shlex.quote(directory)}\n{hostside('record.sh')}"
 
 
+def login_script(directory: str) -> str:
+    return f"set -- {shlex.quote(directory)}\n{hostside('login.sh')}"
+
+
 def remote(script: str, sudo: bool) -> str:
     command = f"sh -c {shlex.quote(script)}"
     return f"sudo {command}" if sudo else command
@@ -189,6 +197,7 @@ def remote_steps(target: str, sudo: bool, helper: bool) -> dict[str, str]:
         return {step: f"sudo -n {HELPER} {target} {step}" for step in STEPS}
     return {
         "rules": remote(read_script(f"{target}/{RULES}"), sudo),
+        "login": remote(login_script(target), sudo),
         "pull": remote(pull_script(target), sudo),
         "swap": remote(swap_script(target), sudo),
         "up": remote(compose_script(target, "up -d --remove-orphans"), sudo),
@@ -354,6 +363,70 @@ def checked(manifest_path: Path) -> tuple[Manifest, dict[str, Module]] | None:
     return None
 
 
+def login_input(logins: Iterable[Login]) -> bytes:
+    lines = [f"login {login.registry} {login.user} {login.token}\n" for login in logins]
+    return "".join(lines).encode()
+
+
+def parse_login(out: str) -> dict[str, tuple[str, str]]:
+    found: dict[str, tuple[str, str]] = {}
+    for line in out.splitlines():
+        word, _, rest = line.partition(" ")
+        registry, _, detail = rest.partition(" ")
+        if word in LOGIN_WORDS and registry:
+            found.setdefault(registry, (word, detail.strip()))
+    return found
+
+
+def login_problem(registry: str, word: str, detail: str) -> str:
+    if word == "missing":
+        return f"{registry}: {detail} is not set in .env, not logged in"
+    if word == "failed":
+        return f"{registry}: login failed: {detail or 'docker login gave no reason'}"
+    return f"{registry}: the host refused the login request"
+
+
+def log_in(
+    logins: Sequence[Login],
+    alias: str,
+    steps: dict[str, str],
+    runner: Runner,
+    timeout: float,
+    out: TextIO,
+    err: TextIO,
+) -> bool:
+    done = runner(["ssh", alias, steps["login"]], login_input(logins), timeout)
+    answers = parse_login(done.out)
+    fine = True
+    for login in logins:
+        word, detail = answers.get(login.registry, ("", ""))
+        if word == LOGGED_IN:
+            print(f"{alias}: logged in to {login.registry}", file=out)
+        elif word != LOGIN_KEPT:
+            fine = False
+            if word:
+                print(f"{alias}: {login_problem(login.registry, word, detail)}", file=err)
+    if fine:
+        return True
+    if done.err.strip():
+        print(done.err.strip(), file=err)
+    print(
+        f"{alias}: not logged in to every registry; the pull goes on with the logins stored before",
+        file=err,
+    )
+    if not answers and steps["login"].startswith(f"sudo -n {HELPER} ") and done.code != TIMED_OUT:
+        print(
+            f"{alias}: --helper needs the login step of {HELPER}; "
+            "run the aye host-init script of this host again if it predates the login step",
+            file=err,
+        )
+    return False
+
+
+def logins_of(manifest: Manifest, host: str, files: dict[str, str]) -> list[Login]:
+    return host_logins(manifest, host, yaml.safe_load(files["compose.yaml"]) or {})
+
+
 def prepare(
     files: dict[str, str],
     alias: str,
@@ -363,6 +436,7 @@ def prepare(
     out: TextIO,
     err: TextIO,
     helper: bool = False,
+    logins: Sequence[Login] = (),
 ) -> bool:
     if RULES in files:
         live = runner(["ssh", alias, steps["rules"]], None, timeout)
@@ -379,6 +453,8 @@ def prepare(
                 f"{alias}: alert rule {uid} left the manifest, Grafana deletes it on start",
                 file=out,
             )
+    if logins:
+        log_in(logins, alias, steps, runner, timeout, out, err)
     pulled = runner(["ssh", alias, steps["pull"]], files["compose.yaml"].encode("utf-8"), timeout)
     if pulled.code != 0:
         pull_failed(pulled, files, alias, helper, err)
@@ -563,8 +639,9 @@ def ship(
     err: TextIO,
     helper: bool = False,
     note: Note | None = None,
+    logins: Sequence[Login] = (),
 ) -> int:
-    if not prepare(files, alias, steps, runner, timeout, out, err, helper):
+    if not prepare(files, alias, steps, runner, timeout, out, err, helper, logins):
         return 1
     return finish(files, alias, target, steps, runner, timeout, out, err, note)
 
@@ -614,6 +691,7 @@ def deploy(
         sys.stderr,
         reach.helper,
         note,
+        logins_of(manifest, host, files),
     )
 
 
@@ -711,6 +789,7 @@ def fleet(
             self.reach = reach[host]
             self.steps = remote_steps(self.reach.directory, self.reach.sudo, self.reach.helper)
             self.files = host_files(tree, host)
+            self.logins = logins_of(manifest, host, self.files)
 
         def watched(self, argv: list[str], stdin: bytes | None, limit: float) -> Result:
             done = runner(argv, stdin, limit)
@@ -724,7 +803,7 @@ def fleet(
             alias = self.reach.alias
             args = (self.files, alias, self.steps, self.watched, timeout, self.out, self.err)
             try:
-                return prepare(*args, self.reach.helper)
+                return prepare(*args, self.reach.helper, self.logins)
             except Exception as error:
                 print(f"{self.host}: {error!r}", file=self.err)
                 return False

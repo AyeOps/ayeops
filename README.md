@@ -197,9 +197,12 @@ renders a host, ships it over ssh without a half-written file in between and sta
 to every host, a canary first and the central stack last: see [docs/deploy.md](docs/deploy.md).
 With `connect: {ssh: ops-central, sudo: true}` on the host in the manifest, `--host central`
 alone says the same, and every host of a fleet gets its own ssh alias and mode.
+A host that pulls from a private registry is logged in before every pull with a pull-only token
+from its `.env`, named in the manifest's `registries`; the token goes over stdin only.
 `aye doctor examples/acme.yaml --host central --ssh ops-central --sudo` checks first, read-only,
 what would make that deploy fail: docker and compose, arch, the directory, sudo or sudo-rs, disk,
-clock, memory and which required `.env` variables are missing, without moving a value.
+clock, memory, which required `.env` variables are missing, without moving a value, and
+whether each private registry still accepts the host's login.
 `aye diff` with the same options shows first what the deploy would change on each host: the
 files added, changed and removed, a unified diff of each, the `.env` keys missing, unused or
 changed since the last deploy (compared on the host, no value or hash leaves it) and the services

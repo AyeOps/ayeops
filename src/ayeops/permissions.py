@@ -12,8 +12,10 @@ from ayeops import secretkeys
 from ayeops.backups import known_databases
 from ayeops.defaults import add_manifest
 from ayeops.local_modules import with_local_modules
+from ayeops.logins import Login, declared_anywhere, grant, host_logins
 from ayeops.manifest import Manifest, load_manifest
 from ayeops.registry import Module, load_modules
+from ayeops.render import FleetRender
 from ayeops.rules import check_manifest
 from ayeops.sopsfile import GEN_FIXES, uses_sops
 
@@ -151,7 +153,24 @@ def catalog_generated(modules: dict[str, Module]) -> dict[str, Generated]:
     return found
 
 
-def host_lines(manifest: Manifest, modules: dict[str, Module], host: str, path: Path) -> list[str]:
+def login_lines(logins: list[Login]) -> list[str]:
+    if not logins:
+        return []
+    lines = ["  registries, pulled by aye deploy after a docker login on the host"]
+    for login in logins:
+        issuer, credential, grants = grant(login.registry)
+        lines.append(f"    {issuer}, {credential}: {login.user}, {login.token}")
+        lines.extend(f"      - {line}" for line in grants)
+    return lines
+
+
+def host_lines(
+    manifest: Manifest,
+    modules: dict[str, Module],
+    host: str,
+    path: Path,
+    logins: list[Login] | None = None,
+) -> list[str]:
     lines = [
         host,
         f"  host access: aye host-init {path.as_posix()} --host {host}, a deploy user that may run"
@@ -169,6 +188,7 @@ def host_lines(manifest: Manifest, modules: dict[str, Module], host: str, path: 
                 f"    {credential.issuer}, {credential.credential}: {', '.join(credential.env)}"
             )
             lines.extend(f"      - {grant}" for grant in credential.grants)
+    lines += login_lines(logins or [])
     own = host_generated(manifest, modules, host)
     made = [item for item in own if not item.copied]
     copies = [item for item in own if item.copied]
@@ -186,8 +206,17 @@ def host_lines(manifest: Manifest, modules: dict[str, Module], host: str, path: 
     return lines
 
 
+def host_pulls(manifest: Manifest, modules: dict[str, Module], host: str) -> list[Login]:
+    if not declared_anywhere(manifest):
+        return []
+    return host_logins(manifest, host, FleetRender(manifest, modules).compose(host))
+
+
 def permissions_text(manifest: Manifest, modules: dict[str, Module], path: Path) -> str:
-    blocks = ["\n".join(host_lines(manifest, modules, host, path)) for host in manifest.hosts]
+    blocks = [
+        "\n".join(host_lines(manifest, modules, host, path, host_pulls(manifest, modules, host)))
+        for host in manifest.hosts
+    ]
     return "\n\n".join(blocks) + "\n"
 
 

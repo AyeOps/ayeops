@@ -36,6 +36,7 @@ from ayeops.deploy import (
     seconds,
     ssh_runner,
 )
+from ayeops.logins import Login, credential_keys, host_logins, pulled_images
 from ayeops.manifest import Manifest, load_manifest
 from ayeops.portal.pages import PortalDrift
 from ayeops.registry import load_modules
@@ -62,6 +63,8 @@ NO_TAG = ("no such manifest", "manifest unknown")
 DETAIL_LIMIT = 160
 TERMINATED = 143
 HOST_INIT_RULE = "/etc/sudoers.d/ayeops-"
+REFUSED = ("unauthorized", "denied", "authentication required", "forbidden")
+Pull = tuple[Login, str]
 
 Row = tuple[str, str, str, str]
 Clock = Callable[[], float]
@@ -74,6 +77,7 @@ class Facts:
     empty: list[str] = field(default_factory=list)
     local: dict[str, str] = field(default_factory=dict)
     manifests: dict[str, tuple[int, str]] = field(default_factory=dict)
+    registries: dict[str, str] = field(default_factory=dict)
     finished: bool = False
 
     def get(self, key: str) -> str:
@@ -93,6 +97,10 @@ def parse_facts(out: str) -> Facts:
         elif key == "image":
             ref, _, platform = value.partition(" ")
             facts.local.setdefault(ref, platform.strip())
+        elif key == "registry":
+            registry, _, state = value.partition(" ")
+            if registry:
+                facts.registries.setdefault(registry, state.strip())
         elif key == "manifest":
             ref, _, rest = value.partition(" ")
             code, _, text = rest.partition(" ")
@@ -120,6 +128,10 @@ def host_images(compose: str) -> list[str]:
     return sorted(image for image in found if IMAGE_REF.match(image))
 
 
+def pull_words(pulls: list[Pull]) -> str:
+    return " ".join(f"{login.registry}={image}" for login, image in pulls)
+
+
 def doctor_script(
     directory: str,
     mode: str,
@@ -127,6 +139,7 @@ def doctor_script(
     timers: bool = False,
     images: list[str] | None = None,
     sops: bool = False,
+    pulls: list[Pull] | None = None,
 ) -> str:
     features = [name for name, wanted in (("timers", timers), ("sops", sops)) if wanted]
     words = [
@@ -137,7 +150,8 @@ def doctor_script(
         " ".join(images or []),
         *names,
     ]
-    return f"set -- {' '.join(shlex.quote(word) for word in words)}\n{hostside('doctor.sh')}"
+    preamble = f"set -- {' '.join(shlex.quote(word) for word in words)}"
+    return f"{preamble}\nY={shlex.quote(pull_words(pulls or []))}\n{hostside('doctor.sh')}"
 
 
 def doctor_command(
@@ -148,9 +162,10 @@ def doctor_command(
     timers: bool = False,
     images: list[str] | None = None,
     sops: bool = False,
+    pulls: list[Pull] | None = None,
 ) -> str:
     mode = "helper" if helper else "sudo" if sudo else "plain"
-    return remote(doctor_script(directory, mode, names, timers, images, sops), sudo)
+    return remote(doctor_script(directory, mode, names, timers, images, sops, pulls), sudo)
 
 
 def version(text: str) -> str:
@@ -420,6 +435,58 @@ def image_rows(facts: Facts, images: list[str], declared: str) -> list[tuple[str
     return [image_row(facts, image, arch) for image in images]
 
 
+def registry_row(facts: Facts, pull: Pull, directory: str) -> tuple[str, str, str]:
+    login, image = pull
+    name = login.registry
+    word, _, text = facts.registries.get(name, "").partition(" ")
+    who = facts.get("user") or "the ssh user"
+    if word == "step":
+        return (
+            "registry",
+            FAIL,
+            f"{name}: sudo -n does not allow {HELPER} {directory} login, run aye host-init again",
+        )
+    if word == "none":
+        return (
+            "registry",
+            WARN,
+            f"{name}: not logged in yet; the next aye deploy logs in with {login.user} and"
+            f" {login.token} of .env",
+        )
+    if word == "unreadable":
+        return "registry", WARN, f"{name}: {who} cannot read {directory}/.aye-docker, not checked"
+    if word == "0":
+        return "registry", OK, f"{name}: the deploy's login reads {image}"
+    if word in (str(TIMED_OUT), str(TERMINATED)):
+        return "registry", WARN, f"{name}: the registry did not answer within 10 s"
+    if not word:
+        return "registry", WARN, f"{name}: not checked"
+    if any(refusal in text.lower() for refusal in REFUSED):
+        return (
+            "registry",
+            FAIL,
+            f"{name}: the registry refuses the deploy's login: {short(text)}; check"
+            f" {login.token} in .env, then deploy again",
+        )
+    return "registry", WARN, f"{name}: {image} unreadable: {short(text) or f'exit {word}'}"
+
+
+def registry_rows(facts: Facts, pulls: list[Pull], directory: str) -> list[tuple[str, str, str]]:
+    if not pulls or "docker" not in facts.values:
+        return []
+    rows = []
+    if version(facts.get("compose")) and not version(facts.get("configcompose")):
+        rows.append(
+            (
+                "registry",
+                FAIL,
+                f"docker compose is not found with DOCKER_CONFIG={directory}/.aye-docker, as the"
+                " pull runs it: install the compose plugin system-wide, not in ~/.docker",
+            )
+        )
+    return rows + [registry_row(facts, pull, directory) for pull in pulls]
+
+
 def unreachable(done: Result, timeout: float) -> str:
     if done.code == TIMED_OUT:
         return f"ssh timed out after {timeout:g}s"
@@ -442,6 +509,7 @@ class Target:
     helper: bool = False
     images: list[str] = field(default_factory=list)
     sops: bool = False
+    pulls: list[Pull] = field(default_factory=list)
 
 
 def probe(
@@ -461,6 +529,7 @@ def probe(
         bool(target.timers),
         target.images,
         target.sops,
+        target.pulls,
     )
     before = clock()
     done = runner(["ssh", target.alias, command], None, timeout)
@@ -492,6 +561,7 @@ def probe(
         checks.append(timers)
     checks += sops_rows(facts, target)
     checks += image_rows(facts, target.images, target.arch)
+    checks += registry_rows(facts, target.pulls, target.directory)
     return [(target.host, check, status, detail) for check, status, detail in checks]
 
 
@@ -525,6 +595,10 @@ def targets(
         compose = files.get("compose.yaml", "")
         memory = spec.get("memory")
         reach = connection(manifest, host, ssh, sudo, helper, directory)
+        data = yaml.safe_load(compose) if compose else None
+        parsed = data if isinstance(data, dict) else {}
+        logins = host_logins(manifest, host, parsed)
+        used = pulled_images(parsed)
         found.append(
             Target(
                 host,
@@ -532,12 +606,13 @@ def targets(
                 reach.directory,
                 str(spec.get("arch") or ""),
                 str(memory) if memory else None,
-                required_env(compose),
+                sorted({*required_env(compose), *credential_keys(logins)}),
                 len([unit for unit in unit_files(files) if unit.endswith(".timer")]),
                 reach.sudo,
                 reach.helper,
                 host_images(compose),
                 sopsfile.uses_sops(manifest.host_modules(host).get("secrets")),
+                [(login, used[login.registry][0]) for login in logins],
             )
         )
     return found

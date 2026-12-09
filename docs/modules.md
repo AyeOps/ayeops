@@ -3499,9 +3499,10 @@ and `--identity`, `--url`, `--project`, `--environment` or `--path` with SOPS ex
 
 **Checks.** `aye check` reads the file without `sops` or a key: rule
 [`secrets-sops-file`](rules.md#host-and-module-rules) (it exists, is UTF-8 and every value is
-encrypted), `secrets-sops-keys` (every variable the host's compose requires is in it),
+encrypted), `secrets-sops-keys` (every variable the host's compose requires is in it, and the
+user and token keys of each [private registry](deploy.md#registry-login) the host pulls from),
 `secrets-provider` (no Infisical setting with SOPS) and the warning `secrets-sops-unused` (a key
-no rendered file reads). `aye secrets gen` and `aye permissions` run despite the first two,
+no rendered file reads and no registry login uses). `aye secrets gen` and `aye permissions` run despite the first two,
 since `gen` is what fixes them. On the host, [`aye doctor`](deploy.md#doctor) adds a `sops` and
 an `age key` row, and [`aye diff`](deploy.md#env-drift) compares the pulled `.env` like any
 other.

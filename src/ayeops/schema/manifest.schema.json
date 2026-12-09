@@ -103,6 +103,7 @@
       "propertyNames": {"$ref": "#/$defs/name"},
       "additionalProperties": {"$ref": "#/$defs/profile"}
     },
+    "registries": {"$ref": "#/$defs/registries"},
     "services": {
       "type": "object",
       "propertyNames": {"$ref": "#/$defs/name"},
@@ -174,6 +175,22 @@
       }
     },
     "size": {"type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?[kmg]$"},
+    "registry_key": {"type": "string", "pattern": "^AYE_REGISTRY_[A-Z0-9_]{1,60}$"},
+    "registries": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^(localhost|[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?([.][a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+)(:[0-9]{1,5})?$|^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?:[0-9]{1,5}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["user", "token"],
+        "properties": {
+          "user": {"$ref": "#/$defs/registry_key"},
+          "token": {"$ref": "#/$defs/registry_key"}
+        }
+      }
+    },
     "icon": {"type": "string", "pattern": "^[a-z0-9.-]{1,40}$"},
     "text": {
       "oneOf": [
@@ -248,6 +265,7 @@
             "properties": {"sudo": {"const": true}, "helper": {"const": true}}
           }
         },
+        "registries": {"$ref": "#/$defs/registries"},
         "memory_budget_pct": {"type": "integer", "minimum": 1, "maximum": 100},
         "reserved": {
           "type": "object",

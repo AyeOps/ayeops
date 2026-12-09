@@ -22,13 +22,15 @@ a flag given on the command line wins, see [connect](manifest.md#connect). `aye 
 `--all` are left out.
 
 `aye deploy` runs the [check](rules.md), renders one host in memory and puts it live over ssh in
-five calls, one more on the host that runs Grafana and one more on a host with backup timers.
+five calls, one more on the host that runs Grafana, one more on a host with backup timers and one
+more on a host that pulls from a [private registry](#registry-login).
 Everything that can fail on the registry or on
 the render runs before the first file moves:
 
 | Step | Runs on the host | When it fails |
 |---|---|---|
 | `rules` | reads the live alert rules (Grafana host only), see [Retired alert rules](#retired-alert-rules) | stops before anything else; the running stack is untouched |
+| `login` | only on a host that pulls from a registry of the manifest's `registries`: `src/ayeops/hostside/login.sh` logs `<dir>/.aye-docker` in to each with the pull-only user and token of `<dir>/.env`, see [Registry login](#registry-login); it prints `<alias>: logged in to ghcr.io` | names each registry not logged in and goes on: the pull decides, with the logins stored before |
 | `pull` | the new `compose.yaml` goes to `<dir>/.aye-staging/compose.yaml` and `docker compose --project-directory <dir> -f <dir>/.aye-staging/compose.yaml pull --quiet --policy missing --ignore-buildable` fetches every image it names that the host lacks, see [Pull before swap](#pull-before-swap) | stops before the swap, names each image that did not pull; no file moved, no container changed |
 | `swap` | the render goes over as one gzipped tarball and every file moves into place by rename, see below | stops before compose; the running stack is untouched |
 | `up` | `docker compose up -d --remove-orphans` in `<dir>`; the images are already on the host | `docker compose up failed`; the next deploy brings the stack to the render |
@@ -214,6 +216,110 @@ sudoers rule nor `pull.sh`, so `--helper` stops at the pull, before the swap, wi
 `--helper needs the pull step of /usr/local/libexec/ayeops/aye-host; run the aye host-init script
 of this host again if it predates the pull step`. Running the host-init script again installs
 both.
+
+When `<dir>/.aye-docker/config.json` exists, which the [login step](#registry-login) creates,
+`pull.sh` runs compose with `DOCKER_CONFIG=<dir>/.aye-docker`, so the pull uses the logins of the
+manifest and no others.
+
+## Registry login
+
+A private image pulls only on a host that is logged in to its registry. Before this step the login
+was a hand-made `docker login` as root on each host, done once, with whatever token was at hand,
+often one that could also push. Now the manifest names, per registry, the `.env` keys of a
+pull-only user and token, and every deploy logs the host in before the pull:
+
+```yaml
+registries:
+  ghcr.io:
+    user: AYE_REGISTRY_GHCR_USER
+    token: AYE_REGISTRY_GHCR_TOKEN
+hosts:
+  edge-02:
+    registries:
+      ghcr.io:
+        user: AYE_REGISTRY_GHCR_EDGE_USER
+        token: AYE_REGISTRY_GHCR_EDGE_TOKEN
+```
+
+The top-level `registries` holds for every host; a host's own `registries` adds registries or
+replaces the keys of one, so one host can carry a token of its own and lose only that when it
+leaks. The manifest holds key names only, never a value: the user and token are set in
+`<dir>/.env` of the host like any other secret, and the rendered `.env.example` lists them, so
+[`aye secrets gen --env-file`](modules.md#aye-secrets) names them as variables to set and [`aye diff`](#env-drift) does not
+call them unused. See [manifest](manifest.md#registries) for the fields and
+[rules](rules.md) for what `aye check` refuses.
+
+The step runs only on a host whose compose pulls an image from a declared registry: a
+registry is the first part of the image reference when it holds a `.` or a `:` or is
+`localhost`, else `docker.io`. It sends the host one line per registry, the registry and the two
+key names, and `login.sh` does the rest there:
+
+- It reads the two values from `<dir>/.env` as compose does, and only keys that start with
+  `AYE_REGISTRY_`: a deploy key cannot have the helper send any other value of `.env` to a
+  registry of its choice. A registry name must be a lower-case hostname with an optional port.
+- It pipes the token to `docker login --username <user> --password-stdin <registry>` through the
+  shell's builtin `printf`, so the token is never an argument of a process and never in `ps`.
+  `docker.io` logs in without a server argument, which is Docker Hub.
+- The login goes to `DOCKER_CONFIG=<dir>/.aye-docker`, a directory of mode 700 with files of
+  mode 600, owned by the user the deploy runs as (root with `--sudo` and `--helper`). Only the
+  deploy's pull and [`aye doctor`](#doctor) read it; root's own `~/.docker/config.json` stays
+  as it is. The swap never ships nor removes a `.aye-*` path.
+- `<dir>/.aye-docker/logins` keeps, per registry, the SHA-256 of the registry, user and token
+  it logged in with. When they did not change the step answers `kept` and asks the registry
+  nothing, so an unchanged deploy makes no login request; a new token in `.env` logs in again.
+- It answers one line per registry, `ok`, `kept`, `missing <KEY>`, `failed <reason>` or
+  `refused`. A `docker login` error that contains the token is replaced by
+  `docker login failed, its message held the token and is withheld`. No value reaches the
+  operator machine, the output or the [deploy record](#deploy-record).
+
+```text
+edge-02: logged in to ghcr.io
+edge-02: registry.gitlab.com: AYE_REGISTRY_GITLAB_TOKEN is not set in .env, not logged in
+edge-02: not logged in to every registry; the pull goes on with the logins stored before
+```
+
+A failed login does not stop the deploy: the [pull](#pull-before-swap) is the gate. A token that
+expired while the images are already on the host still deploys, and an image that needs the
+login and does not pull stops the deploy before the swap, as any other pull failure does.
+
+What the dedicated `DOCKER_CONFIG` means on a host:
+
+- **Hand-made logins are not used.** Once `<dir>/.aye-docker/config.json` exists, the pull reads
+  that file alone. A registry the manifest does not declare is pulled anonymously, Docker Hub
+  included: declare `docker.io` too when the host should pull from Docker Hub with an account,
+  for a private image or a higher rate limit.
+- **Compose must be installed system-wide.** The docker CLI looks for its plugins under
+  `$DOCKER_CONFIG/cli-plugins` instead of `~/.docker/cli-plugins`, so a compose plugin only in
+  root's home is not found. Docker's `docker-compose-plugin` package installs it in a system
+  directory the CLI also searches, such as `/usr/libexec/docker/cli-plugins`; [`aye doctor`](#doctor)
+  fails a host where compose is missing with the dedicated config.
+- **Credential helpers.** Without a `credsStore`, the docker CLI on Linux uses `pass` or
+  `secretservice` when one of their `docker-credential-*` binaries is installed, and stores the
+  token in base64 in `config.json` otherwise. On a server neither is usually installed; the file
+  is then readable by its owner only.
+- **Removing a declaration** stops the login, but the token stays in
+  `<dir>/.aye-docker/config.json` until it expires or is revoked. Delete the directory to drop
+  every login; the next deploy logs in again to the registries still declared.
+
+A host prepared by `aye host-init` before the login step lacks its sudoers line and `login.sh`;
+`--helper` then prints `--helper needs the login step of /usr/local/libexec/ayeops/aye-host; run
+the aye host-init script of this host again if it predates the login step` and goes on to the
+pull.
+
+### Pull-only tokens
+
+Give each host, or the fleet, a token that may read the images it runs and nothing else; it sits
+in `.env` on every host that uses it.
+
+| Registry | Credential | User key holds | Grant |
+|---|---|---|---|
+| `ghcr.io` | a [personal access token (classic)](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-with-a-personal-access-token-classic); GHCR takes no fine-grained token | the GitHub user name of the token's owner | `read:packages` only; a machine account with read access to the packages keeps a person's account out of it |
+| `registry.gitlab.com` or a self-managed GitLab | a [deploy token](https://docs.gitlab.com/user/project/deploy_tokens/) of the project, or of a group for the images of its projects | the token's user name, `gitlab+deploy-token-<n>` unless set | `read_registry` only |
+| `docker.io` | a [personal access token](https://docs.docker.com/security/access-tokens/), or an organization access token on a Team or Business plan | the Docker ID, or the organization name for an organization token | `Repo Read-only`, which pulls private repositories too (the default `Repo Public Read-only` pulls public ones only, with the account's rate limit); an organization token gets `Image Pull` on the repositories it needs and no other scope |
+
+For any other registry, create a token that may pull the images in use and nothing else. [`aye
+permissions`](host-init.md#aye-permissions) lists the registries of each host with the
+keys and the grant.
 
 ## Diff
 
@@ -425,7 +531,7 @@ The rollout runs in waves rather than a sliding window so that the plan `--dry-r
 plan that runs: a fleet of 100 hosts at `--parallel 10` is a canary and ten waves, the last one
 holding the central stack. A slow host holds back the next wave; that is the price of a plan you
 can read before it starts. The pull barrier inside a wave adds no ssh call: each host still makes
-the same five or six, and the slowest pull of a wave holds back its swaps.
+the calls of a single deploy, and the slowest pull of a wave holds back its swaps.
 
 ## Doctor
 
@@ -472,7 +578,7 @@ central  image        fail    grafana/loki:3.9.9: the registry has no such image
 | `daemon` | without `--helper`: fail when `docker info` cannot reach the daemon as the user the deploy runs as, or does not answer within 10 seconds (a hung daemon would otherwise hold the call until `--timeout`) |
 | `arch` | `uname -m` (`x86_64` is `amd64`, `aarch64` is `arm64`); fail when it is not the manifest `arch` |
 | `dir` | the remote directory: ok when it is writable, or absent with a writable parent (the swap creates it); fail otherwise. With `--helper` it must exist, as `aye host-init` creates it |
-| `helper` | with `--helper` only: fail when `/usr/local/libexec/ayeops/aye-host` is missing or `sudo -n -l` does not allow its `pull` step on the directory, the newest step, which a host initialised before it lacks |
+| `helper` | with `--helper` only: fail when `/usr/local/libexec/ayeops/aye-host` is missing or `sudo -n -l` does not allow its `pull` step on the directory, which a host initialised before that step lacks; the `registry` rows check the `login` step |
 | `sudo` | with `--sudo` or `--helper` only: the first line of `sudo -V`, ok for classic sudo. For [sudo-rs](host-init.md#sudo-rs) the script also keeps the first line `sudo -n -l` reports as rejected (`<file>:<line>:<col>: <message>`): ok when there is none; when it is in an `/etc/sudoers.d/ayeops-*` rule, fail if the helper is not allowed and warn otherwise, with `run aye host-init again`; warn for a line of another file. Warn when `sudo -V` prints nothing |
 | `timers` | only on a host with [backup timers](modules.md#backups): fail when `systemctl` is missing, when `--dir` is not `/opt/ayeops/<host>`, or with `--helper` when `sudo -n -l` does not allow the `timers` step (host-init predates it: run it again) |
 | `disk dir`, `disk docker` | free space of the filesystem of the directory and of docker's root dir (`docker info`, else `/var/lib/docker`, marked `assumed`); warn under 15 %, fail under 5 % |
@@ -481,6 +587,7 @@ central  image        fail    grafana/loki:3.9.9: the registry has no such image
 | `env` | every variable the host's compose file requires (`${NAME:?...}`; the optional `${NAME:-}` ones are not checked) is set and not empty in `<dir>/.env`; fail with the names that are missing or empty, fail when there is no `.env`, warn when the user cannot read it |
 | `sops`, `age key` | only on a host with `secrets: {provider: sops}`: `sops` fails when `sops` is not on `PATH` of the user the script runs as, or `sops --version --disable-version-check` is older than 3.9 (warn when it prints no version); `age key` warns when the key file SOPS would read, `SOPS_AGE_KEY_FILE`, else `sops/age/keys.txt` under `$XDG_CONFIG_HOME` or `~/.config`, is not a readable file. They tell why `aye secrets pull --provider sops` would fail there, see [SOPS with age](modules.md#sops-with-age) |
 | `image` | one row per image the host's compose runs (services with `build:` and references with `${...}` are left out) against `linux/<arch>`, the arch of `uname -m`, else the manifest's: ok when the image is already on the host for that platform or the registry lists it; fail when the image on the host has another platform, the registry's manifest list lacks the platform (the row names the platforms it has), or the registry has no such image or tag; warn when the registry refuses the user, rate-limits, does not answer within 10 seconds or answers without a platform |
+| `registry` | one row per [declared registry](#registry-login) the host pulls from: `docker manifest inspect` of the first image from it, with `DOCKER_CONFIG=<dir>/.aye-docker` as the pull uses it. ok when it answers; fail when the registry refuses the login (unauthorized, denied, forbidden), with `check <TOKEN KEY> in .env`, and with `--helper` when `sudo -n -l` does not allow the `login` step (host-init predates it); warn when the host is not logged in yet (the next deploy logs in), when the user cannot read `.aye-docker`, on a timeout or any other answer. Fail too when `docker compose` is not found with that `DOCKER_CONFIG`, as a compose plugin only in root's home is not |
 
 The exit code is 1 when any row is `fail`, 0 otherwise, warnings included; 2 for bad arguments,
 before any ssh call.
@@ -501,7 +608,10 @@ so a doctor of a host that has none of its images yet spends about one pull per 
 anonymous users get few. The registry answer goes back as one line of JSON per image and is
 read locally. On a host with many images not yet pulled, raise `--timeout`: each registry call
 may take up to 10 seconds. With `--helper` the administrator's login may use other registry
-credentials than root, which pulls; a private image may then warn in doctor and still pull.
+credentials than root, which pulls; a private image may then warn in doctor and still pull. Once
+the host has a [managed login](#registry-login), the `image` rows read `<dir>/.aye-docker` too
+when the user may, and the `registry` rows say whether that login still pulls. The `env` row
+checks the user and token keys of the declared registries like any variable compose requires.
 
 `--helper` checks the helper, not through it: the helper runs its fixed steps and nothing else,
 and the deploy key's forced command refuses a script, which the `ssh` row reports as

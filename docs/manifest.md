@@ -31,6 +31,7 @@ Names (project, hosts, services, alerts) match `^[a-z][a-z0-9-]{0,39}$`.
 | `externals` | no | services outside the fleet that others depend on or that call a service: `{<name>: {title, url, icon}}`, referenced as `external:<name>`; one nobody references warns with `external-used` |
 | `flows` | no | data flows of the project for the [portal](modules.md#portal), see below |
 | `duties` | no | recurring work only a person can do, with the day it was last done; one alert says when one is overdue, see [duties](#duties) |
+| `registries` | no | private container registries and the `.env` keys of their pull-only user and token, for every host; see [registries](#registries) |
 
 ## Host
 
@@ -50,6 +51,7 @@ Names (project, hosts, services, alerts) match `^[a-z][a-z0-9-]{0,39}$`.
 | `volatile` | no | `true`, or a duration from `1h` to `7d`, for a host that is expected to disappear: `host-down` leaves it out and `host-gone` warns once it has been away for a day, or for the duration; see [volatile hosts](#volatile-hosts-and-maintenance-windows) |
 | `maintenance` | no | planned windows in UTC, `{days, start, duration}`, during which the host's alerts are held back; see [maintenance windows](#volatile-hosts-and-maintenance-windows) |
 | `connect` | no | how `aye deploy`, `diff` and `doctor` reach the host, so their `--ssh`, `--sudo`, `--helper` and `--dir` need not be typed; see [connect](#connect) |
+| `registries` | no | registries of this host on top of the top-level `registries`; an entry of the same registry replaces its keys for this host, see [registries](#registries) |
 | `units` | no | services that run as systemd units on this host, as `<service>: <unit>` (`.service`, `.timer`, `.socket` or `.path`); they count as provided, like a cron backup or a host check that no container runs |
 | `compose` | no | your own compose files on this host, relative to the manifest; services defined there count as provided. An entry is a path or `{file: <path>, name: <project>}`: `name` is the compose project name, shown as the stack on the portal and used to match its containers |
 | `modules` | yes, here or in the profile | map of module name to its settings (`{}` or an empty value for the defaults, `false` for off, see [profiles](#profiles)) |
@@ -85,6 +87,36 @@ and `--sudo` or `--helper` replaces the whole mode, so `--helper` on a host with
 runs through the helper only. A fleet takes each host's own `connect`, which `--ssh` cannot do
 for more than one host. A [profile](#profiles) may carry `connect` for all its hosts, e.g.
 `{helper: true}`, and each host adds its `ssh`.
+
+### Registries
+
+```yaml
+registries:
+  ghcr.io:
+    user: AYE_REGISTRY_GHCR_USER
+    token: AYE_REGISTRY_GHCR_TOKEN
+hosts:
+  edge:
+    registries:
+      registry.gitlab.com:
+        user: AYE_REGISTRY_GITLAB_USER
+        token: AYE_REGISTRY_GITLAB_TOKEN
+```
+
+A key of `registries` is a registry as it starts an image reference: a hostname with a dot, with
+an optional port (`registry.example.com:5000`), `localhost`, or `docker.io` for Docker Hub, which
+an image without a registry part (`grafana/grafana`, `busybox`) comes from. `user` and `token`
+are the names of two variables in the host's `.env`, both `AYE_REGISTRY_` and upper-case letters,
+digits or `_`; the values never go into the manifest. A host gets the top-level entries plus its
+own, and its own wins for the same registry; a [profile](#profiles) may carry `registries` too.
+
+[`aye deploy`](deploy.md#registry-login) logs each host in to the declared registries its
+services pull from, before the pull, and [`aye doctor`](deploy.md#doctor) checks that the login
+still reads an image. The keys go into the rendered `.env.example` of each host that uses them.
+[`aye check`](rules.md) fails a host that pulls from a registry another host declares, without
+a credential of its own for it (rule `registry-credential`), a `user` and `token` of the same
+key, and a compose project that reads a credential key itself (rule `registry-keys`); a
+declaration no host pulls from warns (`registry-used`).
 
 ### Volatile hosts and maintenance windows
 

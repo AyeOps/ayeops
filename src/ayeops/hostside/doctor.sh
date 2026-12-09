@@ -148,6 +148,11 @@ else
     fi
   done
 fi
+X=$D/.aye-docker
+if [ -r "$X/config.json" ] && [ ! -L "$X" ]; then
+  DOCKER_CONFIG=$X
+  export DOCKER_CONFIG
+fi
 if command -v docker >/dev/null 2>&1; then
   set -f
   for i in $I; do
@@ -174,6 +179,27 @@ if command -v docker >/dev/null 2>&1; then
       esac
     fi
     echo "manifest $i $C $(printf '%s' "$O" | tr -d '\r\n')"
+  done
+  if [ -n "${Y:-}" ]; then
+    echo "configcompose $(DOCKER_CONFIG=$X docker compose version --short 2>/dev/null)"
+  fi
+  for g in ${Y:-}; do
+    case $g in
+      *[!A-Za-z0-9._/:@=-]* | *=*=*) continue ;;
+    esac
+    r=${g%%=*}
+    i=${g#*=}
+    if [ "$M" = helper ] && ! sudo -n -l "$H" "$D" login >/dev/null 2>&1; then
+      echo "registry $r step"
+    elif [ -r "$X/config.json" ] && [ ! -L "$X" ]; then
+      O=$(DOCKER_CONFIG=$X $T docker manifest inspect "$i" 2>&1)
+      C=$?
+      echo "registry $r $C $(printf '%s' "$O" | tr -d '\r' | tr '\n' ' ' | cut -c 1-300)"
+    elif [ -e "$X/config.json" ] || { [ -d "$D" ] && [ ! -x "$D" ]; } || { [ -d "$X" ] && [ ! -x "$X" ]; }; then
+      echo "registry $r unreadable"
+    else
+      echo "registry $r none"
+    fi
   done
 fi
 echo end

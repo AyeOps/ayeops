@@ -169,13 +169,21 @@ def version_of(text: str) -> tuple[int, ...] | None:
     return tuple(int(part) for part in found.groups() if part is not None)
 
 
-def key_problems(present: Iterable[str], compose: str, file: str) -> tuple[list[str], list[str]]:
+def key_problems(
+    present: Iterable[str], compose: str, file: str, logins: Iterable[str] = ()
+) -> tuple[list[str], list[str]]:
     keys = set(present)
-    required = sorted(set(REQUIRED.findall(compose)) - keys)
-    referenced = set(REFERENCE.findall(compose))
+    pulls = set(logins)
+    needed = set(REQUIRED.findall(compose))
+    required = sorted(needed - keys)
+    referenced = set(REFERENCE.findall(compose)) | pulls
     unused = sorted(key for key in keys - referenced if not key.startswith(COMPOSE_OWN))
     missing = [
         f"{key} is required by the compose project and missing in {file}" for key in required
+    ]
+    missing += [
+        f"{key} is a registry credential aye deploy logs in with and missing in {file}"
+        for key in sorted(pulls - keys - needed)
     ]
     idle = [f"{key} in {file} is referenced by no rendered file" for key in unused]
     return missing, idle

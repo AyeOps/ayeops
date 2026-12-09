@@ -36,6 +36,7 @@ from ayeops.i18n import is_reserved
 from ayeops.incidents import incidents_problems
 from ayeops.links import link_problems
 from ayeops.local_modules import load_local_modules, with_local_modules
+from ayeops.logins import credential_keys, host_logins, registry_problems, registry_warnings
 from ayeops.logs import LOKI_DATASOURCE_UID, loki_url, push_problems
 from ayeops.manifest import (
     Manifest,
@@ -1115,6 +1116,10 @@ def sops_hosts(manifest: Manifest, renders: FleetRender) -> list[str]:
     ]
 
 
+def sops_logins(manifest: Manifest, renders: FleetRender, host: str) -> list[str]:
+    return credential_keys(host_logins(manifest, host, renders.compose(host)))
+
+
 def sops_keys(manifest: Manifest, host: str) -> tuple[list[str], list[str]]:
     path = sopsfile.host_file(manifest.base_dir, host)
     if not path.is_file():
@@ -1146,7 +1151,9 @@ def check_sops(manifest: Manifest, renders: FleetRender) -> list[Finding]:
         if problems:
             continue
         compose = json.dumps(renders.compose(host))
-        missing, _ = sopsfile.key_problems(keys, compose, sopsfile.shown(host))
+        missing, _ = sopsfile.key_problems(
+            keys, compose, sopsfile.shown(host), sops_logins(manifest, renders, host)
+        )
         findings += [Finding(path, "secrets-sops-keys", message) for message in missing]
     return findings
 
@@ -1159,7 +1166,9 @@ def sops_warnings(manifest: Manifest, modules: dict[str, Module]) -> list[tuple[
         if broken:
             continue
         compose = json.dumps(renders.compose(host))
-        _, unused = sopsfile.key_problems(keys, compose, sopsfile.shown(host))
+        _, unused = sopsfile.key_problems(
+            keys, compose, sopsfile.shown(host), sops_logins(manifest, renders, host)
+        )
         problems += [
             (f"hosts.{host}.modules.secrets", "secrets-sops-unused", message) for message in unused
         ]
@@ -1171,6 +1180,7 @@ def unused_warnings(manifest: Manifest, modules: dict[str, Module]) -> list[tupl
     if unknown_profiles(manifest.raw) or check_local_modules(manifest, modules):
         return problems
     known = with_local_modules(manifest, modules)
+    problems += registry_warnings(manifest, FleetRender(manifest, known).compose)
     return problems + unused_problems(manifest, known) + sops_warnings(manifest, known)
 
 
@@ -1235,6 +1245,7 @@ def check_manifest(
     findings += [Finding(*problem) for problem in datastore_problems(manifest)]
     findings += [Finding(*problem) for problem in replication_problems(manifest)]
     findings += [Finding(*problem) for problem in mcp_problems(manifest)]
+    findings += [Finding(*problem) for problem in registry_problems(manifest, renders.compose)]
     findings += check_references(manifest, modules, renders)
     findings += check_alert_traps(manifest, modules)
     findings += [Finding(*problem) for problem in status_problems(manifest)]

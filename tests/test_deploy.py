@@ -51,8 +51,14 @@ from ayeops.deploy import (
     install_timers,
     installed_units,
     is_central,
+    log_in,
+    login_input,
+    login_problem,
+    login_script,
+    logins_of,
     names,
     one_line,
+    parse_login,
     parse_ps,
     parse_pull,
     parse_record,
@@ -80,6 +86,7 @@ from ayeops.deploy import (
     timers_script,
     wave_name,
 )
+from ayeops.logins import Login
 from ayeops.manifest import Manifest
 from ayeops.mounts import (
     CONFIG_HASH_LABEL,
@@ -332,6 +339,7 @@ class FakeSsh:
         timers: Result | None = None,
         pull: Result | None = None,
         record: Result | None = None,
+        login: Result | None = None,
     ) -> None:
         self.calls: list[tuple[list[str], bytes | None]] = []
         self.timeouts: list[float] = []
@@ -344,6 +352,7 @@ class FakeSsh:
         self.timers = timers or Result(0, "changed a.service\nchanged a.timer\n")
         self.pull = pull or Result(0, f"{STAGED}\n")
         self.record = record or Result(0, RECORD_OUT)
+        self.login = login or Result(0, "ok ghcr.io\n")
 
     def __call__(self, argv: list[str], stdin: bytes | None, timeout: float) -> Result:
         self.calls.append((argv, stdin))
@@ -351,6 +360,8 @@ class FakeSsh:
         command = argv[-1]
         if command.endswith(" record") or "\nR=$D/.aye-deploys\n" in command:
             return self.record
+        if command.endswith(" login") or "\nK=$C/logins\n" in command:
+            return self.login
         if command.endswith(" timers") or "\nU=/etc/systemd/system\n" in command:
             return self.timers
         if "then cat " in command or command.endswith(" rules"):
@@ -1225,6 +1236,18 @@ def test_without_the_helper_a_pull_that_never_staged_gets_no_host_init_hint(
 
 FAKE_COMPOSE = """#!/bin/sh
 echo "$*" >> "$STATE/docker.log"
+echo "${DOCKER_CONFIG:-none}" >> "$STATE/config.log"
+if [ "$1" = login ]; then
+  token=$(cat)
+  printf '%s|' "$token" >> "$STATE/tokens"
+  case " $* " in
+    *" baduser "*) echo "Error response from daemon: unauthorized: wrong password" >&2; exit 1 ;;
+    *" leaky "*) echo "denied for $token" >&2; exit 1 ;;
+  esac
+  echo '{"auths": {}}' > "$DOCKER_CONFIG/config.json"
+  echo "Login Succeeded"
+  exit 0
+fi
 prev=
 for a in "$@"; do
   if [ "$prev" = -f ]; then cp "$a" "$STATE/seen.yaml"; fi
@@ -2391,3 +2414,318 @@ def test_the_swap_creates_the_record_directory_for_the_node_exporter_mount(
     assert done.returncode == 0, done.stderr
     assert (target / ".aye-deploys").is_dir()
     assert ".aye-deploys" not in (target / INDEX).read_text("utf-8")
+
+
+GHCR = Login("ghcr.io", "AYE_REGISTRY_GHCR_USER", "AYE_REGISTRY_GHCR_TOKEN")
+HUB = Login("docker.io", "AYE_REGISTRY_HUB_USER", "AYE_REGISTRY_HUB_TOKEN")
+NOT_LOGGED = (
+    "box: not logged in to every registry; the pull goes on with the logins stored before\n"
+)
+LOGIN_HINT = (
+    f"box: --helper needs the login step of {HELPER}; "
+    "run the aye host-init script of this host again if it predates the login step\n"
+)
+
+
+def with_registries(**declared: Any) -> Manifest:
+    data = example_data()
+    data["registries"] = declared
+    return manifest_from(data)
+
+
+def test_the_login_step_runs_login_sh_in_the_target_before_the_pull() -> None:
+    script = login_script("/opt/ayeops/edge")
+    assert script == f"set -- /opt/ayeops/edge\n{hostside('login.sh')}"
+    assert remote_steps("/opt/ayeops/edge", True, False)["login"] == remote(script, True)
+    assert remote_steps("/opt/ayeops/edge", False, False)["login"] == remote(script, False)
+    assert remote_steps("/opt/ayeops/edge", False, True)["login"] == (
+        f"sudo -n {HELPER} /opt/ayeops/edge login"
+    )
+    assert STEPS[:3] == ("rules", "login", "pull")
+
+
+def test_login_input_names_the_keys_and_never_a_value() -> None:
+    assert login_input([GHCR, HUB]) == (
+        b"login ghcr.io AYE_REGISTRY_GHCR_USER AYE_REGISTRY_GHCR_TOKEN\n"
+        b"login docker.io AYE_REGISTRY_HUB_USER AYE_REGISTRY_HUB_TOKEN\n"
+    )
+    assert login_input([]) == b""
+
+
+def test_parse_login_keeps_the_first_answer_of_each_registry() -> None:
+    out = (
+        "ok ghcr.io\nfailed quay.io  bad  creds \nkept ghcr.io\nmissing x.io AYE_REGISTRY_T\n"
+        "refused \nrefused y.io\nstaged z.io\nkept docker.io\n"
+    )
+    assert parse_login(out) == {
+        "ghcr.io": ("ok", ""),
+        "quay.io": ("failed", "bad  creds"),
+        "x.io": ("missing", "AYE_REGISTRY_T"),
+        "y.io": ("refused", ""),
+        "docker.io": ("kept", ""),
+    }
+    assert parse_login("") == {}
+
+
+def test_login_problem_says_what_kept_the_host_from_logging_in() -> None:
+    assert login_problem("x.io", "missing", "AYE_REGISTRY_T") == (
+        "x.io: AYE_REGISTRY_T is not set in .env, not logged in"
+    )
+    assert login_problem("x.io", "failed", "denied") == "x.io: login failed: denied"
+    assert login_problem("x.io", "failed", "") == "x.io: login failed: docker login gave no reason"
+    assert login_problem("x.io", "refused", "") == "x.io: the host refused the login request"
+
+
+@pytest.mark.parametrize(
+    ("steps", "answer", "fine", "out", "err"),
+    [
+        (NAMED, Result(0, "ok ghcr.io\nkept docker.io\n"), True, "box: logged in to ghcr.io\n", ""),
+        (NAMED, Result(0, "kept ghcr.io\nkept docker.io\n", " noise \n"), True, "", ""),
+        (
+            NAMED,
+            Result(1, "ok ghcr.io\nmissing docker.io AYE_REGISTRY_HUB_TOKEN\n", " x \n"),
+            False,
+            "box: logged in to ghcr.io\n",
+            "box: docker.io: AYE_REGISTRY_HUB_TOKEN is not set in .env, not logged in\nx\n"
+            + NOT_LOGGED,
+        ),
+        (
+            NAMED,
+            Result(1, "failed ghcr.io denied\nrefused docker.io\n"),
+            False,
+            "",
+            "box: ghcr.io: login failed: denied\nbox: docker.io: the host refused the login"
+            " request\n" + NOT_LOGGED,
+        ),
+        (NAMED, Result(0, "ok ghcr.io\n"), False, "box: logged in to ghcr.io\n", NOT_LOGGED),
+        (NAMED, Result(64, "", "usage"), False, "", f"usage\n{NOT_LOGGED}"),
+        (HELPER_STEPS, Result(64, "", "usage"), False, "", f"usage\n{NOT_LOGGED}{LOGIN_HINT}"),
+        (HELPER_STEPS, Result(TIMED_OUT, "", "late"), False, "", f"late\n{NOT_LOGGED}"),
+        (
+            HELPER_STEPS,
+            Result(1, "failed ghcr.io no\nkept docker.io\n"),
+            False,
+            "",
+            f"box: ghcr.io: login failed: no\n{NOT_LOGGED}",
+        ),
+    ],
+)
+def test_log_in_reports_each_registry_and_never_stops_the_deploy(
+    steps: dict[str, str], answer: Result, fine: bool, out: str, err: str
+) -> None:
+    runner = Scripted(**{steps["login"]: answer})
+    streams = io.StringIO(), io.StringIO()
+    assert log_in([GHCR, HUB], "box", steps, runner, 9, *streams) is fine
+    assert runner.calls == [(["ssh", "box", steps["login"]], login_input([GHCR, HUB]), 9)]
+    assert (streams[0].getvalue(), streams[1].getvalue()) == (out, err)
+
+
+def test_prepare_logs_in_after_the_rules_and_pulls_even_when_the_login_fails() -> None:
+    runner = Scripted(login=Result(0, "ok ghcr.io\n"))
+    out, err = io.StringIO(), io.StringIO()
+    files = {"compose.yaml": WEB, RULES: "apiVersion: 1\ngroups: []\n"}
+    assert prepare(files, "box", NAMED, runner, 8, out, err, False, [GHCR]) is True
+    assert runner.calls == [
+        (["ssh", "box", "rules"], None, 8),
+        (["ssh", "box", "login"], login_input([GHCR]), 8),
+        (["ssh", "box", "pull"], WEB.encode(), 8),
+    ]
+    assert out.getvalue() == "box: logged in to ghcr.io\n"
+    failing = Scripted(login=Result(1, "failed ghcr.io denied\n"))
+    out, err = io.StringIO(), io.StringIO()
+    assert prepare({"compose.yaml": WEB}, "box", NAMED, failing, 8, out, err, True, [GHCR])
+    assert [argv[-1] for argv, _, _ in failing.calls] == ["login", "pull"]
+    assert err.getvalue() == f"box: ghcr.io: login failed: denied\n{NOT_LOGGED}"
+
+
+def test_ship_hands_the_logins_to_the_pull() -> None:
+    runner = Scripted(ps=WEB_UP, login=Result(0, "kept ghcr.io\n"))
+    out, err = io.StringIO(), io.StringIO()
+    files = {"compose.yaml": WEB}
+    assert ship(files, "box", "/srv/x", NAMED, runner, 8, out, err, False, None, [GHCR]) == 0
+    assert [argv[-1] for argv, _, _ in runner.calls] == ["login", "pull", "swap", "up", "ps"]
+    assert runner.calls[0][1] == login_input([GHCR])
+
+
+def test_logins_of_takes_the_declared_registries_the_render_pulls_from() -> None:
+    manifest = with_registries(
+        **{
+            "ghcr.io": {"user": GHCR.user, "token": GHCR.token},
+            "registry.gitlab.com": {"user": "AYE_REGISTRY_GL_USER", "token": "AYE_REGISTRY_GL"},
+        }
+    )
+    edge = {"compose.yaml": (RENDERED / "edge" / "compose.yaml").read_text("utf-8")}
+    assert logins_of(manifest, "edge", edge) == [GHCR]
+    assert logins_of(manifest, "edge", {"compose.yaml": ""}) == []
+    assert logins_of(connected(), "edge", edge) == []
+
+
+def test_deploy_logs_the_host_in_before_the_pull(monkeypatch: pytest.MonkeyPatch) -> None:
+    loaded(monkeypatch, with_registries(**{"ghcr.io": {"user": GHCR.user, "token": GHCR.token}}))
+    runner = FakeSsh(Result(0), Result(0))
+    assert deploy(EXAMPLE, "central", runner=runner) == 0
+    assert len(runner.calls) == 7
+    assert runner.calls[1][0][-1] == remote(login_script("/opt/ayeops/central"), False)
+    assert runner.calls[1][1] == login_input([GHCR])
+    assert "--policy missing" in runner.calls[2][0][-1]
+
+
+def test_a_fleet_logs_each_host_in_before_its_pull(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    loaded(monkeypatch, with_registries(**{"ghcr.io": {"user": GHCR.user, "token": GHCR.token}}))
+    runner = FakeSsh(Result(0), Result(0), ps=edge_ps())
+    assert fleet(EXAMPLE, ["edge"], runner=runner, helper=True) == 0
+    commands = [argv[-1] for argv, _ in runner.calls]
+    assert commands[:2] == [f"sudo -n {HELPER} /opt/ayeops/edge {step}" for step in STEPS[1:3]]
+    assert runner.calls[0][1] == login_input([GHCR])
+    assert "edge: logged in to ghcr.io" in capsys.readouterr().out.splitlines()
+
+
+ENV_FILE = (
+    "# keys of the host\n"
+    "export AYE_REGISTRY_GHCR_USER = acme-bot\n"
+    'AYE_REGISTRY_GHCR_TOKEN="ghp secret one"\n'
+    "AYE_REGISTRY_HUB_USER=hubber # the Docker ID\n"
+    "AYE_REGISTRY_HUB_TOKEN='dckr#two'\n"
+    "AYE_REGISTRY_BAD_USER=baduser\n"
+    "AYE_REGISTRY_BAD_TOKEN=bad-three\n"
+    "AYE_REGISTRY_LEAK_USER=leaky\n"
+    "AYE_REGISTRY_LEAK_TOKEN=leak-four\n"
+    "AYE_REGISTRY_EMPTY_TOKEN=\n"
+    "AYE_REGISTRY_GHCR_USERX=wrong\n"
+    "AYE_SMTP_PASSWORD=smtp-five\n"
+)
+VALUES = ("ghp secret one", "dckr#two", "bad-three", "leak-four", "smtp-five")
+
+
+def run_login(target: Path, env: dict[str, str], lines: str) -> subprocess.CompletedProcess[bytes]:
+    return sh_env(login_script(target.as_posix()), lines.encode(), env)
+
+
+@needs_shell
+def test_login_sh_logs_in_with_the_env_values_passing_the_token_on_stdin(tmp_path: Path) -> None:
+    env, state = compose_env(tmp_path)
+    target = tmp_path / "edge"
+    target.mkdir()
+    (target / ".env").write_text(ENV_FILE, encoding="utf-8", newline="\n")
+    asked = (
+        "login ghcr.io AYE_REGISTRY_GHCR_USER AYE_REGISTRY_GHCR_TOKEN\n"
+        "login docker.io AYE_REGISTRY_HUB_USER AYE_REGISTRY_HUB_TOKEN\n"
+        "login quay.io AYE_REGISTRY_BAD_USER AYE_REGISTRY_BAD_TOKEN\n"
+        "login leak.io AYE_REGISTRY_LEAK_USER AYE_REGISTRY_LEAK_TOKEN\n"
+        "login x.io AYE_REGISTRY_GHCR_USER AYE_REGISTRY_EMPTY_TOKEN\n"
+        "login z.io AYE_REGISTRY_NONE AYE_REGISTRY_GHCR_TOKEN\n"
+        "login y.io AYE_REGISTRY_GHCR_USER AYE_SMTP_PASSWORD\n"
+        "login -x.io AYE_REGISTRY_GHCR_USER AYE_REGISTRY_GHCR_TOKEN\n"
+        "login a$b AYE_REGISTRY_GHCR_USER AYE_REGISTRY_GHCR_TOKEN\n"
+        "noise ghcr.io\n"
+        "login w.io AYE_REGISTRY_GHCR_USER AYE_registry_lower"
+    )
+    done = run_login(target, env, asked)
+    assert done.returncode == 1
+    assert done.stdout.decode().splitlines() == [
+        "ok ghcr.io",
+        "ok docker.io",
+        "failed quay.io Error response from daemon: unauthorized: wrong password",
+        "failed leak.io docker login failed, its message held the token and is withheld",
+        "missing x.io AYE_REGISTRY_EMPTY_TOKEN",
+        "missing z.io AYE_REGISTRY_NONE",
+        "refused y.io",
+        "refused -x.io",
+        "refused a$b",
+        "refused w.io",
+    ]
+    logged = (state / "docker.log").read_text("utf-8").splitlines()
+    assert logged == [
+        "login --username acme-bot --password-stdin ghcr.io",
+        "login --username hubber --password-stdin",
+        "login --username baduser --password-stdin quay.io",
+        "login --username leaky --password-stdin leak.io",
+    ]
+    assert (state / "tokens").read_text("utf-8") == "ghp secret one|dckr#two|bad-three|leak-four|"
+    config = (target / ".aye-docker").as_posix()
+    assert set((state / "config.log").read_text("utf-8").split()) == {config}
+    output = done.stdout + done.stderr
+    assert not [value for value in VALUES if value.encode() in output]
+    kept = (target / ".aye-docker" / "logins").read_text("utf-8").splitlines()
+    assert [line.split()[0] for line in kept] == ["ghcr.io", "docker.io"]
+    assert all(re.fullmatch(r"[0-9a-f]{64}", line.split()[1]) for line in kept)
+    assert not [value for value in VALUES if value in "".join(kept)]
+    if os.name == "posix":
+        assert (target / ".aye-docker").stat().st_mode & 0o777 == 0o700
+        assert (target / ".aye-docker" / "logins").stat().st_mode & 0o777 == 0o600
+
+
+@needs_shell
+def test_login_sh_keeps_an_unchanged_login_and_logs_in_again_after_a_change(
+    tmp_path: Path,
+) -> None:
+    env, state = compose_env(tmp_path)
+    target = tmp_path / "edge"
+    target.mkdir()
+    (target / ".env").write_text(ENV_FILE, encoding="utf-8", newline="\n")
+    both = (
+        "login ghcr.io AYE_REGISTRY_GHCR_USER AYE_REGISTRY_GHCR_TOKEN\n"
+        "login docker.io AYE_REGISTRY_HUB_USER AYE_REGISTRY_HUB_TOKEN\n"
+    )
+    assert run_login(target, env, both).stdout == b"ok ghcr.io\nok docker.io\n"
+    again = run_login(target, env, both)
+    assert again.returncode == 0
+    assert again.stdout == b"kept ghcr.io\nkept docker.io\n"
+    assert len((state / "docker.log").read_text("utf-8").splitlines()) == 2
+    changed = ENV_FILE.replace("ghp secret one", "ghp secret six")
+    (target / ".env").write_text(changed, encoding="utf-8", newline="\n")
+    assert run_login(target, env, both).stdout == b"ok ghcr.io\nkept docker.io\n"
+    kept = (target / ".aye-docker" / "logins").read_text("utf-8").splitlines()
+    assert [line.split()[0] for line in kept] == ["docker.io", "ghcr.io"]
+    (target / ".aye-docker" / "config.json").unlink()
+    assert run_login(target, env, both).stdout == b"ok ghcr.io\nok docker.io\n"
+
+
+@needs_shell
+def test_login_sh_without_an_env_file_logs_in_nowhere(tmp_path: Path) -> None:
+    env, state = compose_env(tmp_path)
+    target = tmp_path / "edge"
+    target.mkdir()
+    done = run_login(target, env, "login ghcr.io AYE_REGISTRY_GHCR_USER AYE_REGISTRY_GHCR_TOKEN")
+    assert done.returncode == 1
+    assert done.stdout == b"missing ghcr.io AYE_REGISTRY_GHCR_USER\n"
+    assert not (state / "docker.log").exists()
+    assert run_login(target, env, "").returncode == 0
+
+
+@needs_shell
+@pytest.mark.skipif(sys.platform == "win32", reason="MSYS makes a link a copy")
+def test_login_sh_refuses_a_linked_env_or_docker_config(tmp_path: Path) -> None:
+    env, state = compose_env(tmp_path)
+    target = tmp_path / "edge"
+    target.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / ".env").write_text(ENV_FILE, encoding="utf-8")
+    line = "login ghcr.io AYE_REGISTRY_GHCR_USER AYE_REGISTRY_GHCR_TOKEN\n"
+    (target / ".env").symlink_to(elsewhere / ".env")
+    done = run_login(target, env, line)
+    assert done.returncode == 1
+    assert b"is a symbolic link" in done.stderr
+    (target / ".env").unlink()
+    (target / ".env").write_text(ENV_FILE, encoding="utf-8")
+    (target / ".aye-docker").symlink_to(elsewhere)
+    assert run_login(target, env, line).returncode == 1
+    assert sorted(path.name for path in elsewhere.iterdir()) == [".env"]
+    assert not (state / "docker.log").exists()
+
+
+@needs_shell
+def test_the_pull_uses_the_deploy_login_once_there_is_one(tmp_path: Path) -> None:
+    env, state = compose_env(tmp_path)
+    target = tmp_path / "central"
+    target.mkdir()
+    assert sh_env(pull_script(target.as_posix()), b"services: {}\n", env).returncode == 0
+    (target / ".aye-docker").mkdir()
+    assert sh_env(pull_script(target.as_posix()), b"services: {}\n", env).returncode == 0
+    (target / ".aye-docker" / "config.json").write_text("{}", encoding="utf-8")
+    assert sh_env(pull_script(target.as_posix()), b"services: {}\n", env).returncode == 0
+    used = (state / "config.log").read_text("utf-8").split()
+    assert used == ["none", "none", (target / ".aye-docker").as_posix()]

@@ -31,15 +31,16 @@ the matching `aye deploy` command.
 | password | `*` in `/etc/shadow` through `chpasswd -e`: no password matches, and unlike `!` it does not lock the account for an sshd without PAM |
 | key | `/var/lib/ayeops/<user>/.ssh/authorized_keys`, owned by root, mode 644, so the user cannot edit its own key options: `restrict,command="/usr/local/libexec/ayeops/aye-host ssh",from="<cidr>" <key>` |
 | directory | `/opt/ayeops` root 755, `/opt/ayeops/<host>` owned by the user, mode 750 |
-| helper | `/usr/local/libexec/ayeops/aye-host` (755), `pull.sh`, `swap.sh`, `diff.sh`, `timers.sh` and `record.sh` (644), all owned by root, copied byte for byte from `src/ayeops/hostside/` and embedded in the script for review |
+| helper | `/usr/local/libexec/ayeops/aye-host` (755), `login.sh`, `pull.sh`, `swap.sh`, `diff.sh`, `timers.sh` and `record.sh` (644), all owned by root, copied byte for byte from `src/ayeops/hostside/` and embedded in the script for review |
 | sudoers | `/etc/sudoers.d/ayeops-<user>-<host>`, root 440, checked with `visudo -cf` before it is moved into place; a rule `visudo` rejects is deleted and the script stops. On [sudo-rs](#sudo-rs) it has no `Defaults` line |
 | module directories | what the manifest's modules declare in `host_directories`, see below |
 
-The sudoers rule lists eight complete command lines and no wildcard:
+The sudoers rule lists nine complete command lines and no wildcard:
 
 ```text
 Defaults:aye !requiretty
 aye ALL=(root) NOPASSWD: /usr/local/libexec/ayeops/aye-host /opt/ayeops/central rules, \
+    /usr/local/libexec/ayeops/aye-host /opt/ayeops/central login, \
     /usr/local/libexec/ayeops/aye-host /opt/ayeops/central pull, \
     /usr/local/libexec/ayeops/aye-host /opt/ayeops/central swap, \
     /usr/local/libexec/ayeops/aye-host /opt/ayeops/central up, \
@@ -72,8 +73,9 @@ implementation in its `sudo` row and fails or warns when sudo-rs rejects a line 
 
 A host initialised before a step existed lacks its line and its script; `aye deploy --helper`
 then stops at that step and says so. For the `pull` step that is before the swap, so nothing
-changes on the host. The `record` step is the exception: without it the deploy goes through and
-only says that it was not recorded. Run the host-init script of that host again: it rewrites the helper, adds
+changes on the host. The `record` and `login` steps are the exceptions: without `record` the
+deploy goes through and only says that it was not recorded, and without `login` it says that the
+host is not logged in and goes on to the pull with the logins the host already has. Run the host-init script of that host again: it rewrites the helper, adds
 `pull.sh` and replaces the sudoers rule, and reports every file it changed.
 
 ### The helper
@@ -84,6 +86,7 @@ entry right under `/opt/ayeops`, whose name does not start with a dot, and any s
 | Step | Runs in `<dir>` |
 |---|---|
 | `rules` | prints `grafana/provisioning/alerting/rules.yaml` when it exists |
+| `login` | `sh /usr/local/libexec/ayeops/login.sh <dir>` with lines `login <registry> <user key> <token key>` on stdin: reads the two values of `AYE_REGISTRY_*` keys from `<dir>/.env` and pipes the token to `docker login --password-stdin` with `DOCKER_CONFIG=<dir>/.aye-docker`; no value comes from the caller, see [registry login](deploy.md#registry-login) |
 | `pull` | `sh /usr/local/libexec/ayeops/pull.sh <dir>` with the new `compose.yaml` on stdin: writes it to `<dir>/.aye-staging/compose.yaml`, runs `docker compose --project-directory <dir> -f <dir>/.aye-staging/compose.yaml pull --quiet --policy missing --ignore-buildable` and removes the staged copy; no flag or service comes from the caller, see [pull before swap](deploy.md#pull-before-swap) |
 | `swap` | `sh /usr/local/libexec/ayeops/swap.sh <dir>` with the tarball on stdin: the same swap as `--sudo`, see [deploy](deploy.md) |
 | `up` | `docker compose up -d --remove-orphans` |
@@ -180,7 +183,10 @@ What it does buy:
   `pull` writes only `<dir>/.aye-staging/compose.yaml`, which it deletes again, and pulls the
   images that file names, which `swap` and `up` could already make the host do; it starts no
   container. `record` writes only two files in `<dir>/.aye-deploys`, of cleaned text it builds
-  itself, and refuses a symbolic link there.
+  itself, and refuses a symbolic link there. `login` reads from `.env` only keys that start with
+  `AYE_REGISTRY_`, sends their token to `docker login` on stdin and writes only into
+  `<dir>/.aye-docker`, so the key cannot have another value of `.env` sent anywhere; it learns
+  nothing back but `ok`, `kept`, `missing`, `failed` or `refused` per registry.
 - Becoming root takes a deliberate, visible step: a compose file with a privileged service,
   which `docker compose up` starts and `docker ps`, the logs and the next honest deploy show.
 - The swap refuses archives with links or special files and index entries that are absolute,
@@ -219,7 +225,8 @@ and `--sudo` when you want the full report, or without it for the rest.
 manifest needs and the narrowest grant that works for each: Cloudflare token permissions on the
 zones and accounts in use, GitHub token permissions on the organizations and repositories
 listed, an S3 key for one bucket and prefix, OAuth clients with their redirect URIs, the database
-login of a Grafana datasource, the machine identity of each host that pulls secrets. It ends
+login of a Grafana datasource, the machine identity of each host that pulls secrets, and the
+pull-only token of each [private registry](deploy.md#registry-login) the host pulls from. It ends
 each host with the variables that need no external grant: those you generate, each with its
 format, bytes and length, and those you copy from another AyeOps host, each with its source.
 `aye secrets gen --manifest <file> --host <host>` stores the missing generated ones of a host in
@@ -246,6 +253,10 @@ central
 
 edge
   host access: aye host-init ops/ayeops.yaml --host edge, a deploy user that may run the aye-host helper on its directory and nothing else
+  registries, pulled by aye deploy after a docker login on the host
+    GitHub, personal access token (classic): AYE_REGISTRY_GHCR_USER, AYE_REGISTRY_GHCR_TOKEN
+      - scope read:packages only; GHCR takes no fine-grained token
+      - user: the GitHub login of the token's owner, who can read the packages
   generated by you, no external grant; aye secrets gen --manifest ops/ayeops.yaml --host edge stores the missing ones:
     AYE_OFFSITE_RESTIC_PASSWORD: base64, 33 bytes, 44 characters
   copied from another AyeOps host, no external grant:

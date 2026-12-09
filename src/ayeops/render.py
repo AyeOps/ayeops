@@ -4,7 +4,7 @@ import copy
 import hashlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -40,6 +40,7 @@ from ayeops.incidents import incidents_context
 from ayeops.links import linked as links_linked
 from ayeops.links import links_context
 from ayeops.local_modules import with_local_modules
+from ayeops.logins import credential_keys, host_logins
 from ayeops.logs import compose_project, declared_projects, logs_context, loki_datasource
 from ayeops.manifest import Manifest
 from ayeops.mcp import mcp_context, mcp_files
@@ -1233,8 +1234,8 @@ def grafana_tree(
     return tree
 
 
-def env_example(texts: list[str]) -> str:
-    names = sorted({match for text in texts for match in ENV_REFERENCE.findall(text)})
+def env_example(texts: list[str], keys: Iterable[str] = ()) -> str:
+    names = sorted({match for text in texts for match in ENV_REFERENCE.findall(text)} | set(keys))
     return "".join(f"{name}={PLACEHOLDER}\n" for name in names)
 
 
@@ -1363,7 +1364,8 @@ def host_tree(
             live.add(f"portal/{name}")
     compose = stamp_config_hashes(renders.compose(host), tree, live)
     tree["compose.yaml"] = dump_yaml(compose)
-    env = env_example([tree["compose.yaml"]])
+    logins = credential_keys(host_logins(manifest, host, compose))
+    env = env_example([tree["compose.yaml"]], logins)
     if env:
         tree[".env.example"] = env
     return tree
