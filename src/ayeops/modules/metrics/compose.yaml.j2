@@ -1,7 +1,7 @@
 services:
 {% if settings.role == "server" %}
   victoriametrics:
-    image: victoriametrics/victoria-metrics:v1.153.0@sha256:5eff7af5341e401471002f58d106d399e614a62f3d240f2dbc21901e49eed5dd
+    image: victoriametrics/victoria-metrics:v1.157.0@sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20
     command:
       - {{ ("-retentionPeriod=" ~ settings.retention) | tojson }}
       - "-storageDataPath=/storage"
@@ -16,7 +16,7 @@ services:
       retries: 3
 {% if settings.backup %}
   victoriametrics-backup:
-    image: victoriametrics/victoria-metrics:v1.153.0@sha256:5eff7af5341e401471002f58d106d399e614a62f3d240f2dbc21901e49eed5dd
+    image: victoriametrics/victoria-metrics:v1.157.0@sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20
     entrypoint: ["sh", "/backup.sh"]
     init: true
     read_only: true
@@ -49,7 +49,7 @@ services:
 {% endif %}
 {% endif %}
   vmagent:
-    image: victoriametrics/vmagent:v1.153.0@sha256:474135388ae700b842007d3e186a8ae60ccf7de3dfd776fb6ed27cf8522d8331
+    image: victoriametrics/vmagent:v1.157.0@sha256:cd0b125ac86821cbd6a020fc048908b2fc138d2ac121485c621a40ee63c93070
     command:
       - "-promscrape.config=/etc/vmagent/scrape.yaml"
       - {{ ("-remoteWrite.url=" ~ remote_write_url) | tojson }}

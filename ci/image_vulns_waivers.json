@@ -9,7 +9,7 @@
     {
       "id": "CVE-2026-137199",
       "image": "ghcr.io/renovatebot/renovate",
-      "reason": "cross-spawn 7.0.6, a dependency of Renovate itself; the advisory (2026-11-30, fixed in 7.1.0) is command injection through cmd.exe batch files on Windows only, and the image runs on Linux; no 44.x ships 7.1.0",
+      "reason": "cross-spawn 7.0.6, a dependency of Renovate itself; the advisory (2026-11-30, fixed in 7.1.0) is command injection through cmd.exe batch files on Windows only, and the image runs on Linux; no 44.x ships 7.1.0, nor 45.6.3, and the first 45.x with 7.1.2 came out on 2026-12-09, too new for the two-week wait",
       "expires": "2027-03-01"
     },
     {

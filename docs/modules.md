@@ -113,7 +113,7 @@ every one is published for `linux/amd64` and `linux/arm64`, which CI verifies.
 
 ## metrics
 
-VictoriaMetrics `v1.153.0` single-node and vmagent `v1.153.0`.
+VictoriaMetrics `v1.157.0` single-node and vmagent `v1.157.0`.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -247,7 +247,7 @@ healthcheck watches. Its variables: `AYE_BACKUP_DIR`, `AYE_STORAGE_DIR`, `AYE_TE
 
 ## logs
 
-Loki `3.7.8` single binary on local disk and Alloy `v1.22.0`. Needs `metrics` on the same host,
+Loki `3.7.10` single binary on local disk and Alloy `v1.22.0`. Needs `metrics` on the same host,
 which scrapes both.
 
 | Setting | Default | Meaning |
@@ -346,7 +346,7 @@ Host network interfaces are the job of the [network](#network) module.
 
 ## containers
 
-cAdvisor `v0.60.6` from `ghcr.io/google/cadvisor`, privileged, docker containers only.
+cAdvisor `v0.61.1` from `ghcr.io/google/cadvisor`, privileged, docker containers only.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -872,7 +872,7 @@ Which containers are watched:
 
 | Image reference | Watched |
 |---|---|
-| tag with a full version, `13.2.7`, `v0.60.6`, `3.13.18-alpine3.23` | no, Renovate's |
+| tag with a full version, `13.2.7`, `v0.61.1`, `3.13.18-alpine3.23` | no, Renovate's |
 | any `@sha256:` digest | no |
 | `latest`, no tag, a bare major or major.minor (`18`, `18-alpine`, `3.13`), a word (`stable`) | yes |
 | an image that only exists locally (no repo digest, a local build) | no, counted as `local` |
@@ -933,7 +933,8 @@ volume:
 
 What a run does is up to each repository's own `renovate.json`: managers, grouping,
 `minimumReleaseAge`, schedule, automerge. A repository without one gets Renovate's onboarding
-pull request first. The schedule in a repository's config is read in its `timezone`; set the
+pull request first, which since Renovate 45 proposes a config that extends `config:recommended`.
+The schedule in a repository's config is read in its `timezone`; set the
 module's `schedule` inside that window, or the daily run only refreshes the metrics and the
 dependency dashboard issue.
 
@@ -1315,7 +1316,7 @@ time a day earlier, 30m, info), `cloudflare-free-limit` (any resource above 80 %
 
 ## delivery
 
-Optional, on the host that runs the metrics server. vmalert `v1.153.0` evaluates recording rules
+Optional, on the host that runs the metrics server. vmalert `v1.157.0` evaluates recording rules
 over the samples that [`aye report`](delivery.md) pushes from CI and deploy scripts and writes
 the results back to storage, so dashboards and alerts read cheap pre-computed series. It does
 not notify anyone itself (`-notifier.blackhole`); the alerts are Grafana rules like every other.
@@ -1958,7 +1959,7 @@ same way: the union per service of the incidents in `degraded_severities`, host 
 with the manifest services of the host. A service that is down and degraded at once has the
 minutes in both; the two are separate measures, not parts of one sum.
 
-**Lost requests** need no input. Traefik of the [ingress](#ingress) (`traefik:v3.7.14`) counts
+**Lost requests** need no input. Traefik of the [ingress](#ingress) (`traefik:v3.7.20`) counts
 every answer of a route in `traefik_service_requests_total{service="<route>@file", code}`
 (service labels are on by default in Traefik 3, router labels are not); the `metrics` module
 scrapes it with the `host` label of its host. A route targets a compose service a module
@@ -2678,7 +2679,7 @@ without declaring it is an error too.
 
 ## ingress
 
-Traefik `v3.7.14` serving human HTTPS names for the internal services of a host over a private
+Traefik `v3.7.20` serving human HTTPS names for the internal services of a host over a private
 network, e.g. `https://grafana.ops.acme.example` instead of `http://10.8.0.1:3000`.
 
 | Setting | Default | Meaning |
@@ -2715,7 +2716,7 @@ A route that targets `victoriametrics` redirects `/` to `/vmui/`, so the bare na
 
 ## auth
 
-oauth2-proxy `v7.15.5` (the `-alpine` image, which has `wget` for the healthcheck) in front of
+oauth2-proxy `v7.15.6` (the `-alpine` image, which has `wget` for the healthcheck) in front of
 the ingress routes. Requires `ingress` on the same host.
 
 | Setting | Default | Meaning |
@@ -2762,7 +2763,7 @@ The gate covers the names below the ingress domain only. A port a module publish
 ## portal
 
 Two static pages generated from the manifest, served by `nginxinc/nginx-unprivileged`
-`1.31.5-alpine3.24` (32 MiB, port `8080` on `127.0.0.1`, one worker per CPU of its limit). Route
+`1.31.7-alpine3.24` (32 MiB, port `8080` on `127.0.0.1`, one worker per CPU of its limit). Route
 it through ingress on the same host, `routes: {portal: portal:8080}` (rule `portal-route`), and
 it answers at `https://portal.<domain>`. `aye render` writes the pages to `<host>/portal/` and
 the nginx config to `<host>/portal-nginx/default.conf`; `aye portal <manifest> -o <dir>` writes

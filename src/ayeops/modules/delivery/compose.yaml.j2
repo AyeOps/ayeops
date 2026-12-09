@@ -1,6 +1,6 @@
 services:
   vmalert:
-    image: victoriametrics/vmalert:v1.153.0@sha256:0c1c7718b54b03e8559d0f257f31f1bd79ef7fa32ac6e9ed90d7b92a74a4fe76
+    image: victoriametrics/vmalert:v1.157.0@sha256:c550cfc345a1f3e130a3c78b3f5a910122448c66b3008d9a29eaa0559e9a23dd
     command:
       - "-rule=/etc/vmalert/rules.yml"
       - "-datasource.url=http://victoriametrics:8428"
