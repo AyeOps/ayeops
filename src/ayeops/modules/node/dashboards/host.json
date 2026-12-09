@@ -2205,8 +2205,8 @@
         "uid": "victoriametrics"
       },
       "description": {
-        "en": "Days until the end of security support and of support of each tracked component, from endoflife.date by the eol module: the cycles of the image tags, the host OS and the listed components. 0 and below means it ended.",
-        "uk": "Дні до кінця підтримки безпеки й підтримки кожного компонента, з endoflife.date модулем eol: цикли з тегів образів, ОС хоста і вказані компоненти. 0 і менше означає, що підтримка скінчилася."
+        "en": "Days until the end of security support and of support of each tracked component, from endoflife.date by the eol module: the cycles of the image tags, the system Trivy found inside an image when vulns runs too, the host OS and the listed components. 0 and below means it ended.",
+        "uk": "Дні до кінця підтримки безпеки й підтримки кожного компонента, з endoflife.date модулем eol: цикли з тегів образів, система, яку Trivy знайшов усередині образу, коли працює й vulns, ОС хоста і вказані компоненти. 0 і менше означає, що підтримка скінчилася."
       },
       "fieldConfig": {
         "defaults": {

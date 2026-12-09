@@ -1862,7 +1862,7 @@
         "type": "prometheus",
         "uid": "victoriametrics"
       },
-      "description": "Days until the end of security support and of support of each tracked component, from endoflife.date by the eol module: the cycles of the image tags, the host OS and the listed components. 0 and below means it ended.",
+      "description": "Days until the end of security support and of support of each tracked component, from endoflife.date by the eol module: the cycles of the image tags, the system Trivy found inside an image when vulns runs too, the host OS and the listed components. 0 and below means it ended.",
       "fieldConfig": {
         "defaults": {
           "noValue": "No eol data from this host"

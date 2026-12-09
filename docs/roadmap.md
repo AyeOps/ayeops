@@ -126,14 +126,21 @@ Next:
 
 Ships: vulnerability monitoring of the images in the rendered compose projects as
 [`vulns`](modules.md#vulns), with Trivy, and end of support of what runs as
-[`eol`](modules.md#eol), from endoflife.date: the cycles the image tags carry, the host OS and
-listed components; both draw a row of `AyeOps / Hosts` that their alerts link to.
+[`eol`](modules.md#eol), from endoflife.date: the cycles the image tags carry, the base system
+Trivy finds inside each image (so `redis:7` and `latest` count down to their Debian or Alpine
+base), the host OS and listed components; both draw a row of `AyeOps / Hosts` that their alerts
+link to.
 
 Next:
 
-- Images whose tag is only known on the host (`${TAG}`).
-- The cycle of images whose tag says nothing (`redis:7`, `latest`) from the version inside the
-  image, which Trivy's package list of [`vulns`](modules.md#vulns) knows.
+- Images whose tag is only known on the host (`${TAG}`). Neither agent sees which containers
+  run: the socket proxy of `vulns` answers image reads only, and the local image list does not
+  say which tag of a repository a container uses. It needs the container list, which a
+  read-only proxy also opens to container inspect and so to every container's environment.
+- The cycle of the product itself in an image whose tag says nothing (the Redis of `redis:7`).
+  Trivy's report names it only for what a package manager installed or a Go binary carries,
+  and only with `--list-all-pkgs`; a product built from source, as in the official `redis` and
+  `python` images, has no version there.
 - AMD GPUs in the `gpu` module, and XID errors of NVIDIA GPUs once the NVML image of the
   exporter is published for `arm64` and leaves its experimental status.
 - `aye discover` for macOS and Windows hosts, and for podman containers.

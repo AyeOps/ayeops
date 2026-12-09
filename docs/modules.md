@@ -340,7 +340,7 @@ Rows that need another module appear only when that module runs on some host: ne
 and errors with [network](#network), drives with [smart](#smart), the battery with `battery`, the
 reboot flag with `reboot`, pending images with [image-updates](#image-updates), vulnerabilities
 with [vulns](#vulns) and the days left of support with [eol](#eol). On a host that does not run
-the module, the panels of such a row say so instead of drawing an empty chart.
+vulns or eol, the panels of its row say so instead of showing no data.
 
 `memory-low` misses a host that keeps enough memory available by swapping out; a large host with
 a database sized close to its RAM does exactly that, which is what `swap-out-sustained` catches.
@@ -1104,6 +1104,7 @@ Metrics, in `ayeops_vulns.prom` in the [node](#node) textfile directory:
 |---|---|
 | `ayeops_vulns_vulnerabilities{image,severity,fixed}` | findings of the last scan of the image by `critical`, `high`, `medium`, `low`, `unknown` and `fixed` `true` or `false`; every combination is written, 0 included; absent for an image whose scan failed |
 | `ayeops_vulns_image_scan_success{image}` | 1 when the last run wrote a report for the image, 0 when it did not |
+| `ayeops_vulns_image_os{image,family,version}` | 1 per scanned image whose report names the system inside it (Trivy's `Metadata.OS`: `debian` `12.7`, `alpine` `3.20.3`); [eol](#eol) on the same host reads it |
 | `ayeops_vulns_images{result}` | images of the last run by `ok` and `failed` |
 | `ayeops_vulns_last_run_timestamp_seconds` | end of the last run, good or not; a fresh agent starts the clock at its first start |
 | `ayeops_vulns_last_success_timestamp_seconds` | last run with the database refreshed and every image scanned |
@@ -1164,6 +1165,19 @@ What it tracks:
   24.04. Images that map to nothing are listed in `ayeops_eol_unmapped`. `aye render` writes the
   result into `AYE_EOL_COMPONENTS` and `AYE_EOL_UNMAPPED` of `eol-agent`, so a deploy that
   changes the images recreates it.
+- **The base inside an image.** Where [vulns](#vulns) runs on the same host, `aye render` points
+  `AYE_EOL_VULNS` at its textfile, `ayeops_vulns.prom` in the same directory, and the agent reads
+  the `ayeops_vulns_image_os` lines of it: the system Trivy found inside each image it scanned.
+  An image of the agent's own list (by its reference without the digest) gets that system as a
+  second component under its name: `alpine` 3.20.3 is `alpine-linux` 3.20, `debian` 12.7
+  `debian` 12, `ubuntu` 24.04, `redhat` (as `rhel`), `centos`, `rocky`, `alma`, `oracle`,
+  `fedora`, `amazon` (major), `opensuse-leap` 15.6. So `redis:7` and `nginx:latest`, whose tags
+  say nothing, still count down to the end of their Debian base, and an image that mapped to
+  nothing leaves `ayeops_eol_unmapped`. A base the tag already names (`-alpine3.23`) is not
+  added twice. A product found this way is fetched at the next hourly rewrite. Without vulns, or
+  before its first scan, nothing changes; Trivy does not see the version of a product built from
+  source (the `redis` of `redis:7`), so the cycle of the product itself still needs a tag that
+  carries it.
 - **The host OS.** With `os: true` the host's `/etc/os-release` is mounted read-only and its
   `ID` and `VERSION_ID` become `component="os"`: `ubuntu` 22.04, `debian` and `raspbian` 12,
   `alpine` 3.20 (from 3.20.3), `rhel`, `rocky`, `almalinux`, `centos`, `fedora`, `amzn` (major),

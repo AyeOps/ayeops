@@ -591,6 +591,7 @@ def with_images(service: dict[str, Any], images: list[str]) -> dict[str, Any]:
 
 
 EOL_AGENT = "eol-agent"
+EOL_VULNS = "AYE_EOL_VULNS"
 
 
 def with_eol(
@@ -603,6 +604,9 @@ def with_eol(
         [component.as_json() for component in components], separators=(",", ":")
     )
     environment["AYE_EOL_UNMAPPED"] = json.dumps(unmapped, separators=(",", ":"))
+    vulns = (services.get(VULNS_AGENT) or {}).get("environment") or {}
+    if vulns.get("AYE_VULNS_TEXTFILE"):
+        environment[EOL_VULNS] = vulns["AYE_VULNS_TEXTFILE"]
     return {**services[EOL_AGENT], "environment": environment}
 
 

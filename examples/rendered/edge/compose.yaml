@@ -266,6 +266,7 @@ services:
       AYE_EOL_SCHEDULE: 05:30
       AYE_EOL_TEXTFILE: /textfile/ayeops_eol.prom
       AYE_EOL_UNMAPPED: '["aquasec/trivy:0.76.2","busybox:1.38.0","crazymax/diun:4.34.0","ghcr.io/google/cadvisor:v0.60.6","ghcr.io/renovatebot/renovate:44.264.1","grafana/alloy:v1.22.0","prom/blackbox-exporter:v0.29.1","prom/node-exporter:v1.13.1","prometheuscommunity/smartctl-exporter:v0.15.0","restic/restic:0.20.0","tecnativa/docker-socket-proxy:v0.5.0","utkuozdemir/nvidia_gpu_exporter:1.19.0","victoriametrics/vmagent:v1.153.0"]'
+      AYE_EOL_VULNS: /textfile/ayeops_vulns.prom
       TZ: Europe/Berlin
     healthcheck:
       interval: 60s
@@ -278,7 +279,7 @@ services:
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     init: true
     labels:
-      io.ayeops.config-hash: b73e0cae26551132
+      io.ayeops.config-hash: 7f022071dca239aa
       io.ayeops.module: eol
       io.ayeops.service: eol-agent
     logging:
@@ -1014,7 +1015,7 @@ services:
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     init: true
     labels:
-      io.ayeops.config-hash: 2031225d7019394f
+      io.ayeops.config-hash: 807469fe022ceae9
       io.ayeops.module: vulns
       io.ayeops.service: vulns-agent
     logging:
