@@ -164,7 +164,7 @@ def failure(action: str, path: Path, done: Done) -> str:
 
 
 def version_of(text: str) -> tuple[int, ...] | None:
-    found = re.search(r"\b([0-9]+)\.([0-9]+)(?:\.([0-9]+))?", text)
+    found = re.search(r"(?<![0-9.])([0-9]+)\.([0-9]+)(?:\.([0-9]+))?", text)
     if found is None:
         return None
     return tuple(int(part) for part in found.groups() if part is not None)
