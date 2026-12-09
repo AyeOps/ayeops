@@ -296,6 +296,14 @@ generated:
     when: "settings.ingest_auth and settings.role == 'server'"
     format: hex
     bytes: 32
+  - env: [AYE_METRICS_WRITE_TOKEN]
+    when: "settings.remote_write.host in manifest.hosts and manifest.host_modules(settings.remote_write.host).metrics.ingest_auth"
+    format: copy
+    from: "AYE_METRICS_INGEST_TOKEN on {{ settings.remote_write.host }}"
+  - env: [AYE_METRICS_MIRROR_TOKEN]
+    when: "settings.mirror.host in manifest.hosts and manifest.host_modules(settings.mirror.host).metrics.ingest_auth"
+    format: copy
+    from: "AYE_METRICS_INGEST_TOKEN on {{ settings.mirror.host }}"
 files:
   - src: files/vmauth.yaml
     dest: metrics/vmauth.yaml

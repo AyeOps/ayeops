@@ -183,7 +183,7 @@ services:
       timeout: 10s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: e741ccf4f1448cd3
+      io.ayeops.config-hash: 51b509f65712b0e2
       io.ayeops.module: autopilot
       io.ayeops.service: autopilot
     logging:
@@ -792,7 +792,7 @@ services:
       timeout: 5s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: d0c1570b8bd3dba6
+      io.ayeops.config-hash: 6b072ce779419c6c
       io.ayeops.module: mcp
       io.ayeops.service: mcp-catalog
     logging:

@@ -889,7 +889,7 @@ services:
     command:
     - -promscrape.config=/etc/vmagent/scrape.yaml
     - -remoteWrite.url=http://10.8.0.1:8428/api/v1/write
-    - -remoteWrite.bearerToken=${AYE_METRICS_WRITE_TOKEN_CENTRAL:?set AYE_METRICS_WRITE_TOKEN_CENTRAL}
+    - -remoteWrite.bearerToken=${AYE_METRICS_WRITE_TOKEN:?set AYE_METRICS_WRITE_TOKEN}
     - -remoteWrite.label=host=edge
     - -remoteWrite.label=project=acme
     - -remoteWrite.tmpDataPath=/vmagent-data

@@ -39,7 +39,6 @@ from ayeops.metricstore import (
     size_bytes,
     store_labels,
     target_of,
-    write_token_env,
 )
 from ayeops.registry import Module
 from ayeops.render import FleetRender, host_compose
@@ -582,42 +581,43 @@ def test_board_readers_take_the_metric_queries_of_every_panel_and_nested_row() -
     assert board_readers("dashboard j", {"panels": "x"}) == []
 
 
-AGENTS_TOKEN = "${AYE_METRICS_WRITE_TOKEN_CENTRAL:?set AYE_METRICS_WRITE_TOKEN_CENTRAL}"
+AGENTS_TOKEN = "${AYE_METRICS_WRITE_TOKEN:?set AYE_METRICS_WRITE_TOKEN}"
 CENTRAL_WRITE = "http://10.8.0.1:8428/api/v1/write"
 
 
-def test_the_agent_side_token_is_named_after_the_store_host() -> None:
-    assert write_token_env("central") == "AYE_METRICS_WRITE_TOKEN_CENTRAL"
-    assert write_token_env("edge-2") == "AYE_METRICS_WRITE_TOKEN_EDGE_2"
+def test_an_env_reference_fails_compose_while_its_variable_is_unset() -> None:
     assert env_ref("AYE_X") == "${AYE_X:?set AYE_X}"
 
 
 def test_a_host_target_writes_to_its_address_with_a_token_only_behind_ingest_auth(
     data: dict[str, Any],
 ) -> None:
-    assert host_target(manifest_from(data), "central") == Target(
-        CENTRAL_WRITE, "AYE_METRICS_WRITE_TOKEN_CENTRAL"
-    )
+    assert host_target(manifest_from(data), "central", "AYE_T") == Target(CENTRAL_WRITE, "AYE_T")
     metrics_of(data, "central")["ingest_auth"] = False
-    assert host_target(manifest_from(data), "central") == Target(CENTRAL_WRITE)
+    assert host_target(manifest_from(data), "central", "AYE_T") == Target(CENTRAL_WRITE)
     del data["hosts"]["central"]["address"]
-    assert host_target(manifest_from(data), "central") == Target("http://central:8428/api/v1/write")
-    assert host_target(manifest_from(data), "web") == Target("http://web:8428/api/v1/write")
+    assert host_target(manifest_from(data), "central", "AYE_T") == Target(
+        "http://central:8428/api/v1/write"
+    )
+    assert host_target(manifest_from(data), "web", "AYE_T") == Target(
+        "http://web:8428/api/v1/write"
+    )
     data["hosts"]["attic"] = {"arch": "amd64", "address": "10.8.0.9", "modules": {"node": {}}}
-    assert host_target(manifest_from(data), "attic") == Target("http://10.8.0.9:8428/api/v1/write")
+    assert host_target(manifest_from(data), "attic", "AYE_T") == Target(
+        "http://10.8.0.9:8428/api/v1/write"
+    )
 
 
 def test_a_url_target_carries_its_own_credential_names(data: dict[str, Any]) -> None:
     manifest = manifest_from(data)
-    assert target_of(manifest, {"url": "https://m.example/api/v1/write"}) == Target(
+    assert target_of(manifest, {"url": "https://m.example/api/v1/write"}, "AYE_T") == Target(
         "https://m.example/api/v1/write", "", "", ""
     )
-    assert target_of(manifest, {"url": "https://m.example/w", "token_env": "AYE_M"}) == Target(
-        "https://m.example/w", "AYE_M", "", ""
-    )
+    named = {"url": "https://m.example/w", "token_env": "AYE_M"}
+    assert target_of(manifest, named, "AYE_T") == Target("https://m.example/w", "AYE_M", "", "")
     basic = {"url": "https://m.example/w", "user": "1234", "password_env": "AYE_P"}
-    assert target_of(manifest, basic) == Target("https://m.example/w", "", "1234", "AYE_P")
-    assert target_of(manifest, {"host": "central"}) == host_target(manifest, "central")
+    assert target_of(manifest, basic, "AYE_T") == Target("https://m.example/w", "", "1234", "AYE_P")
+    assert target_of(manifest, {"host": "central"}, "AYE_T") == Target(CENTRAL_WRITE, "AYE_T")
 
 
 def test_ship_targets_are_remote_write_or_the_local_store_then_the_mirror(
@@ -632,7 +632,16 @@ def test_ship_targets_are_remote_write_or_the_local_store_then_the_mirror(
         Target("https://m.example/w", "AYE_M"),
     ]
     assert ship_targets(manifest, {"role": "agent", "remote_write": {"host": "central"}}) == [
-        Target(CENTRAL_WRITE, "AYE_METRICS_WRITE_TOKEN_CENTRAL")
+        Target(CENTRAL_WRITE, "AYE_METRICS_WRITE_TOKEN")
+    ]
+    assert ship_targets(manifest, {"role": "server", "mirror": {"host": "central"}}) == [
+        local,
+        Target(CENTRAL_WRITE, "AYE_METRICS_MIRROR_TOKEN"),
+    ]
+    both = {"role": "agent", "remote_write": {"host": "central"}, "mirror": {"host": "central"}}
+    assert ship_targets(manifest, both) == [
+        Target(CENTRAL_WRITE, "AYE_METRICS_WRITE_TOKEN"),
+        Target(CENTRAL_WRITE, "AYE_METRICS_MIRROR_TOKEN"),
     ]
     assert ship_targets(
         manifest, {"role": "server", "remote_write": {"url": "https://a.example/w"}}
@@ -656,7 +665,7 @@ def test_ship_flags_give_every_url_its_own_credential_or_an_empty_one() -> None:
     assert ship_flags([plain_target]) == [
         "-remoteWrite.url=http://victoriametrics:8428/api/v1/write"
     ]
-    token = Target(CENTRAL_WRITE, "AYE_METRICS_WRITE_TOKEN_CENTRAL")
+    token = Target(CENTRAL_WRITE, "AYE_METRICS_WRITE_TOKEN")
     assert ship_flags([token]) == [
         f"-remoteWrite.url={CENTRAL_WRITE}",
         f"-remoteWrite.bearerToken={AGENTS_TOKEN}",

@@ -92,8 +92,7 @@ def test_ports_bind_to_localhost_unless_exposed(
         p
         for name, ps in ports.items()
         for p in ps
-        if name
-        not in {"central/vmauth", "central/loki", "central/traefik", "central/garage"}
+        if name not in {"central/vmauth", "central/loki", "central/traefik", "central/garage"}
     ]
     assert others
     assert all(p.startswith("127.0.0.1:") for p in others)

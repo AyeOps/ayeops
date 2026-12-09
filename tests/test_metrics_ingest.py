@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 import yaml
 
-from ayeops.permissions import host_generated
+from ayeops.permissions import generated, host_generated
 from ayeops.portal.graph import build_graph
 from ayeops.portal.layout import Edge
 from ayeops.registry import Module
@@ -24,7 +24,7 @@ from tests.conftest import (
 
 VMAUTH = "central/metrics/vmauth.yaml"
 SCRAPE = "central/vmagent/scrape.yaml"
-TOKEN = "${AYE_METRICS_WRITE_TOKEN_CENTRAL:?set AYE_METRICS_WRITE_TOKEN_CENTRAL}"
+TOKEN = "${AYE_METRICS_WRITE_TOKEN:?set AYE_METRICS_WRITE_TOKEN}"
 MIRROR = {"url": "https://metrics.example.net/api/v1/write", "token_env": "AYE_MIRROR_TOKEN"}
 MIRROR_TOKEN = "${AYE_MIRROR_TOKEN:?set AYE_MIRROR_TOKEN}"
 
@@ -110,12 +110,44 @@ def test_the_store_tokens_are_generated_on_the_server_and_scraped_through_vmauth
             32,
             "metrics",
         )
-    edge = [item.env for item in host_generated(manifest, modules, "edge")]
-    assert not any(env.startswith("AYE_METRICS_") for env in edge)
+    edge = [item for item in host_generated(manifest, modules, "edge") if item.module == "metrics"]
+    assert [(item.env, item.copied) for item in edge] == [("AYE_METRICS_WRITE_TOKEN", True)]
     assert "vmauth" in scrape_jobs(data, modules)
     rendered = tree(data, modules)
     assert "AYE_METRICS_INGEST_TOKEN=replace-me\n" in rendered["central/.env.example"]
-    assert "AYE_METRICS_WRITE_TOKEN_CENTRAL=replace-me\n" in rendered["edge/.env.example"]
+    assert "AYE_METRICS_WRITE_TOKEN=replace-me\n" in rendered["edge/.env.example"]
+
+
+def test_an_agent_copies_the_ingest_token_of_each_store_behind_ingest_auth(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    metrics_of(data, "central")["mirror"] = {"host": "edge"}
+    metrics_of(data, "edge")["mirror"] = {"host": "central"}
+    metrics_of(data, "edge")["remote_write"] = {"host": "central"}
+    manifest = manifest_from(data)
+    copies = {
+        item.env: (item.format, item.source)
+        for item in host_generated(manifest, modules, "edge")
+        if item.module == "metrics"
+    }
+    assert copies == {
+        "AYE_METRICS_WRITE_TOKEN": ("copy", "AYE_METRICS_INGEST_TOKEN on central"),
+        "AYE_METRICS_MIRROR_TOKEN": ("copy", "AYE_METRICS_INGEST_TOKEN on central"),
+    }
+    assert "AYE_METRICS_MIRROR_TOKEN" not in generated(manifest, modules, "central", "metrics")
+    command = services(data, "edge", modules)["vmagent"]["command"]
+    assert "-remoteWrite.bearerToken=${AYE_METRICS_MIRROR_TOKEN:?set AYE_METRICS_MIRROR_TOKEN}" in (
+        command
+    )
+    metrics_of(data, "central")["ingest_auth"] = False
+    assert generated(manifest_from(data), modules, "edge", "metrics") == []
+    metrics_of(data, "edge")["remote_write"] = {"url": "https://m.example/api/v1/write"}
+    metrics_of(data, "edge")["mirror"] = {"host": "web"}
+    metrics_of(data, "central")["ingest_auth"] = True
+    assert generated(manifest_from(data), modules, "edge", "metrics") == []
+    metrics_of(data, "edge")["mirror"] = None
+    metrics_of(data, "edge")["remote_write"] = {"host": "central"}
+    assert generated(manifest_from(data), modules, "edge", "metrics") == ["AYE_METRICS_WRITE_TOKEN"]
 
 
 def test_an_agent_sends_the_token_named_after_its_store(

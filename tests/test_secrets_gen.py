@@ -326,6 +326,8 @@ def test_gen_for_a_host_names_the_copies_it_leaves_to_the_owner(
         f"secrets: AYE_OFFSITE_RESTIC_PASSWORD in prod:/web: created, 44 characters,"
         f" sha256 {fingerprint(restic)}",
         "secrets: prod:/web: generated 1, kept 1 existing value(s)",
+        "secrets: AYE_METRICS_WRITE_TOKEN in prod:/web: missing, copy"
+        " AYE_METRICS_INGEST_TOKEN on central",
         "secrets: AYE_OFFSITE_REST_PASSWORD in prod:/web: missing, copy"
         " AYE_RESTSTORE_EDGE_PASSWORD on central, when it runs rest-server",
         "secrets: AYE_OFFSITE_SECRET_ACCESS_KEY in prod:/web: missing, copy"

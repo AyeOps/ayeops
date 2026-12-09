@@ -58,6 +58,7 @@ def module_context(
         "settings": merged.get(name, {}),
         "modules": merged,
         "host": host,
+        "manifest": manifest,
         "project": manifest.project,
         "mail": manifest.mail,
         "contact": manifest.contact,

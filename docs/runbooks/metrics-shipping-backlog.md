@@ -28,7 +28,7 @@ reports again.
    point at the network or the store of that target; `429` or `5xx` answers mean the store
    cannot keep up; `401` means the store runs
    [`ingest_auth`](../modules.md#authenticated-ingest) and the host's
-   `AYE_METRICS_WRITE_TOKEN_<SERVER>` (or the mirror's `token_env`, `password_env`) is missing
+   `AYE_METRICS_WRITE_TOKEN` (`AYE_METRICS_MIRROR_TOKEN`, or the `token_env`, `password_env` of a URL) is missing
    or not the store's current token: copy `AYE_METRICS_INGEST_TOKEN` of the server into the
    host's `.env` and deploy the host.
 3. From the host, `curl -s http://<central address>:8428/health` should print `OK`. On the

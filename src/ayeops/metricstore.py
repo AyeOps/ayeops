@@ -22,7 +22,8 @@ INGEST_RULE = "metrics-ingest-auth"
 STORE_PORT = 8428
 WRITE_PATH = "/api/v1/write"
 LOCAL_WRITE = f"http://victoriametrics:{STORE_PORT}{WRITE_PATH}"
-WRITE_TOKEN = "AYE_METRICS_WRITE_TOKEN_"
+WRITE_TOKEN = "AYE_METRICS_WRITE_TOKEN"
+MIRROR_TOKEN = "AYE_METRICS_MIRROR_TOKEN"
 LOOPBACK = "127.0.0.1"
 INFO_SOURCE = "vm_app_version"
 INFO = "ayeops_metrics_store_info"
@@ -232,26 +233,22 @@ class Target:
     password_env: str = ""
 
 
-def write_token_env(host: str) -> str:
-    return WRITE_TOKEN + host.upper().replace("-", "_")
-
-
 def env_ref(name: str) -> str:
     return "${" + name + ":?set " + name + "}"
 
 
-def host_target(manifest: Manifest, name: str) -> Target:
+def host_target(manifest: Manifest, name: str, token_env: str) -> Target:
     if name not in manifest.hosts:
         return Target(f"http://{name}:{STORE_PORT}{WRITE_PATH}")
     url = f"http://{manifest.hosts[name].get('address', name)}:{STORE_PORT}{WRITE_PATH}"
     if manifest.host_modules(name).get(METRICS, {}).get("ingest_auth"):
-        return Target(url, write_token_env(name))
+        return Target(url, token_env)
     return Target(url)
 
 
-def target_of(manifest: Manifest, target: dict[str, Any]) -> Target:
+def target_of(manifest: Manifest, target: dict[str, Any], token_env: str) -> Target:
     if "host" in target:
-        return host_target(manifest, str(target["host"]))
+        return host_target(manifest, str(target["host"]), token_env)
     return Target(
         str(target["url"]),
         str(target.get("token_env") or ""),
@@ -263,14 +260,14 @@ def target_of(manifest: Manifest, target: dict[str, Any]) -> Target:
 def ship_targets(manifest: Manifest, settings: dict[str, Any]) -> list[Target]:
     primary = settings.get("remote_write")
     if primary:
-        found = [target_of(manifest, primary)]
+        found = [target_of(manifest, primary, WRITE_TOKEN)]
     elif settings.get("role") == SERVER:
         found = [Target(LOCAL_WRITE)]
     else:
         return []
     mirror = settings.get("mirror")
     if mirror:
-        found.append(target_of(manifest, mirror))
+        found.append(target_of(manifest, mirror, MIRROR_TOKEN))
     return found
 
 

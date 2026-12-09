@@ -208,11 +208,13 @@ admin calls go through the container:
 The two tokens are generated values of the server (`aye secrets gen --manifest <file> --host
 <server>` writes them, 32 random bytes as hex) and reach vmauth through its environment; the
 rendered `metrics/vmauth.yaml` holds the placeholders `%{AYE_METRICS_INGEST_TOKEN}` and
-`%{AYE_METRICS_REPORT_TOKEN}`, which vmauth fills from it. A host whose `remote_write` or
-`mirror` names that server sends the token from its own `.env` as
-`AYE_METRICS_WRITE_TOKEN_<SERVER>` (the host name in capitals, `-` as `_`), a copy of the
-server's `AYE_METRICS_INGEST_TOKEN`: `-remoteWrite.bearerToken=${AYE_METRICS_WRITE_TOKEN_CENTRAL:?...}`
-in its compose file, which `aye secrets gen` lists as a value to set. The token is the same for
+`%{AYE_METRICS_REPORT_TOKEN}`, which vmauth fills from it. A host whose `remote_write` names
+that server sends the token from its own `.env` as `AYE_METRICS_WRITE_TOKEN`, and one whose
+`mirror` names it as `AYE_METRICS_MIRROR_TOKEN`, each a copy of the server's
+`AYE_METRICS_INGEST_TOKEN`: `-remoteWrite.bearerToken=${AYE_METRICS_WRITE_TOKEN:?...}` in its
+compose file. `aye permissions` and `aye secrets gen` list each as a copy with its source
+(`AYE_METRICS_INGEST_TOKEN on central`), and `aye up` stops until it is set; a host whose
+target has no `ingest_auth` needs neither. The token is the same for
 every agent of one server: to rotate it, write the new value on the server and on its agents,
 then deploy the server and the agents; an agent with the old token gets `401`, keeps its samples
 in its queue and ships them once its token matches.
