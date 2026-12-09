@@ -57,6 +57,13 @@ def test_offsite_keys_are_the_objectstore_keys() -> None:
     assert pool["AYE_OBJECTSTORE_SECRET_ACCESS_KEY"] in edge
 
 
+def test_the_write_tokens_of_an_agent_are_the_ingest_token_of_its_store() -> None:
+    pool: dict[str, str] = {}
+    token = stack.env_value("AYE_METRICS_INGEST_TOKEN", pool)
+    assert stack.env_value("AYE_METRICS_WRITE_TOKEN", pool) == token
+    assert stack.env_value("AYE_METRICS_MIRROR_TOKEN", pool) == token
+
+
 def test_env_names_ignore_blank_lines() -> None:
     assert stack.env_names("A=replace-me\n\nB=replace-me\n") == ["A", "B"]
 

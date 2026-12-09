@@ -11,15 +11,19 @@ from tests.test_dashboards import exporter_metrics, metric_names
 
 RULES = "central/grafana/provisioning/alerting/rules.yaml"
 BACKLOG = (
-    "(sum by (host, project, group) (vmagent_remotewrite_pending_data_bytes)"
-    " > bool 1800 * sum by (host, project, group)"
-    " (rate(vmagent_remotewrite_block_size_bytes_sum[1h])))"
-    " + (sum by (host, project, group) (vmagent_remotewrite_pending_data_bytes)"
-    " > bool sum by (host, project, group) (vm_persistentqueue_free_disk_space_bytes))"
+    "(sum by (host, project, group, url) (vmagent_remotewrite_pending_data_bytes)"
+    " > bool on (host, project, group) group_left"
+    " 1800 * sum by (host, project, group) (rate(vmagent_remotewrite_block_size_bytes_sum[1h])))"
+    " + (sum by (host, project, group, url) (vmagent_remotewrite_pending_data_bytes)"
+    " > bool sum by (host, project, group, url)"
+    ' (label_replace(vm_persistentqueue_free_disk_space_bytes, "url", "$1", "name", "(.*)")))'
 )
 DROPPED = (
-    "sum by (host, project, group) (increase(vm_persistentqueue_blocks_dropped_total[1h]))"
-    " + sum by (host, project, group) (increase(vmagent_remotewrite_packets_dropped_total[1h]))"
+    "sum by (host, project, group, url)"
+    ' (label_replace(increase(vm_persistentqueue_blocks_dropped_total[1h]), "url", "$1", "name",'
+    ' "(.*)"))'
+    " + sum by (host, project, group, url)"
+    " (increase(vmagent_remotewrite_packets_dropped_total[1h]))"
     " > bool 0"
 )
 FIRST_INMEMORY_QUEUES = (1, 146, 0)
@@ -78,7 +82,8 @@ def test_a_backlog_of_half_an_hour_of_traffic_or_half_the_room_warns_after_15_mi
         "for": "15m",
         "severity": "warning",
         "summary": "vmagent on {{ .Labels.host }} holds more than 30 minutes of its samples"
-        " or half its queue room unshipped",
+        " or half its queue room unshipped for target {{ .Labels.url }}"
+        " (1 is remote_write, 2 the mirror)",
         "runbook": "metrics-shipping-backlog",
     }
 
@@ -92,8 +97,9 @@ def test_any_dropped_or_rejected_block_of_the_last_hour_is_critical_at_once(
         "expr": DROPPED,
         "for": "0m",
         "severity": "critical",
-        "summary": "vmagent on {{ .Labels.host }} dropped metrics: its full queue discarded"
-        " the oldest, or storage rejected a block",
+        "summary": "vmagent on {{ .Labels.host }} dropped metrics for target {{ .Labels.url }}"
+        " (1 is remote_write, 2 the mirror): its full queue discarded the oldest,"
+        " or the store rejected a block",
         "runbook": "metrics-shipping-dropped",
         "dashboard": {"uid": "ayeops-health", "panel": 12},
     }
@@ -142,7 +148,8 @@ def test_the_rendered_queue_rules_are_held_back_by_host_down_and_link_the_queue_
     assert dropped["labels"]["severity"] == "critical"
     assert (backlog["for"], dropped["for"]) == ("15m", "0m")
     assert backlog["noDataState"] == dropped["noDataState"] == "OK"
-    for rule, expr in ((backlog, BACKLOG), (dropped, DROPPED)):
+    for rule, raw in ((backlog, BACKLOG), (dropped, DROPPED)):
+        expr = raw.replace("$", "$$")
         query = rule["data"][0]["model"]["expr"]
         assert query.startswith(f"({expr}) unless on (host) (")
         assert query.endswith(f" or 0 * ({expr})")

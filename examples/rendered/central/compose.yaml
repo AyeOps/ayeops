@@ -32,7 +32,7 @@ services:
       timeout: 5s
     image: ghcr.io/agentgateway/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
     labels:
-      io.ayeops.config-hash: effebea7ba131648
+      io.ayeops.config-hash: 8b0a8b59ee529341
       io.ayeops.module: mcp
       io.ayeops.service: agentgateway
     logging:
@@ -183,7 +183,7 @@ services:
       timeout: 10s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: b0f78d7926eb96c3
+      io.ayeops.config-hash: 51b509f65712b0e2
       io.ayeops.module: autopilot
       io.ayeops.service: autopilot
     logging:
@@ -257,7 +257,7 @@ services:
       - /dev/null
       - http://127.0.0.1:8080/healthz
       timeout: 5s
-    image: ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4666b719455c9542b983489963916
+    image: ghcr.io/google/cadvisor:v0.60.6@sha256:b8e7d1093144fd088f425ff003d75a4aa405de075db78dae3bc563730b1bd07a
     labels:
       io.ayeops.module: containers
       io.ayeops.service: cadvisor
@@ -597,7 +597,7 @@ services:
       timeout: 5s
     image: grafana/grafana:13.2.7@sha256:9fd7619deb8923fc422f2183c3f82fc8dc2f668fd2b54b087336f597cfd92b0d
     labels:
-      io.ayeops.config-hash: 3e79c0d8f61b339a
+      io.ayeops.config-hash: 8be457a32fb04e9d
       io.ayeops.module: grafana
       io.ayeops.service: grafana
     logging:
@@ -629,9 +629,6 @@ services:
     environment:
       AYE_GRAFANA_ADMIN_PASSWORD: ${AYE_GRAFANA_ADMIN_PASSWORD:?set AYE_GRAFANA_ADMIN_PASSWORD}
       AYE_GRAFANA_ADMIN_USER: ${AYE_GRAFANA_ADMIN_USER:?set AYE_GRAFANA_ADMIN_USER}
-      AYE_GRAFANA_READER_DELIVERY_FILE: /tmp/delivery.json
-      AYE_GRAFANA_READER_DELIVERY_MAX_AGE: '3110400'
-      AYE_GRAFANA_READER_DELIVERY_RECEIVER: telegram
       AYE_GRAFANA_READER_PORT: '9137'
       AYE_GRAFANA_READER_TOKEN_FILE: /tmp/token
       AYE_GRAFANA_URL: http://grafana:3000
@@ -649,7 +646,7 @@ services:
       timeout: 10s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: cdb709dbfd107d73
+      io.ayeops.config-hash: 036c48f8f09288f1
       io.ayeops.module: grafana
       io.ayeops.service: grafana-reader
     logging:
@@ -681,7 +678,6 @@ services:
     environment:
       AYE_GRAFANA_READER_TOKEN_FILE: /run/grafana-reader/token
       AYE_INCIDENTS_BACKFILL_DAYS: '30'
-      AYE_INCIDENTS_COSTS: '{"web": {"monthly_revenue": 40000.0}}'
       AYE_INCIDENTS_DEGRADED_SEVERITIES: warning
       AYE_INCIDENTS_DOWNTIME_SEVERITIES: critical,page
       AYE_INCIDENTS_GRAFANA: http://grafana:3000
@@ -717,7 +713,7 @@ services:
       timeout: 10s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: c05a008e62851261
+      io.ayeops.config-hash: 95743af6f5b9ca3c
       io.ayeops.module: incidents
       io.ayeops.service: incidents-agent
     logging:
@@ -753,7 +749,7 @@ services:
       - -health
       - -health.url=http://127.0.0.1:3100/ready
       timeout: 5s
-    image: grafana/loki:3.7.10@sha256:b43c257ccfc925d4a50b8717cac61a3b51df8c48d01847936057e5c4075a24a7
+    image: grafana/loki:3.7.8@sha256:1107dd5274e0ada47e42472b7a7e71f3b2a2fe878878108f3e2f9e51528f0193
     labels:
       io.ayeops.config-hash: 99397739d9c627ce
       io.ayeops.module: logs
@@ -796,7 +792,7 @@ services:
       timeout: 5s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: 2cbec5d109802a3f
+      io.ayeops.config-hash: 6b072ce779419c6c
       io.ayeops.module: mcp
       io.ayeops.service: mcp-catalog
     logging:
@@ -997,7 +993,6 @@ services:
     command:
     - --path.rootfs=/host
     - --collector.textfile.directory=/textfile
-    - --collector.textfile.directory=/deploys
     cpus: 0.25
     healthcheck:
       interval: 30s
@@ -1028,7 +1023,6 @@ services:
     volumes:
     - /:/host:ro,rslave
     - node-textfile:/textfile:ro
-    - ./.aye-deploys:/deploys:ro
   oauth2-proxy:
     cpus: 0.25
     environment:
@@ -1064,7 +1058,7 @@ services:
       - /dev/null
       - http://127.0.0.1:4180/ping
       timeout: 5s
-    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6-alpine@sha256:398b6e2ee5b8c9d61ae8f099236568b9eae9cdc28f5645542bb1e03d57d477ed
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.5-alpine@sha256:8e4bec4f9fe4de10de63070209204075e4407503170aa19893d6e8d99f083d1b
     labels:
       io.ayeops.config-hash: d105634449aec46b
       io.ayeops.module: auth
@@ -1128,7 +1122,7 @@ services:
       timeout: 5s
     image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
     labels:
-      io.ayeops.config-hash: 8d441ca6ee7d7145
+      io.ayeops.config-hash: 8fcf820503d0033e
       io.ayeops.module: oncall
       io.ayeops.service: oncall-bridge
     logging:
@@ -1164,7 +1158,7 @@ services:
       - /dev/null
       - http://127.0.0.1:8080/
       timeout: 5s
-    image: nginxinc/nginx-unprivileged:1.31.7-alpine3.24@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+    image: nginxinc/nginx-unprivileged:1.31.5-alpine3.24@sha256:19c132c9ab02d3b783f478743dafc7a7f42e27aa7d2bdcbec1bb1128ca8f2a07
     labels:
       io.ayeops.config-hash: 7179134f87cab801
       io.ayeops.module: portal
@@ -1238,7 +1232,7 @@ services:
       AYE_RECONCILER_DRY_RUN: 'false'
       AYE_RECONCILER_IGNORE: '[]'
       AYE_RECONCILER_INTERVAL: 30s
-      AYE_RECONCILER_PROJECTS: '{"acme-apps":["mcp","web"],"acme-central":["agentgateway","ai-usage-exporter","alloy","autopilot","blackbox","cadvisor","cloudflare-exporter","garage","garage-admin","github-exporter","goalert","goalert-db","grafana","grafana-reader","incidents-agent","loki","mcp-catalog","mcp-grafana","mcp-s3-bin","mcp-tools","mcp-victoriametrics","node-exporter","oauth2-proxy","oncall-bridge","portal","rdap-exporter","reconciler","status-reporter","traefik","victoriametrics","vmagent","vmalert"]}'
+      AYE_RECONCILER_PROJECTS: '{"acme-apps":["mcp","web"],"acme-central":["agentgateway","ai-usage-exporter","alloy","autopilot","blackbox","cadvisor","cloudflare-exporter","garage","garage-admin","github-exporter","goalert","goalert-db","grafana","grafana-reader","incidents-agent","loki","mcp-catalog","mcp-grafana","mcp-s3-bin","mcp-tools","mcp-victoriametrics","node-exporter","oauth2-proxy","oncall-bridge","portal","rdap-exporter","reconciler","status-reporter","traefik","victoriametrics","vmagent","vmalert","vmauth"]}'
       AYE_RECONCILER_STATE: /data/state.json
       AYE_RECONCILER_TEXTFILE: /textfile/ayeops_reconciler.prom
       AYE_RECONCILER_TIMEOUT: 2m
@@ -1349,7 +1343,7 @@ services:
       - healthcheck
       - --configFile=/etc/traefik/traefik.yml
       timeout: 5s
-    image: traefik:v3.7.20@sha256:8301d6f60957a422f98918aacf2b01482abde3e74ead3719aabdb7c64045fe28
+    image: traefik:v3.7.14@sha256:575fa15b135078fe5e50aa847987d96dbddd7b093c172429618404df73f3fa7c
     labels:
       io.ayeops.config-hash: 519968335efa065a
       io.ayeops.module: ingress
@@ -1396,7 +1390,7 @@ services:
       - /dev/null
       - http://127.0.0.1:8428/health
       timeout: 5s
-    image: victoriametrics/victoria-metrics:v1.157.0@sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20
+    image: victoriametrics/victoria-metrics:v1.153.0@sha256:5eff7af5341e401471002f58d106d399e614a62f3d240f2dbc21901e49eed5dd
     labels:
       io.ayeops.config-hash: e62c7ef9bd1f9962
       io.ayeops.module: metrics
@@ -1408,8 +1402,6 @@ services:
         max-size: 10m
     mem_limit: 1g
     platform: linux/arm64
-    ports:
-    - 10.8.0.1:8428:8428
     restart: unless-stopped
     volumes:
     - victoriametrics-data:/storage
@@ -1436,9 +1428,9 @@ services:
       - /dev/null
       - http://127.0.0.1:8429/health
       timeout: 5s
-    image: victoriametrics/vmagent:v1.157.0@sha256:cd0b125ac86821cbd6a020fc048908b2fc138d2ac121485c621a40ee63c93070
+    image: victoriametrics/vmagent:v1.153.0@sha256:474135388ae700b842007d3e186a8ae60ccf7de3dfd776fb6ed27cf8522d8331
     labels:
-      io.ayeops.config-hash: 9b72b35d84569005
+      io.ayeops.config-hash: 03e1467445960324
       io.ayeops.module: metrics
       io.ayeops.service: vmagent
     logging:
@@ -1474,7 +1466,7 @@ services:
       - /dev/null
       - http://127.0.0.1:8880/health
       timeout: 5s
-    image: victoriametrics/vmalert:v1.157.0@sha256:c550cfc345a1f3e130a3c78b3f5a910122448c66b3008d9a29eaa0559e9a23dd
+    image: victoriametrics/vmalert:v1.153.0@sha256:0c1c7718b54b03e8559d0f257f31f1bd79ef7fa32ac6e9ed90d7b92a74a4fe76
     labels:
       io.ayeops.config-hash: 25386e3091654c3a
       io.ayeops.module: delivery
@@ -1491,6 +1483,51 @@ services:
     restart: unless-stopped
     volumes:
     - ./delivery/rules.yml:/etc/vmalert/rules.yml:ro
+  vmauth:
+    cap_drop:
+    - ALL
+    command:
+    - -auth.config=/etc/vmauth/auth.yaml
+    - -httpListenAddr=:8428
+    - -httpInternalListenAddr=:8426
+    cpus: 0.5
+    depends_on:
+      victoriametrics:
+        condition: service_healthy
+    environment:
+      AYE_METRICS_INGEST_TOKEN: ${AYE_METRICS_INGEST_TOKEN:?set AYE_METRICS_INGEST_TOKEN}
+      AYE_METRICS_REPORT_TOKEN: ${AYE_METRICS_REPORT_TOKEN:?set AYE_METRICS_REPORT_TOKEN}
+    healthcheck:
+      interval: 30s
+      retries: 3
+      test:
+      - CMD
+      - wget
+      - -q
+      - -O
+      - /dev/null
+      - http://127.0.0.1:8426/health
+      timeout: 5s
+    image: victoriametrics/vmauth:v1.153.0@sha256:4ebf2f21490df3e8837302b85d9db6ac45765442dfa28db77ffacd3577035a74
+    labels:
+      io.ayeops.config-hash: a9fecaa15487d528
+      io.ayeops.module: metrics
+      io.ayeops.service: vmauth
+    logging:
+      driver: json-file
+      options:
+        max-file: '3'
+        max-size: 10m
+    mem_limit: 128m
+    platform: linux/arm64
+    ports:
+    - 10.8.0.1:8428:8428
+    read_only: true
+    restart: unless-stopped
+    security_opt:
+    - no-new-privileges:true
+    volumes:
+    - ./metrics/vmauth.yaml:/etc/vmauth/auth.yaml:ro
 volumes:
   alloy-data: {}
   autopilot-state: {}

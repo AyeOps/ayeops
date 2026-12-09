@@ -279,18 +279,6 @@ def rule_uid(name: str) -> str:
     return f"aye-{hashlib.sha1(name.encode()).hexdigest()[:16]}"
 
 
-def remote_write_url(manifest: Manifest, settings: dict[str, Any]) -> str:
-    target = settings.get("remote_write") or {}
-    if "url" in target:
-        return str(target["url"])
-    if "host" in target:
-        address = manifest.hosts.get(target["host"], {}).get("address", target["host"])
-        return f"http://{address}:{METRICS_PORT}/api/v1/write"
-    if settings.get("role") == "server":
-        return f"http://victoriametrics:{METRICS_PORT}/api/v1/write"
-    return ""
-
-
 AUTH_ROUTE = "auth"
 AUTH_TARGET = "oauth2-proxy:4180"
 SSO = "sso"
@@ -402,7 +390,7 @@ def host_context(
         "timezone": manifest.timezone,
         "contact": manifest.contact,
         "mail": mail_context(manifest),
-        "remote_write_url": remote_write_url(manifest, metrics) if metrics else "",
+        "metrics_ship": metricstore.ship_flags(metricstore.ship_targets(manifest, metrics or {})),
         "metrics_store": metricstore.context(metrics),
         "checks": checks_context(manifest, host, all_settings.get("checks") or {}),
         "textfile": textfile_source(all_settings),

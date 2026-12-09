@@ -89,7 +89,7 @@
       "title": "MCP endpoint down"
     },
     "aye-metrics-shipping-dropped": {
-      "expr": "sum by (host, project, group) (increase(vm_persistentqueue_blocks_dropped_total[1h])) + sum by (host, project, group) (increase(vmagent_remotewrite_packets_dropped_total[1h])) > bool 0",
+      "expr": "sum by (host, project, group, url) (label_replace(increase(vm_persistentqueue_blocks_dropped_total[1h]), \"url\", \"$1\", \"name\", \"(.*)\")) + sum by (host, project, group, url) (increase(vmagent_remotewrite_packets_dropped_total[1h])) > bool 0",
       "module": "metrics",
       "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-shipping-dropped.md",
       "service": null,
@@ -162,6 +162,10 @@
     "AYE_IMAGE_UPDATES_GHCR_TOKEN",
     "AYE_MCP_GRAFANA_SERVER_TOKEN",
     "AYE_MCP_SESSION_KEY",
+    "AYE_METRICS_INGEST_TOKEN",
+    "AYE_METRICS_MIRROR_TOKEN",
+    "AYE_METRICS_REPORT_TOKEN",
+    "AYE_METRICS_WRITE_TOKEN",
     "AYE_OBJECTSTORE_ACCESS_KEY_ID",
     "AYE_OBJECTSTORE_ADMIN_TOKEN",
     "AYE_OBJECTSTORE_RPC_SECRET",

@@ -256,6 +256,9 @@ all:
     service_vmalert:
       hosts:
         central: {}
+    service_vmauth:
+      hosts:
+        central: {}
     service_vulns:
       hosts:
         edge: {}

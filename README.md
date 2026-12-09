@@ -227,7 +227,7 @@ Ports bind to `127.0.0.1` unless the manifest exposes them on an explicit addres
 
 | Module | Status | What it runs |
 |---|---|---|
-| `metrics` | stable | VictoriaMetrics single-node and vmagent; `role: agent` ships to a central host over remote_write; `backup: true` archives a snapshot of the store every day and opens the newest archive in a scratch VictoriaMetrics every week to prove it restores; a store budget (disk, active series) with a forecast of the size at full retention, and a drop list for high-cardinality series |
+| `metrics` | stable | VictoriaMetrics single-node and vmagent; `role: agent` ships to a central host over remote_write; `backup: true` archives a snapshot of the store every day and opens the newest archive in a scratch VictoriaMetrics every week to prove it restores; a store budget (disk, active series) with a forecast of the size at full retention, and a drop list for high-cardinality series; `ingest_auth` puts vmauth with write-only tokens per role in front of the store, and `mirror` ships to a second store through its own queue |
 | `logs` | stable | Loki and Alloy; Alloy ships the containers of the compose projects declared for its host, optionally journald, to a central Loki |
 | `node` | stable | node-exporter, plus textfile collectors for laptop battery capacity, status and AC, and for a pending reboot, and the record `aye deploy` leaves of each deploy, drawn as annotations on the Hosts dashboard; `host-down` leaves out a host the manifest marks [`volatile`](docs/manifest.md#volatile-hosts-and-maintenance-windows), which warns only after a day away, and a host's declared maintenance windows hold its alerts back |
 | `containers` | stable | cAdvisor |

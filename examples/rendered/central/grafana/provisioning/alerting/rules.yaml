@@ -2005,12 +2005,12 @@ groups:
       __dashboardUid__: ayeops-health
       __panelId__: '12'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-shipping-backlog.md
-      summary: vmagent on {{ .Labels.host }} holds more than 30 minutes of its samples or half its queue room unshipped
+      summary: vmagent on {{ .Labels.host }} holds more than 30 minutes of its samples or half its queue room unshipped for target {{ .Labels.url }} (1 is remote_write, 2 the mirror)
     condition: C
     data:
     - datasourceUid: victoriametrics
       model:
-        expr: ((sum by (host, project, group) (vmagent_remotewrite_pending_data_bytes) > bool 1800 * sum by (host, project, group) (rate(vmagent_remotewrite_block_size_bytes_sum[1h]))) + (sum by (host, project, group) (vmagent_remotewrite_pending_data_bytes) > bool sum by (host, project, group) (vm_persistentqueue_free_disk_space_bytes))) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * ((sum by (host, project, group) (vmagent_remotewrite_pending_data_bytes) > bool 1800 * sum by (host, project, group) (rate(vmagent_remotewrite_block_size_bytes_sum[1h]))) + (sum by (host, project, group) (vmagent_remotewrite_pending_data_bytes) > bool sum by (host, project, group) (vm_persistentqueue_free_disk_space_bytes)))
+        expr: ((sum by (host, project, group, url) (vmagent_remotewrite_pending_data_bytes) > bool on (host, project, group) group_left 1800 * sum by (host, project, group) (rate(vmagent_remotewrite_block_size_bytes_sum[1h]))) + (sum by (host, project, group, url) (vmagent_remotewrite_pending_data_bytes) > bool sum by (host, project, group, url) (label_replace(vm_persistentqueue_free_disk_space_bytes, "url", "$$1", "name", "(.*)")))) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * ((sum by (host, project, group, url) (vmagent_remotewrite_pending_data_bytes) > bool on (host, project, group) group_left 1800 * sum by (host, project, group) (rate(vmagent_remotewrite_block_size_bytes_sum[1h]))) + (sum by (host, project, group, url) (vmagent_remotewrite_pending_data_bytes) > bool sum by (host, project, group, url) (label_replace(vm_persistentqueue_free_disk_space_bytes, "url", "$$1", "name", "(.*)"))))
         instant: true
         refId: A
       refId: A
@@ -2044,12 +2044,12 @@ groups:
       __dashboardUid__: ayeops-health
       __panelId__: '12'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-shipping-dropped.md
-      summary: 'vmagent on {{ .Labels.host }} dropped metrics: its full queue discarded the oldest, or storage rejected a block'
+      summary: 'vmagent on {{ .Labels.host }} dropped metrics for target {{ .Labels.url }} (1 is remote_write, 2 the mirror): its full queue discarded the oldest, or the store rejected a block'
     condition: C
     data:
     - datasourceUid: victoriametrics
       model:
-        expr: (sum by (host, project, group) (increase(vm_persistentqueue_blocks_dropped_total[1h])) + sum by (host, project, group) (increase(vmagent_remotewrite_packets_dropped_total[1h])) > bool 0) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (sum by (host, project, group) (increase(vm_persistentqueue_blocks_dropped_total[1h])) + sum by (host, project, group) (increase(vmagent_remotewrite_packets_dropped_total[1h])) > bool 0)
+        expr: (sum by (host, project, group, url) (label_replace(increase(vm_persistentqueue_blocks_dropped_total[1h]), "url", "$$1", "name", "(.*)")) + sum by (host, project, group, url) (increase(vmagent_remotewrite_packets_dropped_total[1h])) > bool 0) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (sum by (host, project, group, url) (label_replace(increase(vm_persistentqueue_blocks_dropped_total[1h]), "url", "$$1", "name", "(.*)")) + sum by (host, project, group, url) (increase(vmagent_remotewrite_packets_dropped_total[1h])) > bool 0)
         instant: true
         refId: A
       refId: A
