@@ -285,6 +285,191 @@
         "type": "prometheus",
         "uid": "victoriametrics"
       },
+      "description": "Money downtime cost in the range, by how it is known: measured from the value_query of a service, or estimated from its monthly_revenue. Services with neither count in tier weights only. Only downtime incidents cost money; overlapping incidents of one service count their shared minutes once.",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 25
+      },
+      "id": 38,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum by (basis) (increase(ayeops_incident_cost_total[$__range]))",
+          "instant": true,
+          "legendFormat": "{{basis}}",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Downtime cost in range",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": "Money downtime cost per week and service, in the currency of the cost figures of the manifest.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "stacking": {
+              "mode": "normal"
+            }
+          },
+          "decimals": 2,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 18,
+        "x": 6,
+        "y": 25
+      },
+      "id": 39,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum by (service, basis) (increase(ayeops_incident_cost_total[1w]))",
+          "interval": "1w",
+          "legendFormat": "{{service}} ({{basis}})",
+          "refId": "A"
+        }
+      ],
+      "title": "Downtime cost per week",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": "Per service: how a minute down is priced (measured, estimated or tier only), the money its downtime cost in the range, the incidents that got a price and the mean per incident. Every incident's own figure is in the journal: the cost field of its record, and for measured money its line in costs.jsonl.",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 33
+      },
+      "id": 40,
+      "options": {
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "max by (service, basis) (ayeops_service_cost_basis)",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum by (service, basis) (increase(ayeops_incident_cost_total[$__range]))",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum by (service, basis) (increase(ayeops_incident_priced_total[$__range]))",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum by (service, basis) (increase(ayeops_incident_cost_total[$__range])) / sum by (service, basis) (increase(ayeops_incident_priced_total[$__range]))",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "D"
+        }
+      ],
+      "title": "Downtime cost per service",
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value #A": true
+            },
+            "indexByName": {
+              "Value #B": 2,
+              "Value #C": 3,
+              "Value #D": 4,
+              "basis": 1,
+              "service": 0
+            },
+            "renameByName": {
+              "Value #B": "Cost in range",
+              "Value #C": "Priced incidents",
+              "Value #D": "Cost per incident",
+              "basis": "Priced as",
+              "service": "Service"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
       "description": "Minutes the modules of a host spent inside its host alerts (host-down, the node target down), as downtime and as degraded minutes. Not weighted and not part of the downtime above, which counts manifest services only.",
       "fieldConfig": {
         "defaults": {
@@ -296,7 +481,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 25
+        "y": 41
       },
       "id": 24,
       "options": {
@@ -325,7 +510,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 33
+        "y": 49
       },
       "id": 5,
       "panels": [],
@@ -347,7 +532,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 34
+        "y": 50
       },
       "id": 6,
       "options": {
@@ -385,7 +570,7 @@
         "h": 4,
         "w": 4,
         "x": 8,
-        "y": 34
+        "y": 50
       },
       "id": 7,
       "options": {},
@@ -418,7 +603,7 @@
         "h": 4,
         "w": 12,
         "x": 12,
-        "y": 34
+        "y": 50
       },
       "id": 8,
       "options": {},
@@ -455,7 +640,7 @@
         "h": 4,
         "w": 4,
         "x": 8,
-        "y": 38
+        "y": 54
       },
       "id": 9,
       "options": {},
@@ -490,7 +675,7 @@
         "h": 4,
         "w": 12,
         "x": 12,
-        "y": 38
+        "y": 54
       },
       "id": 10,
       "options": {
@@ -519,7 +704,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 42
+        "y": 58
       },
       "id": 11,
       "panels": [],
@@ -542,7 +727,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 43
+        "y": 59
       },
       "id": 12,
       "options": {},
@@ -577,7 +762,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 47
+        "y": 63
       },
       "id": 13,
       "options": {},
@@ -612,7 +797,7 @@
         "h": 8,
         "w": 12,
         "x": 4,
-        "y": 43
+        "y": 59
       },
       "id": 14,
       "options": {
@@ -651,7 +836,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 43
+        "y": 59
       },
       "id": 19,
       "options": {
@@ -680,7 +865,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 51
+        "y": 67
       },
       "id": 33,
       "panels": [],
@@ -703,7 +888,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 52
+        "y": 68
       },
       "id": 34,
       "options": {},
@@ -739,7 +924,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 56
+        "y": 72
       },
       "id": 35,
       "options": {},
@@ -775,7 +960,7 @@
         "h": 8,
         "w": 12,
         "x": 4,
-        "y": 52
+        "y": 68
       },
       "id": 36,
       "options": {
@@ -814,7 +999,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 52
+        "y": 68
       },
       "id": 37,
       "options": {
@@ -843,7 +1028,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 60
+        "y": 76
       },
       "id": 15,
       "panels": [],
@@ -865,7 +1050,7 @@
         "h": 4,
         "w": 8,
         "x": 0,
-        "y": 61
+        "y": 77
       },
       "id": 16,
       "options": {},
@@ -901,7 +1086,7 @@
         "h": 4,
         "w": 8,
         "x": 8,
-        "y": 61
+        "y": 77
       },
       "id": 17,
       "options": {},
@@ -936,7 +1121,7 @@
         "h": 4,
         "w": 8,
         "x": 16,
-        "y": 61
+        "y": 77
       },
       "id": 18,
       "options": {},
@@ -962,7 +1147,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 65
+        "y": 81
       },
       "id": 25,
       "panels": [],
@@ -987,7 +1172,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 66
+        "y": 82
       },
       "id": 26,
       "options": {},
@@ -1025,7 +1210,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 70
+        "y": 86
       },
       "id": 27,
       "options": {},
@@ -1063,7 +1248,7 @@
         "h": 8,
         "w": 10,
         "x": 6,
-        "y": 66
+        "y": 82
       },
       "id": 28,
       "options": {
@@ -1102,7 +1287,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 66
+        "y": 82
       },
       "id": 29,
       "options": {
@@ -1141,7 +1326,7 @@
         "h": 6,
         "w": 12,
         "x": 0,
-        "y": 74
+        "y": 90
       },
       "id": 30,
       "options": {
@@ -1180,7 +1365,7 @@
         "h": 6,
         "w": 6,
         "x": 12,
-        "y": 74
+        "y": 90
       },
       "id": 31,
       "options": {},
@@ -1216,7 +1401,7 @@
         "h": 6,
         "w": 6,
         "x": 18,
-        "y": 74
+        "y": 90
       },
       "id": 32,
       "options": {},

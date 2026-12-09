@@ -1992,6 +1992,7 @@
         "ayeops_incident_downtime_minutes_total",
         "ayeops_incident_degraded_minutes_total",
         "ayeops_incident_lost_requests_total",
+        "ayeops_incident_cost_total",
         "ayeops_incident_affected_module_minutes_total",
         "ayeops_incident_acknowledge_seconds",
         "ayeops_incidents_step_success",

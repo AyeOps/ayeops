@@ -45,6 +45,17 @@ WEEKS = 4
 SUCCESS_CODES = "[123].."
 TOKEN = re.compile(r"[\x21-\x7e]+")
 USER_AGENT = "ayeops-incidents"
+WEEK = 7 * DAY
+MONTH_SECONDS = 365.25 / 12 * DAY
+TRAFFIC_SECONDS = WEEKS * WEEK
+COMEBACK = 2 * 3600
+SCRAPE_LAG = 60
+VALUE_STEP = 60
+ESTIMATED = "estimated"
+MEASURED = "measured"
+TIER_ONLY = "tier only"
+WAITING = "measured two hours after the end, in costs.jsonl"
+UNMEASURED = "no VictoriaMetrics to measure it"
 
 Fetch = Callable[[str, float], tuple[int, bytes]]
 Clock = Callable[[], float]
@@ -64,6 +75,16 @@ class Routes:
     host: str
     routes: tuple[str, ...]
     scrape_seconds: float
+
+
+@dataclass(frozen=True)
+class Cost:
+    monthly_revenue: float = 0.0
+    value_query: str = ""
+
+    @property
+    def basis(self) -> str:
+        return MEASURED if self.value_query else ESTIMATED
 
 
 @dataclass(frozen=True)
@@ -109,6 +130,7 @@ class Config:
     backfill_days: float = 30
     timeout_seconds: float = 20
     oncall: str = ""
+    costs: Mapping[str, Cost] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -180,6 +202,7 @@ class Tracker:
     recent: dict[int, int] = field(default_factory=dict)
     open: dict[str, Incident] = field(default_factory=dict)
     peaks: dict[str, float] = field(default_factory=dict)
+    pending: list[dict[str, Any]] = field(default_factory=list)
 
     def to_state(self) -> dict[str, Any]:
         return {
@@ -188,6 +211,7 @@ class Tracker:
             "recent": {str(key): value for key, value in sorted(self.recent.items())},
             "open": {key: incident.to_state() for key, incident in sorted(self.open.items())},
             "peaks": dict(sorted(self.peaks.items())),
+            "pending": [dict(entry) for entry in self.pending],
         }
 
     @classmethod
@@ -200,6 +224,7 @@ class Tracker:
                 for key, value in (data.get("open") or {}).items()
             },
             peaks={str(key): float(value) for key, value in (data.get("peaks") or {}).items()},
+            pending=[dict(entry) for entry in data.get("pending") or []],
         )
 
     def apply(self, transition: Transition) -> Incident | None:
@@ -540,6 +565,7 @@ def record_of(incident: Incident, config: Config) -> dict[str, Any]:
         **ack_fields(incident, config),
         "lost_requests": None,
         "requests": {},
+        "cost": {},
         "labels": dict(sorted(incident.labels.items())),
         "timeline": list(incident.timeline),
         "source": SOURCE,
@@ -554,7 +580,17 @@ def median(values: Sequence[float]) -> float:
     return (ordered[middle - 1] + ordered[middle]) / 2
 
 
-def requests_query(wanted: Mapping[str, Sequence[Routes]], seconds: int) -> str:
+def request_windows(seconds: int, traffic: bool) -> list[tuple[str, str]]:
+    windows = [(f"[{seconds}s]", "0")]
+    windows += [(f"[{seconds}s] offset {week}w", str(week)) for week in range(1, WEEKS + 1)]
+    if traffic:
+        windows.append((f"[{WEEKS}w] offset {seconds}s", "traffic"))
+    return windows
+
+
+def requests_query(
+    wanted: Mapping[str, Sequence[Routes]], seconds: int, traffic: frozenset[str] = frozenset()
+) -> str:
     parts = []
     for service, entries in sorted(wanted.items()):
         for entry in entries:
@@ -563,10 +599,9 @@ def requests_query(wanted: Mapping[str, Sequence[Routes]], seconds: int) -> str:
                 f"traefik_service_requests_total{{host={json.dumps(entry.host)},"
                 f'service=~"{names}",code=~"{SUCCESS_CODES}"}}'
             )
-            for week in range(WEEKS + 1):
-                shift = f" offset {week}w" if week else ""
+            for window, week in request_windows(seconds, service in traffic):
                 parts.append(
-                    f"label_set(sum(increase({selector}[{seconds}s]{shift})), "
+                    f"label_set(sum(increase({selector}{window})), "
                     f'"aye_week", "{week}", "aye_service", {json.dumps(service)}, '
                     f'"aye_host", {json.dumps(entry.host)})'
                 )
@@ -615,7 +650,9 @@ def lost_of(
             measured[name] = entries
     if not measured:
         return result
-    url = query_url(config.victoriametrics, requests_query(measured, round(duration)), end)
+    traffic = frozenset(name for name in measured if name in revenue_services(config))
+    expr = requests_query(measured, round(duration), traffic)
+    url = query_url(config.victoriametrics, expr, end)
     try:
         status, body = query(url, config.timeout_seconds)
         if status != 200:
@@ -627,12 +664,16 @@ def lost_of(
             result[name] = {"lost": None, "reason": "query failed"}
         return result
     weeks: dict[str, dict[int, float]] = {name: {} for name in measured}
+    seen: dict[str, float] = {}
     for labels, value in vector:
         name = labels.get("aye_service", "")
         if name not in weeks:
             continue
-        week = int(labels.get("aye_week") or 0)
-        weeks[name][week] = weeks[name].get(week, 0.0) + value
+        week = labels.get("aye_week") or "0"
+        if week == "traffic":
+            seen[name] = seen.get(name, 0.0) + value
+        else:
+            weeks[name][int(week)] = weeks[name].get(int(week), 0.0) + value
     for name, values in weeks.items():
         baseline = [values[week] for week in range(1, WEEKS + 1) if week in values]
         if not baseline:
@@ -646,7 +687,13 @@ def lost_of(
             "lost": max(0, round(expected - served)),
             "weeks": len(baseline),
         }
+        if name in traffic:
+            result[name]["traffic"] = round(seen.get(name, 0.0), 1)
     return result
+
+
+def revenue_services(config: Config) -> frozenset[str]:
+    return frozenset(name for name, cost in config.costs.items() if not cost.value_query)
 
 
 def total_lost(requests: Mapping[str, Mapping[str, Any]]) -> int | None:
@@ -665,16 +712,168 @@ def lost_samples(records: Sequence[Mapping[str, Any]], config: Config) -> dict[s
         for name, entry in requests.items():
             if isinstance(entry, Mapping) and entry.get("lost") is not None:
                 spans.setdefault(str(name), []).append((start, end, float(entry["lost"])))
-    totals = {}
-    for name, items in spans.items():
-        total = 0.0
-        reach = float("-inf")
-        for start, end, lost in sorted(items):
-            fresh = max(0.0, end - max(start, reach))
-            total += lost * fresh / (end - start)
-            reach = max(reach, end)
-        totals[name] = total
-    return totals
+    return {name: shared_total(items) for name, items in spans.items()}
+
+
+def shared_total(items: Iterable[tuple[float, float, float]]) -> float:
+    total = 0.0
+    reach = float("-inf")
+    for start, end, amount in sorted(items):
+        fresh = max(0.0, end - max(start, reach))
+        total += amount * fresh / (end - start)
+        reach = max(reach, end)
+    return total
+
+
+def estimated(cost: Cost, seconds: float, requests: Any) -> dict[str, Any]:
+    entry = requests if isinstance(requests, Mapping) else {}
+    lost, traffic = entry.get("lost"), entry.get("traffic")
+    if lost is not None and traffic:
+        money = cost.monthly_revenue * TRAFFIC_SECONDS / MONTH_SECONDS * lost / traffic
+        return {"basis": ESTIMATED, "money": round(money, 2), "by": "requests"}
+    money = cost.monthly_revenue * seconds / MONTH_SECONDS
+    return {"basis": ESTIMATED, "money": round(money, 2), "by": "minutes"}
+
+
+def cost_of(record: Mapping[str, Any], config: Config, measurable: bool) -> dict[str, Any]:
+    if not record["downtime"]:
+        return {}
+    found: dict[str, Any] = {}
+    for name in record["services"]:
+        cost = config.costs.get(name)
+        if cost is None:
+            continue
+        if cost.value_query:
+            reason = WAITING if measurable else UNMEASURED
+            found[name] = {"basis": MEASURED, "money": None, "reason": reason}
+        else:
+            seconds = float(record["duration_seconds"])
+            found[name] = estimated(cost, seconds, record["requests"].get(name))
+    return found
+
+
+def pending_of(record: Mapping[str, Any], config: Config) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": record["id"],
+            "service": name,
+            "query": config.costs[name].value_query,
+            "start_ts": record["start_ts"],
+            "end_ts": record["end_ts"],
+        }
+        for name, entry in record["cost"].items()
+        if entry.get("reason") == WAITING
+    ]
+
+
+def value_query(expr: str, seconds: int) -> str:
+    parts = []
+    for week in range(WEEKS + 1):
+        shift = week * WEEK
+        spans = (("during", seconds, shift + COMEBACK), ("after", COMEBACK, shift))
+        for span, length, offset in spans:
+            moved = f" offset {offset}s" if offset else ""
+            parts.append(
+                f"label_set(sum(sum_over_time(({expr})[{length}s:{VALUE_STEP}s]{moved})), "
+                f'"aye_week", "{week}", "aye_span", "{span}")'
+            )
+    return " or ".join(parts)
+
+
+def loss_of(vector: Sequence[tuple[Mapping[str, str], float]]) -> dict[str, Any]:
+    spans: dict[str, dict[int, float]] = {"during": {}, "after": {}}
+    for labels, value in vector:
+        weeks = spans.get(labels.get("aye_span", ""))
+        if weeks is not None:
+            week = int(labels.get("aye_week") or 0)
+            weeks[week] = weeks.get(week, 0.0) + value
+    during, after = spans["during"], spans["after"]
+    baseline = [during[week] for week in range(1, WEEKS + 1) if week in during]
+    if not baseline:
+        return {"money": None, "reason": "no baseline"}
+    expected = median(baseline)
+    earned = during.get(0, 0.0)
+    usual = [after[week] for week in range(1, WEEKS + 1) if week in after]
+    comeback = max(0.0, after.get(0, 0.0) - median(usual)) if usual else 0.0
+    return {
+        "earned": round(earned, 2),
+        "expected": round(expected, 2),
+        "comeback": round(comeback, 2),
+        "money": round(max(0.0, expected - earned - comeback), 2),
+        "weeks": len(baseline),
+    }
+
+
+def value_of(entry: Mapping[str, Any], config: Config, query: Fetch) -> dict[str, Any]:
+    start, end = float(entry["start_ts"]), float(entry["end_ts"])
+    line = {
+        "schema": SCHEMA,
+        "id": str(entry["id"]),
+        "service": str(entry["service"]),
+        "basis": MEASURED,
+        "start_ts": start,
+        "end_ts": end,
+    }
+    if end - start < VALUE_STEP:
+        return {**line, "money": None, "reason": "shorter than one minute"}
+    expr = value_query(str(entry["query"]), round(end - start))
+    url = query_url(config.victoriametrics, expr, end + COMEBACK)
+    try:
+        status, body = query(url, config.timeout_seconds)
+        if status != 200:
+            raise ReadError(f"HTTP {status}")
+        vector = parse_vector(body)
+    except Exception as error:
+        log_json({"event": "value_failed", "error": f"{type(error).__name__}: {error}"})
+        return {**line, "money": None, "reason": "query failed"}
+    return {**line, **loss_of(vector)}
+
+
+def is_due(entry: Mapping[str, Any], now: float) -> bool:
+    return float(entry["end_ts"]) + COMEBACK + SCRAPE_LAG <= now
+
+
+def cost_samples(
+    records: Sequence[Mapping[str, Any]], lines: Sequence[Mapping[str, Any]], config: Config
+) -> list[Sample]:
+    spans: dict[tuple[str, str], list[tuple[float, float, float]]] = {
+        (name, cost.basis): [] for name, cost in config.costs.items()
+    }
+    priced: dict[tuple[str, str], int] = dict.fromkeys(spans, 0)
+    found: list[tuple[str, str, float, float, Any]] = []
+    for record in records:
+        cost = record.get("cost")
+        if not isinstance(cost, Mapping):
+            continue
+        start, end = float(record.get("start_ts") or 0), float(record.get("end_ts") or 0)
+        for name, entry in cost.items():
+            if isinstance(entry, Mapping):
+                found.append((str(name), str(entry.get("basis")), start, end, entry.get("money")))
+    taken: set[tuple[str, str]] = set()
+    for line in lines:
+        key = (str(line.get("id")), str(line.get("service")))
+        if key in taken:
+            continue
+        taken.add(key)
+        start, end = float(line.get("start_ts") or 0), float(line.get("end_ts") or 0)
+        found.append((key[1], MEASURED, start, end, line.get("money")))
+    for name, basis, start, end, money in found:
+        if money is None:
+            continue
+        priced[(name, basis)] = priced.get((name, basis), 0) + 1
+        items = spans.setdefault((name, basis), [])
+        if end > start:
+            items.append((start, end, float(money)))
+    samples: list[Sample] = []
+    for (name, basis), items in sorted(spans.items()):
+        level = config.services.get(name, DEFAULT_CRITICALITY)
+        pair = label_pairs(service=name, criticality=level, basis=basis)
+        samples.append(("ayeops_incident_cost_total", pair, round(shared_total(items), 2)))
+        samples.append(("ayeops_incident_priced_total", pair, priced[(name, basis)]))
+    for name in sorted(config.services):
+        basis = config.costs[name].basis if name in config.costs else TIER_ONLY
+        samples.append(("ayeops_service_cost_basis", label_pairs(service=name, basis=basis), 1))
+    return samples
 
 
 class Journal:
@@ -889,6 +1088,9 @@ COUNTERS = frozenset(
         "ayeops_incidents_transitions_total",
         "ayeops_incidents_unacknowledged_total",
         "ayeops_incidents_ack_reads_total",
+        "ayeops_incident_cost_total",
+        "ayeops_incident_priced_total",
+        "ayeops_incidents_value_queries_total",
     }
 )
 HISTOGRAMS = {"ayeops_incident_restore_seconds", "ayeops_incident_acknowledge_seconds"}
@@ -897,6 +1099,7 @@ PEAKED = {
     "ayeops_incident_degraded_minutes_total": "degraded/",
     "ayeops_incident_lost_requests_total": "lost/",
     "ayeops_incident_affected_module_minutes_total": "affected/",
+    "ayeops_incident_cost_total": "cost/",
 }
 
 
@@ -904,6 +1107,8 @@ def peak_key(name: str, pairs: tuple[tuple[str, str], ...]) -> str:
     labels = dict(pairs)
     if "module" in labels:
         return f"{PEAKED[name]}{labels.get('kind', '')}/{labels['module']}"
+    if "basis" in labels:
+        return f"{PEAKED[name]}{labels['basis']}/{labels['service']}"
     return PEAKED[name] + labels.get("service", "")
 
 
@@ -950,11 +1155,14 @@ class Agent:
         self.acks = acks if config.oncall else None
         self.clock = clock
         self.queries = {"ok": 0, "error": 0}
+        self.value_queries = {"ok": 0, "error": 0}
         self.ack_reads = {"ok": 0, "error": 0}
         self.steps = (*STEPS, ACK_STEP) if self.acks is not None else STEPS
         self.journal = Journal(config.state_dir / "incidents.jsonl")
+        self.cost_journal = Journal(config.state_dir / "costs.jsonl")
         self.state_path = config.state_dir / "state.json"
         self.records = self.journal.load()
+        self.costs = self.cost_journal.load()
         self.tracker = self.load_tracker()
         self.peaks = dict(self.tracker.peaks)
         self.success = dict.fromkeys(self.steps, 1)
@@ -992,7 +1200,12 @@ class Agent:
             self.acknowledge([*closed, *(tracker.open.values() if latest else ())], end_ms / 1000)
             with self.lock:
                 tracker.peaks = dict(self.peaks)
-            records = [self.measured(record_of(incident, self.config)) for incident in closed]
+            records = [
+                self.priced(self.measured(record_of(incident, self.config))) for incident in closed
+            ]
+            tracker.pending += [
+                entry for record in records for entry in pending_of(record, self.config)
+            ]
             try:
                 self.journal.append(records)
                 save_json(self.state_path, tracker.to_state())
@@ -1010,7 +1223,42 @@ class Agent:
             closed_total += len(closed)
             if end_ms >= now_ms:
                 break
+        self.settle(self.clock())
         return closed_total
+
+    def measurable(self) -> bool:
+        return self.query is not None and bool(self.config.victoriametrics)
+
+    def priced(self, record: dict[str, Any]) -> dict[str, Any]:
+        record["cost"] = cost_of(record, self.config, self.measurable())
+        return record
+
+    def settle(self, now: float) -> int:
+        with self.lock:
+            tracker = copy.deepcopy(self.tracker)
+            tracker.peaks = dict(self.peaks)
+        ready = [entry for entry in tracker.pending if is_due(entry, now)]
+        if not ready or self.query is None:
+            return 0
+        lines = [value_of(entry, self.config, self.query) for entry in ready]
+        failed = sum(1 for line in lines if line.get("reason") == "query failed")
+        asked = sum(1 for line in lines if line.get("reason") != "shorter than one minute")
+        tracker.pending = [entry for entry in tracker.pending if not is_due(entry, now)]
+        try:
+            self.cost_journal.append(lines)
+            save_json(self.state_path, tracker.to_state())
+        except OSError as error:
+            self.mark("journal", False, error)
+            raise
+        self.mark("journal", True)
+        for line in lines:
+            log_json({"event": "cost_measured", **{k: line[k] for k in COST_LOG_KEYS}})
+        with self.lock:
+            self.tracker = tracker
+            self.costs.extend(lines)
+            self.value_queries["error"] += failed
+            self.value_queries["ok"] += asked - failed
+        return len(lines)
 
     def acknowledge(self, incidents: Sequence[Incident], upto: float) -> None:
         if self.acks is None:
@@ -1080,12 +1328,16 @@ class Agent:
     def samples(self) -> list[Sample]:
         with self.lock:
             records = list(self.records)
+            costs = list(self.costs)
+            pending = len(self.tracker.pending)
             open_now = list(self.tracker.open.values())
             last_round = self.last_round
             last_sync = self.last_sync
             transitions = self.transitions
             upto = min(self.clock(), self.tracker.cursor_ms / 1000)
-        samples = self.never_lower(incident_samples(records, open_now, self.config, upto))
+        samples = incident_samples(records, open_now, self.config, upto)
+        samples = self.never_lower(samples + cost_samples(records, costs, self.config))
+        samples.append(("ayeops_incidents_cost_pending", (), pending))
         for step in self.steps:
             samples.append(
                 ("ayeops_incidents_step_success", label_pairs(step=step), self.success[step])
@@ -1096,10 +1348,15 @@ class Agent:
         samples.append(("ayeops_incidents_transitions_total", (), transitions))
         with self.lock:
             queries = sorted(self.queries.items())
+            values = sorted(self.value_queries.items()) if self.config.costs else []
             reads = sorted(self.ack_reads.items()) if self.acks is not None else []
         for result, count in queries:
             samples.append(
                 ("ayeops_incidents_request_queries_total", label_pairs(result=result), count)
+            )
+        for result, count in values:
+            samples.append(
+                ("ayeops_incidents_value_queries_total", label_pairs(result=result), count)
             )
         for result, count in reads:
             samples.append(("ayeops_incidents_ack_reads_total", label_pairs(result=result), count))
@@ -1126,6 +1383,7 @@ class Agent:
 
 
 LOG_KEYS = ("id", "alert", "service", "host", "severity", "start", "end", "duration_seconds")
+COST_LOG_KEYS = ("id", "service", "basis", "money")
 
 
 def parse_hhmm(text: str) -> int:
@@ -1174,6 +1432,25 @@ def parse_routes(text: str) -> dict[str, tuple[Routes, ...]]:
                 raise ValueError(f"service {service!r} has a route that is no Traefik name: {bad}")
             parsed.append(Routes(str(entry["host"]), routes, float(entry["scrape_seconds"])))
         found[str(service)] = tuple(parsed)
+    return found
+
+
+def parse_costs(text: str) -> dict[str, Cost]:
+    raw = json.loads(text or "{}")
+    if not isinstance(raw, dict):
+        raise ValueError("AYE_INCIDENTS_COSTS must be a JSON object")
+    found = {}
+    for name, spec in raw.items():
+        if not isinstance(spec, dict) or len(spec) != 1:
+            raise ValueError(f"service {name!r} needs one of monthly_revenue and value_query")
+        revenue = spec.get("monthly_revenue")
+        query = spec.get("value_query")
+        if isinstance(query, str) and query:
+            found[str(name)] = Cost(value_query=query)
+        elif isinstance(revenue, int | float) and not isinstance(revenue, bool) and revenue > 0:
+            found[str(name)] = Cost(monthly_revenue=float(revenue))
+        else:
+            raise ValueError(f"service {name!r} has no usable cost: {spec!r}")
     return found
 
 
@@ -1226,6 +1503,7 @@ def config_from(env: Mapping[str, str]) -> Config:
         refresh_seconds=float(env.get("AYE_INCIDENTS_REFRESH_SECONDS", "60")),
         backfill_days=float(env.get("AYE_INCIDENTS_BACKFILL_DAYS", "30")),
         oncall=env.get("AYE_INCIDENTS_ONCALL", ""),
+        costs=parse_costs(env.get("AYE_INCIDENTS_COSTS", "{}")),
     )
 
 
@@ -1326,6 +1604,8 @@ def main() -> None:
             "open": len(agent.tracker.open),
             "cursor": iso(agent.tracker.cursor_ms / 1000),
             "services": len(config.services),
+            "costs": len(config.costs),
+            "pending": len(agent.tracker.pending),
         }
     )
     threading.Thread(target=run_forever, args=(agent,), daemon=True).start()
