@@ -322,10 +322,10 @@ def test_warnings_never_start_a_run(tmp_path: Path) -> None:
 
 def test_a_drill_never_starts_a_run_even_when_it_pages(tmp_path: Path) -> None:
     h = Harness(tmp_path)
-    drill = {"name": "Alert drill, nothing is broken", "drill": "true"}
-    h.engine.on_webhook(
-        payload(grafana_alert(**drill), grafana_alert("beef", "firing", "page", **drill))
-    )
+    name = "Alert drill, nothing is broken"
+    critical = grafana_alert(name=name, drill="true")
+    page = grafana_alert("beef", severity="page", name=name, drill="true")
+    h.engine.on_webhook(payload(critical, page))
     assert h.lines() == []
     assert h.model_calls() == []
     h.engine.on_webhook(payload(grafana_alert("cafe", drill="false")))

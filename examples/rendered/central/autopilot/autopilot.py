@@ -2042,7 +2042,7 @@ class Engine:
         for status, alert in alerts_from(payload):
             if status == "resolved":
                 self.resolve(alert, now)
-            elif alert.severity in TRIGGER_SEVERITIES:
+            elif alert.severity in TRIGGER_SEVERITIES and alert.labels.get("drill") != "true":
                 self.trigger(alert, now)
         self.gauges(now)
 
