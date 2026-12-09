@@ -157,7 +157,7 @@ def test_a_built_in_dump_counts_as_a_job(data: dict[str, Any]) -> None:
     edge(data)["backups"] = {}
     declared(data)["backup"] = "secrets"
     assert messages(data, "data-backup") == ["no backups job secrets on edge; its jobs: none"]
-    edge(data)["secrets"] = {}
+    edge(data)["secrets"] = {"url": "https://secrets.acme.example"}
     assert messages(data, "data-backup") == []
 
 

@@ -865,7 +865,11 @@ def test_a_failing_command_fails_the_unit_and_reports_the_run(
 
 
 def test_the_built_in_dumps_are_declared_with_their_utc_hour(data: dict[str, Any]) -> None:
-    settings = {"secrets": {"backup_hour": 5}, "errors": {"backup_hour": 4}, "node": {}}
+    settings = {
+        "secrets": {"url": "https://secrets.acme.example", "backup_hour": 5},
+        "errors": {"backup_hour": 4},
+        "node": {},
+    }
     found = builtin_jobs(settings)
     assert found == [
         Job("errors", "0 4 * * *", "UTC", "2h", module="errors", service="glitchtip-backup"),

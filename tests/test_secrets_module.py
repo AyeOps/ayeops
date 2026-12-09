@@ -11,10 +11,19 @@ from typing import Any
 import pytest
 import yaml
 
+from ayeops.permissions import credentials, generated
 from ayeops.registry import MODULES_DIR, Module
 from ayeops.render import grafana_rules, host_compose, host_scrape
 from ayeops.rules import parse_size
-from tests.conftest import WAIT, manifest_from, pinned, render_once, rules_hit, tag_of
+from tests.conftest import (
+    WAIT,
+    example_data,
+    manifest_from,
+    pinned,
+    render_once,
+    rules_hit,
+    tag_of,
+)
 
 URL = "https://secrets.ops.acme.example"
 SERVICES = {"infisical", "infisical-db", "infisical-cache", "infisical-backup"}
@@ -198,6 +207,36 @@ def test_database_and_dumps_live_in_named_volumes_and_the_dump_reaches_node_expo
     assert tree["central/backups/backup_run.sh"] == RUN.read_text(encoding="utf-8")
     declared = compose["services"]["backup-jobs"]["environment"]["AYE_BACKUP_JOBS"]
     assert declared == f"secrets={DAY + 2 * 3600}"
+
+
+def test_the_sops_provider_renders_nothing_and_declares_no_dump_on_a_host_with_backups(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    data["hosts"]["edge"]["modules"]["secrets"] = {"provider": "sops"}
+    manifest = manifest_from(data)
+    plain = host_compose(manifest_from(example_data()), "edge", modules)
+    compose = host_compose(manifest, "edge", modules)
+    assert compose == plain
+    assert not SERVICES & set(compose["services"])
+    assert "AYE_BACKUP_JOBS" in compose["services"]["backup-jobs"]["environment"]
+    assert host_scrape(manifest, "edge", modules) == host_scrape(
+        manifest_from(example_data()), "edge", modules
+    )
+    tree = render_once(manifest, modules)
+    assert "edge/secrets/backup.sh" not in tree
+    assert "AYE_SECRETS_" not in tree["edge/.env.example"]
+    assert generated(manifest, modules, "edge", "secrets") == []
+    assert credentials(manifest, modules, "edge", "secrets") == []
+
+
+def test_only_the_infisical_provider_requires_metrics_node_and_backups(
+    modules: dict[str, Module],
+) -> None:
+    secrets = modules["secrets"]
+    wanted = {"metrics": {}, "node": {}, "backups": {}}
+    assert secrets.required(secrets.settings({"url": URL})) == wanted
+    assert secrets.required(secrets.settings({"provider": "sops"})) == {}
+    assert modules["errors"].required({}) == modules["errors"].requires
 
 
 def test_the_dump_writes_into_the_host_textfile_directory_when_node_has_one(
