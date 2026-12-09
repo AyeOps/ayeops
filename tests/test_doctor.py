@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from functools import cache
@@ -12,7 +13,7 @@ import pytest
 
 from ayeops import doctor as doctor_module
 from ayeops.cli import main
-from ayeops.deploy import HELPER, TIMED_OUT, Result, hostside
+from ayeops.deploy import HELPER, TIMED_OUT, Result, hostside, remote
 from ayeops.doctor import (
     TIMEOUT,
     doctor,
@@ -22,13 +23,18 @@ from ayeops.doctor import (
     host_images,
     parse_facts,
     platforms,
+    pull_words,
+    registry_row,
+    registry_rows,
     required_env,
+    targets,
 )
+from ayeops.logins import Login
 from ayeops.manifest import Manifest, load_manifest
 from ayeops.registry import Module, load_modules
 from ayeops.render import render_tree
 from ayeops.rules import Finding, check_manifest
-from tests.conftest import EXAMPLE, WAIT, example_data, manifest_from, pinned
+from tests.conftest import EXAMPLE, WAIT, example_data, manifest_from, pinned, render_once
 
 NOW = 1_800_000_000.0
 DF_HALF = "/dev/sda1 1000000 500000 500000 50% /"
@@ -1105,3 +1111,217 @@ def test_the_probe_reads_sudo_rs_and_the_first_line_it_rejects(tmp_path: Path) -
     assert "sudoversion" not in found.values
     assert "sudoerror" not in found.values
     assert calls == []
+
+
+TOOL = "ghcr.io/acme/tool:1.4.2"
+PRIVATE = Login("ghcr.io", "AYE_REGISTRY_GHCR_USER", "AYE_REGISTRY_GHCR_TOKEN")
+QUAY = Login("quay.io", "AYE_REGISTRY_QUAY_USER", "AYE_REGISTRY_QUAY_TOKEN")
+PULLS = [(PRIVATE, TOOL), (QUAY, "quay.io/acme/db:2")]
+
+
+def test_parse_facts_keeps_the_first_registry_answer() -> None:
+    parsed = parse_facts("registry ghcr.io 0 {}\nregistry ghcr.io none\nregistry \nend\n")
+    assert parsed.registries == {"ghcr.io": "0 {}"}
+    assert parse_facts("registry quay.io\n").registries == {"quay.io": ""}
+
+
+@pytest.mark.parametrize(
+    ("state", "result", "detail"),
+    [
+        (
+            "step",
+            "fail",
+            f"sudo -n does not allow {HELPER} /opt/ayeops/edge login, run aye host-init again",
+        ),
+        (
+            "none",
+            "warn",
+            "not logged in yet; the next aye deploy logs in with AYE_REGISTRY_GHCR_USER and"
+            " AYE_REGISTRY_GHCR_TOKEN of .env",
+        ),
+        ("unreadable", "warn", "aye cannot read /opt/ayeops/edge/.aye-docker, not checked"),
+        ('0 {"manifests": []}', "ok", f"the deploy's login reads {TOOL}"),
+        ("124", "warn", "the registry did not answer within 10 s"),
+        ("143 Terminated", "warn", "the registry did not answer within 10 s"),
+        ("", "warn", "not checked"),
+        (
+            "1 Error response: unauthorized: authentication required",
+            "fail",
+            "the registry refuses the deploy's login: Error response: unauthorized:"
+            " authentication required; check AYE_REGISTRY_GHCR_TOKEN in .env, then deploy again",
+        ),
+        (
+            "1 Denied: no",
+            "fail",
+            "the registry refuses the deploy's login: Denied: no; check AYE_REGISTRY_GHCR_TOKEN"
+            " in .env, then deploy again",
+        ),
+        (
+            "1 HTTP 403 Forbidden",
+            "fail",
+            "the registry refuses the deploy's login: HTTP 403 Forbidden; check"
+            " AYE_REGISTRY_GHCR_TOKEN in .env, then deploy again",
+        ),
+        ("1 toomanyrequests: later", "warn", f"{TOOL} unreadable: toomanyrequests: later"),
+        ("1", "warn", f"{TOOL} unreadable: exit 1"),
+    ],
+)
+def test_each_registry_gets_a_row_from_the_deploy_login(
+    state: str, result: str, detail: str
+) -> None:
+    found = parse_facts(f"user aye\nregistry ghcr.io {state}\nend\n")
+    row = registry_row(found, (PRIVATE, TOOL), "/opt/ayeops/edge")
+    assert row == ("registry", result, f"ghcr.io: {detail}")
+    nobody = parse_facts("registry ghcr.io unreadable\n")
+    assert registry_row(nobody, (PRIVATE, TOOL), "/d")[2] == (
+        "ghcr.io: the ssh user cannot read /d/.aye-docker, not checked"
+    )
+
+
+def test_registry_rows_check_the_compose_plugin_under_the_deploy_config() -> None:
+    found = parse_facts(
+        "docker Docker version 27.3.1\ncompose 2.29.7\nconfigcompose 2.29.7\n"
+        "registry ghcr.io none\nregistry quay.io 0 {}\nend\n"
+    )
+    assert [row[:2] for row in registry_rows(found, PULLS, "/d")] == [
+        ("registry", "warn"),
+        ("registry", "ok"),
+    ]
+    assert registry_rows(found, [], "/d") == []
+    assert registry_rows(parse_facts("compose 2.29.7\nend\n"), PULLS, "/d") == []
+    lost = parse_facts("docker Docker version 27.3.1\ncompose 2.29.7\nconfigcompose \nend\n")
+    rows = registry_rows(lost, PULLS[:1], "/d")
+    assert rows[0] == (
+        "registry",
+        "fail",
+        "docker compose is not found with DOCKER_CONFIG=/d/.aye-docker, as the pull runs it:"
+        " install the compose plugin system-wide, not in ~/.docker",
+    )
+    assert len(rows) == 2
+    absent = parse_facts("docker Docker version 27.3.1\nconfigcompose \nend\n")
+    assert len(registry_rows(absent, PULLS[:1], "/d")) == 1
+
+
+def test_the_registries_travel_in_the_one_ssh_call() -> None:
+    assert pull_words(PULLS) == f"ghcr.io={TOOL} quay.io=quay.io/acme/db:2"
+    assert pull_words([]) == ""
+    script = doctor_script("/opt/ayeops/edge", "plain", [], pulls=PULLS)
+    assert script.splitlines()[1] == f"G='ghcr.io={TOOL} quay.io=quay.io/acme/db:2'"
+    assert doctor_script("/opt/ayeops/edge", "plain", []).splitlines()[1] == "G=''"
+    command = doctor_command("/opt/ayeops/edge", True, False, [], pulls=PULLS)
+    assert command == remote(doctor_script("/opt/ayeops/edge", "sudo", [], pulls=PULLS), True)
+
+
+def test_targets_check_the_credential_keys_and_the_registries_a_host_pulls_from() -> None:
+    data = example_data()
+    data["registries"] = {"ghcr.io": {"user": PRIVATE.user, "token": PRIVATE.token}}
+    manifest = manifest_from(data)
+    tree = render_once(manifest, load_modules())
+    central, edge = targets(manifest, tree, ["central", "edge"], None, None)
+    first = host_images(tree["central/compose.yaml"])
+    ghcr = next(image for image in first if image.startswith("ghcr.io/"))
+    assert central.pulls == [(PRIVATE, ghcr)]
+    assert {PRIVATE.user, PRIVATE.token} <= set(central.names)
+    assert central.names == sorted(central.names)
+    assert len(central.names) == len(set(central.names))
+    assert edge.pulls[0][0] == PRIVATE
+    plain = targets(example(), example_tree(), ["central"], None, None)[0]
+    assert plain.pulls == []
+    assert not [name for name in plain.names if name.startswith("AYE_REGISTRY_")]
+
+
+def test_a_host_with_a_registry_credential_gets_its_rows(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = example_data()
+    data["registries"] = {"quay.io": {"user": QUAY.user, "token": QUAY.token}}
+    use_manifest(monkeypatch, data)
+    runner = FakeHost(with_lines(facts(configcompose="2.29.7"), "registry quay.io none"))
+    assert doctor(EXAMPLE, ["central"], runner=runner, clock=clock) == 0
+    lines = table(capsys)
+    assert check_of(lines, "central", "registry") == [
+        "warn",
+        "quay.io: not logged in yet; the next aye deploy logs in with AYE_REGISTRY_QUAY_USER"
+        " and AYE_REGISTRY_QUAY_TOKEN of .env",
+    ]
+    script = shlex.split(runner.calls[0][0][2])[2]
+    assert re.search(r"\nG=quay\.io=quay\.io/\S+@sha256:[0-9a-f]{64}\n", script)
+    assert "AYE_REGISTRY_QUAY_TOKEN" in runner.calls[0][0][2]
+
+
+FAKE_REGISTRY_DOCKER = """#!/bin/sh
+echo "${DOCKER_CONFIG:-none} $*" >> "$DOCKER_LOG"
+case "$1" in
+  --version) echo "Docker version 27.3.1, build ce12230" ;;
+  compose)
+    if [ -n "${NO_PLUGIN:-}" ] && [ -n "${DOCKER_CONFIG:-}" ]; then exit 1; fi
+    echo 2.29.7
+    ;;
+  info) echo /var/lib/docker ;;
+  image) exit 1 ;;
+  manifest)
+    case "$3" in
+      quay.io/*) echo "unauthorized: authentication required" >&2; exit 1 ;;
+    esac
+    echo '{"manifests": []}'
+    ;;
+esac
+"""
+
+
+def registry_env(tmp_path: Path, **extra: str) -> tuple[dict[str, str], Path]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    docker = bin_dir / "docker"
+    docker.write_text(FAKE_REGISTRY_DOCKER, encoding="utf-8", newline="\n")
+    docker.chmod(0o755)
+    sudo = bin_dir / "sudo"
+    sudo.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8", newline="\n")
+    sudo.chmod(0o755)
+    names = ("docker", "docker.exe", "sudo", "sudo.exe")
+    kept = [
+        folder
+        for folder in os.environ.get("PATH", "").split(os.pathsep)
+        if folder and not any((Path(folder) / name).exists() for name in names)
+    ]
+    log = tmp_path / "docker.log"
+    path = os.pathsep.join([str(bin_dir), *kept])
+    return {**os.environ, "PATH": path, "DOCKER_LOG": log.as_posix(), **extra}, log
+
+
+def registry_script(target: Path, mode: str, env: dict[str, str]) -> Any:
+    script = doctor_script(target.as_posix(), mode, [], images=[TOOL], pulls=PULLS)
+    done = subprocess.run(
+        ["sh", "-c", script], capture_output=True, text=True, check=False, timeout=60, env=env
+    )
+    assert done.returncode == 0, done.stderr
+    return parse_facts(done.stdout)
+
+
+@needs_sh
+def test_the_script_asks_each_registry_with_the_deploy_login(tmp_path: Path) -> None:
+    env, log = registry_env(tmp_path)
+    target = tmp_path / "edge"
+    target.mkdir()
+    before = registry_script(target, "plain", env)
+    assert before.registries == {"ghcr.io": "none", "quay.io": "none"}
+    assert before.get("configcompose") == "2.29.7"
+    calls = log.read_text("utf-8").splitlines()
+    assert f"none manifest inspect {TOOL}" in calls
+    log.unlink()
+    config = target / ".aye-docker"
+    config.mkdir()
+    (config / "config.json").write_text("{}", encoding="utf-8")
+    after = registry_script(target, "plain", env)
+    assert after.registries == {
+        "ghcr.io": '0 {"manifests": []}',
+        "quay.io": "1 unauthorized: authentication required",
+    }
+    calls = log.read_text("utf-8").splitlines()
+    assert f"{config.as_posix()} manifest inspect {TOOL}" in calls
+    assert f"{config.as_posix()} manifest inspect quay.io/acme/db:2" in calls
+    assert f"none manifest inspect {TOOL}" not in calls
+    helper = registry_script(target, "helper", env)
+    assert helper.registries == {"ghcr.io": "step", "quay.io": "step"}
+    lost_env, _ = registry_env(tmp_path, NO_PLUGIN="1")
+    assert registry_script(target, "plain", lost_env).get("configcompose") == ""
