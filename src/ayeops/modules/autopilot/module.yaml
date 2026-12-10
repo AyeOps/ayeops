@@ -1,0 +1,240 @@
+name: autopilot
+summary: Autopilot level 1 in shadow mode, with a switch to the first slice of level 2. A critical alert from Grafana starts one run per alert fingerprint; plain code collects a dossier from metrics, logs, container state and recent deploys, a model ranks up to three hypotheses with evidence and the action that would test each, and the run is written to a journal. After the incident resolves, the reconciler, the autopilot itself, the incident journal or a person labels which hypothesis matched what fixed it, and the hit rate is exported per incident class and rank. In shadow mode nothing runs and nobody is messaged unless post_verdict is set; mode act lets plain code restart the container of the first hypothesis through the reconciler on the same host, for the classes the manifest allows, within rate limits, while the measured hit rate holds, after a person's confirmation where required, and watches its health.
+requires:
+  grafana: {}
+  metrics: {}
+defaults:
+  runner: api
+  auth: api_key
+  claude_binary: null
+  model: claude-sonnet-5-5
+  escalation_model: claude-opus-5-5
+  critical_services: []
+  lookback_minutes: 60
+  dossier_tokens: 4000
+  run_usd: 0.5
+  run_seconds: 180
+  runs_per_hour: 4
+  day_usd: 3
+  night_usd: 2
+  quiet_hours:
+    start: "23:00"
+    end: "08:00"
+  timezone: UTC
+  post_verdict: false
+  mask: []
+  mask_env: []
+  mode: shadow
+  actions: {}
+  actions_per_hour: 1
+  actions_per_day: 3
+  health_window_seconds: 90
+  confirm_minutes: 10
+  confirm_bot: false
+  confirm_users: []
+  hit_rate_floor: 0.8
+  hit_rate_min_runs: 10
+  resources: {}
+settings_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    runner:
+      enum: [api, claude-code, none]
+    auth:
+      enum: [api_key, subscription]
+    claude_binary:
+      type: [string, "null"]
+      pattern: '^/[A-Za-z0-9._/-]+$'
+    model:
+      type: string
+      pattern: '^claude-[a-z0-9-]{1,60}$'
+    escalation_model:
+      type: string
+      pattern: '^claude-[a-z0-9-]{1,60}$'
+    critical_services:
+      type: array
+      uniqueItems: true
+      items:
+        type: string
+        pattern: '^[a-z0-9][a-z0-9_.-]{0,62}$'
+    lookback_minutes:
+      type: integer
+      minimum: 10
+      maximum: 360
+    dossier_tokens:
+      type: integer
+      minimum: 1000
+      maximum: 8000
+    run_usd:
+      type: number
+      exclusiveMinimum: 0
+      maximum: 5
+    run_seconds:
+      type: integer
+      minimum: 30
+      maximum: 600
+    runs_per_hour:
+      type: integer
+      minimum: 1
+      maximum: 60
+    day_usd:
+      type: number
+      exclusiveMinimum: 0
+    night_usd:
+      type: number
+      exclusiveMinimum: 0
+    quiet_hours:
+      type: [object, "null"]
+      additionalProperties: false
+      required: [start, end]
+      properties:
+        start:
+          type: string
+          pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+        end:
+          type: string
+          pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+    timezone:
+      type: string
+      pattern: '^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$'
+    post_verdict:
+      type: boolean
+    mask:
+      type: array
+      maxItems: 50
+      items:
+        type: string
+        minLength: 1
+        maxLength: 500
+    mask_env:
+      type: array
+      uniqueItems: true
+      maxItems: 50
+      items:
+        type: string
+        pattern: '^[A-Z][A-Z0-9_]{0,79}$'
+    mode:
+      enum: [shadow, act]
+    actions:
+      type: object
+      propertyNames:
+        pattern: '^[a-z][a-z-]{0,40}$'
+      additionalProperties:
+        type: object
+        propertyNames:
+          pattern: '^[a-z][a-z-]{0,40}$'
+        additionalProperties:
+          type: [object, "null"]
+          additionalProperties: false
+          properties:
+            confirm:
+              enum: [always, degraded, never]
+    actions_per_hour:
+      type: integer
+      minimum: 1
+      maximum: 10
+    actions_per_day:
+      type: integer
+      minimum: 1
+      maximum: 50
+    health_window_seconds:
+      type: integer
+      minimum: 30
+      maximum: 900
+    confirm_minutes:
+      type: integer
+      minimum: 1
+      maximum: 60
+    confirm_bot:
+      type: boolean
+    confirm_users:
+      type: array
+      uniqueItems: true
+      items:
+        type: integer
+        minimum: 1
+    hit_rate_floor:
+      type: number
+      minimum: 0.5
+      maximum: 1
+    hit_rate_min_runs:
+      type: integer
+      minimum: 3
+      maximum: 1000
+services:
+  autopilot:
+    description: Takes critical alerts from Grafana, collects a dossier with plain code and asks a model for ranked hypotheses within hard spend caps; in shadow mode it runs no action, in act mode it asks the reconciler of its own host to restart an allowed container, and the journal of every run and action stays in its volume.
+    memory: 128m
+    cpus: 0.25
+    metrics: [ayeops_autopilot_runs_total, ayeops_autopilot_cap_reached, ayeops_autopilot_cost_usd_total, ayeops_autopilot_answer_seconds_sum, ayeops_autopilot_hit_rate, ayeops_autopilot_masked_total, ayeops_autopilot_actions_total, ayeops_autopilot_executor_failures_total]
+    alerts: [target-down, autopilot-failing, autopilot-cap-reached, autopilot-action-unhealthy, autopilot-executor-failing]
+    logs: docker
+    status:
+      internal: an operator tool that diagnoses alerts, users never see it
+alerts:
+  - name: autopilot-failing
+    title: Autopilot runs fail
+    expr: sum by (host, project, group) (increase(ayeops_autopilot_runs_total{status="failed"}[1h])) > bool 0
+    for: 0m
+    severity: warning
+    summary: "An autopilot run on {{ .Labels.host }} failed in the last hour, so a critical alert got no diagnosis"
+    runbook: autopilot-failing
+  - name: autopilot-cap-reached
+    title: Autopilot spend cap reached
+    expr: max by (host, project, group, cap) (ayeops_autopilot_cap_reached) == bool 1
+    for: 0m
+    severity: warning
+    summary: "The {{ .Labels.cap }} cap of the autopilot on {{ .Labels.host }} is reached; critical alerts arrive without a diagnosis until it resets"
+    runbook: autopilot-cap-reached
+  - name: autopilot-action-unhealthy
+    title: Autopilot action did not make the service healthy
+    expr: sum by (host, project, group) (increase(ayeops_autopilot_actions_total{result=~"unhealthy|failed"}[1h])) > bool 0
+    for: 0m
+    severity: warning
+    summary: "An action of the autopilot on {{ .Labels.host }} failed or left its service unhealthy within the health window in the last hour; it tries nothing else, a person is needed"
+    runbook: autopilot-action-unhealthy
+  - name: autopilot-executor-failing
+    title: Autopilot executor refused or unreachable
+    expr: sum by (host, project, group) (increase(ayeops_autopilot_executor_failures_total[1h])) > bool 0
+    for: 0m
+    severity: warning
+    summary: "The reconciler on {{ .Labels.host }} refused an action of the autopilot or could not be reached in the last hour"
+    runbook: autopilot-executor-failing
+dashboards: []
+files:
+  - src: files/autopilot.py
+    dest: autopilot/autopilot.py
+permissions:
+  - issuer: Anthropic
+    credential: API key
+    env: [AYE_AUTOPILOT_API_KEY]
+    when: "settings.auth == 'api_key' and settings.runner != 'none'"
+    grants:
+      - "a plain API key, not an Admin key, in a workspace of its own with a monthly spend limit above the module's day_usd caps"
+  - issuer: Anthropic
+    credential: subscription token from claude setup-token
+    env: [AYE_AUTOPILOT_OAUTH_TOKEN]
+    when: "settings.auth == 'subscription'"
+    grants:
+      - "the long-lived token of a Claude subscription that is fine to spend on diagnoses; used only by claude -p with every tool off"
+  - issuer: Telegram
+    credential: bot token of the oncall bridge's bot
+    env: [AYE_ONCALL_TELEGRAM_TOKEN]
+    when: "settings.post_verdict or settings.mode == 'act'"
+    grants:
+      - "the same bot the oncall module uses; it posts the verdict silently and the reports of actions to the oncall chat and needs nothing more"
+  - issuer: Telegram
+    credential: bot token of a second bot that only the autopilot polls
+    env: [AYE_AUTOPILOT_TELEGRAM_TOKEN]
+    when: "settings.mode == 'act' and settings.confirm_bot"
+    grants:
+      - "a new bot from BotFather for the Confirm buttons of the autopilot; the oncall bridge already polls its own bot and Telegram allows one poller per token. Add it to the oncall chat, or press Start on it when that chat is a private one"
+generated:
+  - env: [AYE_AUTOPILOT_WEBHOOK_SECRET]
+    format: hex
+    bytes: 32
+  - env: [AYE_AUTOPILOT_EXECUTOR_SECRET]
+    format: hex
+    bytes: 32
+    when: "settings.mode == 'act'"

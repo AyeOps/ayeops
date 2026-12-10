@@ -1,0 +1,19 @@
+services:
+  vmalert:
+    image: victoriametrics/vmalert:v1.157.0@sha256:c550cfc345a1f3e130a3c78b3f5a910122448c66b3008d9a29eaa0559e9a23dd
+    command:
+      - "-rule=/etc/vmalert/rules.yml"
+      - "-datasource.url=http://victoriametrics:8428"
+      - "-remoteWrite.url=http://victoriametrics:8428"
+      - {{ ("-evaluationInterval=" ~ settings.evaluation_interval) | tojson }}
+      - "-notifier.blackhole"
+      - "-httpListenAddr=:8880"
+    volumes:
+      - "./delivery/rules.yml:/etc/vmalert/rules.yml:ro"
+    ports: [8880]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8880/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes: {}

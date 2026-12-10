@@ -1,0 +1,25 @@
+services:
+  cloudflare-exporter:
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    command: ["python", "-I", "/app/cloudflare_exporter.py"]
+    user: "65534:65534"
+    environment:
+      AYE_CLOUDFLARE_ANALYTICS_TOKEN: "${AYE_CLOUDFLARE_ANALYTICS_TOKEN:?set AYE_CLOUDFLARE_ANALYTICS_TOKEN}"
+      AYE_CLOUDFLARE_ZONES: {{ settings.zones | join(",") | tojson }}
+      AYE_CLOUDFLARE_ACCOUNTS: {{ settings.accounts | join(",") | tojson }}
+      AYE_CLOUDFLARE_REFRESH_SECONDS: {{ settings.refresh_seconds | string | tojson }}
+      AYE_CLOUDFLARE_WINDOW_SECONDS: {{ settings.window_seconds | string | tojson }}
+      AYE_CLOUDFLARE_LAG_SECONDS: {{ settings.lag_seconds | string | tojson }}
+      AYE_CLOUDFLARE_TOP_HOSTS: {{ settings.top_hosts | string | tojson }}
+      AYE_CLOUDFLARE_TOP_COUNTRIES: {{ settings.top_countries | string | tojson }}
+      AYE_CLOUDFLARE_LIMITS: {{ settings.limits | tojson | tojson }}
+      AYE_CLOUDFLARE_PORT: "9131"
+    volumes:
+      - "./cloudflare/cloudflare_exporter.py:/app/cloudflare_exporter.py:ro"
+    ports: [9131]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:9131/health"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+volumes: {}

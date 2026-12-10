@@ -1,0 +1,47 @@
+ayeops_metrics_store_info: >-
+  not exported by any program: vmagent renames vm_app_version of the victoriametrics job to it
+  and adds the retention and budget labels, by the metric_relabel_configs that
+  metrics/scrape.yaml.j2 renders from the metrics settings
+agentgateway_config_synchronized: >-
+  agentgateway 1.7.0 on 15020/metrics; the hub trial in docs/mcp.md saw it at 1 and at 0 after a
+  CEL error, but no /metrics output was kept, and the metrics.rs of the gateway crate at v1.7.0
+  does not register a name with config in it, so capture agentgateway.txt from a running hub
+cluster_healthy: >-
+  Garage 2.5.0 on its admin port; listed in the Garage monitoring reference, but no /metrics
+  output of a running Garage is captured yet
+loki_discarded_samples_total: >-
+  Loki 3.7.8 on 3100/metrics; defined in pkg/validation/validate.go with a reason label, but no
+  /metrics output of a running Loki is captured yet
+loki_write_dropped_entries_total: >-
+  Alloy 1.21.3, component loki.write; defined in internal/component/common/loki/client/metrics.go
+  with a reason label, but no /metrics output of a running Alloy is captured yet
+nvidia_smi_last_collect_success: >-
+  nvidia_gpu_exporter 1.16.0, a gauge of internal/exporter/exporter.go; the exporter needs a host
+  with an NVIDIA GPU and driver, and no /metrics output of one is captured yet
+nvidia_smi_memory_total_bytes: >-
+  nvidia_gpu_exporter 1.16.0 names it after the nvidia-smi field memory.total [MiB] (the unit
+  becomes _bytes); no /metrics output of a host with an NVIDIA GPU is captured yet
+nvidia_smi_memory_used_bytes: >-
+  nvidia_gpu_exporter 1.16.0 names it after the nvidia-smi field memory.used [MiB] (the unit
+  becomes _bytes); no /metrics output of a host with an NVIDIA GPU is captured yet
+nvidia_smi_temperature_gpu: >-
+  nvidia_gpu_exporter 1.16.0 names it after the nvidia-smi field temperature.gpu; no /metrics
+  output of a host with an NVIDIA GPU is captured yet
+vm_data_size_bytes: >-
+  VictoriaMetrics v1.153.0 single-node on 8428/metrics, one gauge per type label written in
+  app/vmstorage/main.go; no /metrics output of the pinned victoria-metrics image is captured yet
+vm_free_disk_space_bytes: >-
+  VictoriaMetrics v1.153.0 single-node on 8428/metrics, a gauge with the path label written in
+  app/vmstorage/main.go; no /metrics output of the pinned victoria-metrics image is captured yet
+vm_free_disk_space_limit_bytes: >-
+  VictoriaMetrics v1.153.0 single-node on 8428/metrics, the -storage.minFreeDiskSpaceBytes gauge
+  of app/vmstorage/main.go; no /metrics output of the pinned victoria-metrics image is captured yet
+vm_new_timeseries_created_total: >-
+  VictoriaMetrics v1.153.0 single-node on 8428/metrics, a counter written in app/vmstorage/main.go
+  and read by the health dashboard; no /metrics output of the pinned image is captured yet
+vm_rows: >-
+  VictoriaMetrics v1.153.0 single-node on 8428/metrics, one gauge per type label written in
+  app/vmstorage/main.go; no /metrics output of the pinned victoria-metrics image is captured yet
+vm_rows_added_to_storage_total: >-
+  VictoriaMetrics v1.153.0 single-node on 8428/metrics, a counter written in app/vmstorage/main.go;
+  no /metrics output of the pinned victoria-metrics image is captured yet

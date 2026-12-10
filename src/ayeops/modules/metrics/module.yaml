@@ -1,0 +1,323 @@
+name: metrics
+summary: VictoriaMetrics single-node storage and vmagent scraping, with remote_write for light hosts, and an optional daily snapshot backup of the store with a weekly restore test.
+requires: {}
+defaults:
+  role: server
+  retention: 30d
+  scrape_interval: 30s
+  queue_max: 1GB
+  remote_write: null
+  mirror: null
+  ingest_auth: false
+  without_auth: null
+  networks: []
+  expose: []
+  backup: false
+  backup_hour: 2
+  backup_keep_days: 2
+  backup_dir: /var/backups/ayeops/metrics
+  restore_test_days: 7
+  budget: {}
+  drop: []
+  resources: {}
+settings_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    role:
+      enum: [server, agent]
+    retention:
+      type: string
+      pattern: "^[0-9]+[hdwy]$"
+    scrape_interval:
+      type: string
+      pattern: "^[0-9]+[sm]$"
+    queue_max:
+      type: string
+      pattern: "^[0-9]+(KB|MB|GB)$"
+    remote_write:
+      oneOf:
+        - type: "null"
+        - type: object
+          additionalProperties: false
+          required: [host]
+          properties:
+            host:
+              type: string
+        - type: object
+          additionalProperties: false
+          required: [url]
+          dependentRequired:
+            user: [password_env]
+            password_env: [user]
+          not: {required: [token_env, user]}
+          properties:
+            url:
+              type: string
+              pattern: "^https?://[^\\s,]+$"
+            token_env:
+              type: string
+              pattern: "^[A-Z][A-Z0-9_]*$"
+            user:
+              type: string
+              pattern: "^[A-Za-z0-9._@+-]+$"
+            password_env:
+              type: string
+              pattern: "^[A-Z][A-Z0-9_]*$"
+    mirror:
+      oneOf:
+        - type: "null"
+        - type: object
+          additionalProperties: false
+          required: [host]
+          properties:
+            host:
+              type: string
+        - type: object
+          additionalProperties: false
+          required: [url]
+          dependentRequired:
+            user: [password_env]
+            password_env: [user]
+          not: {required: [token_env, user]}
+          properties:
+            url:
+              type: string
+              pattern: "^https?://[^\\s,]+$"
+            token_env:
+              type: string
+              pattern: "^[A-Z][A-Z0-9_]*$"
+            user:
+              type: string
+              pattern: "^[A-Za-z0-9._@+-]+$"
+            password_env:
+              type: string
+              pattern: "^[A-Z][A-Z0-9_]*$"
+    ingest_auth:
+      type: boolean
+    without_auth:
+      oneOf:
+        - type: ["string", "null"]
+          minLength: 1
+        - type: object
+          additionalProperties: false
+          required: [reason]
+          properties:
+            reason:
+              type: string
+              minLength: 1
+            until: true
+    networks:
+      type: array
+      uniqueItems: true
+      items:
+        type: string
+        pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+        not: {const: default}
+    expose:
+      type: array
+      items:
+        enum: [8428, 8429]
+    backup:
+      type: boolean
+    backup_hour:
+      type: integer
+      minimum: 0
+      maximum: 23
+    backup_keep_days:
+      type: integer
+      minimum: 1
+      maximum: 60
+    backup_dir:
+      type: string
+      pattern: '^/[^:\s]*[^/:\s]$'
+    restore_test_days:
+      type: integer
+      minimum: 1
+      maximum: 60
+    budget:
+      type: object
+      additionalProperties: false
+      properties:
+        disk:
+          type: string
+          pattern: "^[1-9][0-9]*(KB|MB|GB|TB)$"
+        series:
+          type: integer
+          minimum: 1
+    drop:
+      type: array
+      uniqueItems: true
+      items:
+        oneOf:
+          - type: string
+            minLength: 1
+          - type: object
+            additionalProperties: false
+            anyOf:
+              - required: [metric]
+              - required: [labels]
+            properties:
+              metric:
+                type: string
+                minLength: 1
+              labels:
+                type: array
+                minItems: 1
+                uniqueItems: true
+                items:
+                  type: string
+                  pattern: "^[a-zA-Z_][a-zA-Z0-9_]*$"
+                  not: {pattern: "^__"}
+services:
+  victoriametrics:
+    description: Stores every metric of the fleet and answers dashboard and alert queries.
+    memory: 1g
+    cpus: 1.0
+    metrics: [vm_rows, vm_data_size_bytes, vm_free_disk_space_bytes, vm_cache_entries, vm_new_timeseries_created_total, vm_http_requests_total]
+    alerts: [target-down, metrics-store-budget, metrics-store-forecast]
+    logs: docker
+    status:
+      internal: storage behind dashboards and alerts, not a user-facing component
+  vmagent:
+    description: Scrapes the exporters of its host and ships samples to storage, buffering on disk while offline.
+    memory: 256m
+    cpus: 0.5
+    metrics: [vmagent_remotewrite_pending_data_bytes, vm_persistentqueue_blocks_dropped_total, vmagent_remotewrite_packets_dropped_total, vm_promscrape_targets]
+    alerts: [target-down, metrics-shipping-backlog, metrics-shipping-dropped]
+    logs: docker
+    status:
+      internal: collection pipeline, failures surface as target-down, host-down and the metrics-shipping alerts
+  vmauth:
+    description: With ingest_auth on, answers the store's port 8428 on the network in front of VictoriaMetrics; writes need the bearer token of their role (agents write remote_write, reports import Prometheus text), queries and health pass without one, deletes, snapshots and admin calls do not pass.
+    memory: 128m
+    cpus: 0.5
+    metrics: [vmauth_user_requests_total, vmauth_unauthorized_user_requests_total, vmauth_http_request_errors_total]
+    alerts: [target-down, metrics-shipping-backlog]
+    logs: docker
+    status:
+      internal: the network door of the metrics store; a failure stops the agents' shipping and surfaces as target-down and metrics-shipping-backlog
+  victoriametrics-backup:
+    description: With backup on, takes a snapshot of the store once a day through its snapshot API, archives it into backup_dir through backups/backup_run.sh under the backup label metrics and deletes the snapshot; once a week opens the newest archive in a scratch VictoriaMetrics and checks that it holds samples of up.
+    memory: 512m
+    cpus: 0.5
+    metrics: [ayeops_backup_last_success_timestamp_seconds, ayeops_backup_last_run_success, ayeops_backup_last_size_bytes, ayeops_backup_restore_test_ok, ayeops_backup_restore_test_deadline_timestamp_seconds]
+    alerts: [backup-missing, backup-failed, metrics-restore-test]
+    logs: docker
+    status:
+      internal: backup of the metrics store; users never see it until a restore needs it
+alerts:
+  - name: target-down
+    title: Scrape target down
+    expr: up == bool 0
+    for: 5m
+    severity: warning
+    summary: "{{ .Labels.job }} on {{ .Labels.host }} does not answer scrapes"
+    runbook: target-down
+    no_data: alerting
+  - name: metrics-shipping-backlog
+    title: vmagent falls behind shipping metrics
+    expr: >-
+      (sum by (host, project, group, url) (vmagent_remotewrite_pending_data_bytes)
+      > bool on (host, project, group) group_left
+      1800 * sum by (host, project, group) (rate(vmagent_remotewrite_block_size_bytes_sum[1h])))
+      + (sum by (host, project, group, url) (vmagent_remotewrite_pending_data_bytes)
+      > bool sum by (host, project, group, url)
+      (label_replace(vm_persistentqueue_free_disk_space_bytes, "url", "$1", "name", "(.*)")))
+    for: 15m
+    severity: warning
+    summary: "vmagent on {{ .Labels.host }} holds more than 30 minutes of its samples or half its queue room unshipped for target {{ .Labels.url }} (1 is remote_write, 2 the mirror)"
+    runbook: metrics-shipping-backlog
+  - name: metrics-shipping-dropped
+    title: vmagent drops metrics
+    expr: >-
+      sum by (host, project, group, url)
+      (label_replace(increase(vm_persistentqueue_blocks_dropped_total[1h]), "url", "$1", "name", "(.*)"))
+      + sum by (host, project, group, url) (increase(vmagent_remotewrite_packets_dropped_total[1h]))
+      > bool 0
+    for: 0m
+    severity: critical
+    summary: "vmagent on {{ .Labels.host }} dropped metrics for target {{ .Labels.url }} (1 is remote_write, 2 the mirror): its full queue discarded the oldest, or the store rejected a block"
+    runbook: metrics-shipping-dropped
+    dashboard: {uid: ayeops-health, panel: 12}
+  - name: metrics-restore-test
+    setting: backup
+    title: Metrics store restore test failed or overdue
+    expr: max by (host, project, group, backup) ((time() > bool ayeops_backup_restore_test_deadline_timestamp_seconds) + ((ayeops_backup_restore_test_ok == bool 0) or (ayeops_backup_restore_test_deadline_timestamp_seconds * 0)))
+    for: 10m
+    severity: warning
+    summary: "The restore test of the metrics store backup on {{ .Labels.host }} failed, or none passed within restore_test_days plus one"
+    runbook: metrics-restore-test
+    no_data: alerting
+  - name: metrics-store-budget
+    setting: budget
+    title: Metrics store over its budget
+    expr: >-
+      label_replace(sum by (host, project, group) (vm_data_size_bytes{job="victoriametrics"})
+      > bool on (host, project, group)
+      max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "budget_disk_bytes")),
+      "budget", "disk", "", "")
+      or label_replace(sum by (host, project, group) (vm_cache_entries{job="victoriametrics", type="storage/hour_metric_ids"})
+      > bool on (host, project, group)
+      max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "budget_series")),
+      "budget", "series", "", "")
+    for: 30m
+    severity: warning
+    summary: "The metrics store on {{ .Labels.host }} is over its declared {{ .Labels.budget }} budget"
+    runbook: metrics-store-budget
+    dashboard: {uid: ayeops-health, panel: 20}
+  - name: metrics-store-forecast
+    title: Metrics store outgrows its room before samples age out
+    expr: >-
+      sum by (host, project, group) (vm_data_size_bytes{job="victoriametrics"})
+      / (sum by (host, project, group) (vm_rows{job="victoriametrics", type!~"indexdb.*"}) > 0)
+      * sum by (host, project, group) (rate(vm_rows_added_to_storage_total{job="victoriametrics"}[1d]))
+      * on (host, project, group)
+      max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "retention_seconds") + 2678400)
+      > bool on (host, project, group)
+      (max by (host, project, group) (label_value(ayeops_metrics_store_info{job="victoriametrics"}, "budget_disk_bytes"))
+      or sum by (host, project, group) (vm_data_size_bytes{job="victoriametrics"})
+      + sum by (host, project, group) (vm_free_disk_space_bytes{job="victoriametrics"} - vm_free_disk_space_limit_bytes{job="victoriametrics"}))
+    for: 6h
+    severity: warning
+    summary: "At its current ingest rate the metrics store on {{ .Labels.host }} needs more than its disk budget, or than its disk, to hold retention plus 31 days of samples"
+    runbook: metrics-store-forecast
+    dashboard: {uid: ayeops-health, panel: 20}
+dashboards: []
+backup_jobs:
+  - name: metrics
+    service: victoriametrics-backup
+    when: backup
+    schedule: "0 {{ settings.backup_hour }} * * *"
+    timezone: UTC
+    grace: 2h
+generated:
+  - env: [AYE_METRICS_INGEST_TOKEN, AYE_METRICS_REPORT_TOKEN]
+    when: "settings.ingest_auth and settings.role == 'server'"
+    format: hex
+    bytes: 32
+  - env: [AYE_METRICS_WRITE_TOKEN]
+    when: "settings.remote_write.host in manifest.hosts and manifest.host_modules(settings.remote_write.host).metrics.ingest_auth"
+    format: copy
+    from: "AYE_METRICS_INGEST_TOKEN on {{ settings.remote_write.host }}"
+  - env: [AYE_METRICS_MIRROR_TOKEN]
+    when: "settings.mirror.host in manifest.hosts and manifest.host_modules(settings.mirror.host).metrics.ingest_auth"
+    format: copy
+    from: "AYE_METRICS_INGEST_TOKEN on {{ settings.mirror.host }}"
+files:
+  - src: files/vmauth.yaml
+    dest: metrics/vmauth.yaml
+    when: ingest_auth
+  - src: files/backup.sh
+    dest: metrics/backup.sh
+    when: backup
+  - src: files/relabel.yaml.j2
+    dest: metrics/relabel.yaml
+    template: true
+    when: drop
+host_directories:
+  - setting: backup_dir
+    owner: "0:0"
+    mode: "0700"
+    when: "settings.backup and settings.role == 'server'"
+    for: the archives of the metrics store, written by root in victoriametrics-backup

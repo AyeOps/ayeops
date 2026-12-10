@@ -1,0 +1,20 @@
+services:
+  nvidia-gpu-exporter:
+    image: utkuozdemir/nvidia_gpu_exporter:2.0.0@sha256:bd7ca0426cbfd4a5e5b33625b873541c5da58c52569f9e141db8e76c7d3e9256
+    command: ["--collect.backend=exec"]
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    ports: [9835]
+    healthcheck:
+      test: ["CMD", "nvidia-smi", "-L"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+volumes: {}

@@ -1,0 +1,25 @@
+services:
+  traefik:
+    image: traefik:v3.7.20@sha256:8301d6f60957a422f98918aacf2b01482abde3e74ead3719aabdb7c64045fe28
+    command:
+      - "--configFile=/etc/traefik/traefik.yml"
+    environment:
+      CF_DNS_API_TOKEN: "${AYE_CLOUDFLARE_DNS_API_TOKEN:?set AYE_CLOUDFLARE_DNS_API_TOKEN}"
+    volumes:
+      - "./ingress/traefik.yml:/etc/traefik/traefik.yml:ro"
+      - "./ingress/dynamic:/etc/traefik/dynamic:ro"
+      - "ingress-acme:/acme"
+    ports: [443, 80]
+    networks:
+      default:
+        aliases:
+{% for name, target in settings.routes | dictsort %}
+          - {{ (name ~ "." ~ settings.domain) | tojson }}
+{% endfor %}
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--configFile=/etc/traefik/traefik.yml"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  ingress-acme: {}

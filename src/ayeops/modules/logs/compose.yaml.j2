@@ -1,0 +1,45 @@
+services:
+{% if settings.role == "server" %}
+  loki:
+    image: grafana/loki:3.7.10@sha256:b43c257ccfc925d4a50b8717cac61a3b51df8c48d01847936057e5c4075a24a7
+    command:
+      - "-config.file=/etc/loki/loki.yaml"
+    volumes:
+      - "./logs/loki.yaml:/etc/loki/loki.yaml:ro"
+      - "loki-data:/loki"
+    ports: [3100]
+    healthcheck:
+      test: ["CMD", "/usr/bin/loki", "-health", "-health.url=http://127.0.0.1:3100/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+{% endif %}
+  alloy:
+    image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
+    command:
+      - "run"
+      - "--server.http.listen-addr=0.0.0.0:12345"
+      - "--storage.path=/var/lib/alloy/data"
+      - "--disable-reporting"
+      - "/etc/alloy/config.alloy"
+    volumes:
+      - "./logs/config.alloy:/etc/alloy/config.alloy:ro"
+      - "alloy-data:/var/lib/alloy/data"
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+{% if settings.journald %}
+      - "/var/log/journal:/var/log/journal:ro"
+      - "/run/log/journal:/run/log/journal:ro"
+      - "/etc/machine-id:/etc/machine-id:ro"
+{% endif %}
+    ports: [12345]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/12345 && printf 'GET /-/ready HTTP/1.0\r\n\r\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+{% if settings.role == "server" %}
+  loki-data: {}
+{% endif %}
+  alloy-data: {}

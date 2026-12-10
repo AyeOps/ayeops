@@ -1,0 +1,14 @@
+- job_name: vmagent
+  static_configs:
+    - targets: ["vmagent:8429"]
+{% if settings.role == "server" %}
+- job_name: victoriametrics
+  static_configs:
+    - targets: ["victoriametrics:8428"]
+  metric_relabel_configs: {{ metrics_store.info | tojson }}
+{% if settings.ingest_auth %}
+- job_name: vmauth
+  static_configs:
+    - targets: ["vmauth:8426"]
+{% endif %}
+{% endif %}

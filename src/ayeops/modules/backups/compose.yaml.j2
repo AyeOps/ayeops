@@ -1,0 +1,65 @@
+services:
+  backup-jobs:
+    image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+    command: ["sh", "/backups/backup_jobs.sh"]
+    init: true
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      AYE_TEXTFILE_DIR: /textfile
+      AYE_BACKUP_JOBS: {{ backups.jobs | tojson }}
+      AYE_BACKUP_RPO: {{ backups.rpo | tojson }}
+      AYE_BACKUP_INTERVAL: {{ settings.interval | string | tojson }}
+    volumes:
+      - "./backups/backup_jobs.sh:/backups/backup_jobs.sh:ro"
+      - {{ (textfile ~ ":/textfile") | tojson }}
+    healthcheck:
+      test: ["CMD-SHELL", "find /textfile/ayeops_backups.prom -mmin -{{ (settings.interval // 60) * 3 + 1 }} | grep -q ."]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+{% if backups.get("dumps") %}
+  backup-dumps:
+{% if backups.dumps.version == 19 %}
+    image: postgres:19.0-alpine3.24@sha256:10a21b9b9a2c810d9624be139ccf1cb597b5a3c502f535185dacc46c321bbb61
+{% elif backups.dumps.version == 18 %}
+    image: postgres:18.6-alpine3.24@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+{% elif backups.dumps.version == 17 %}
+    image: postgres:17.11-alpine3.24@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
+{% elif backups.dumps.version == 16 %}
+    image: postgres:16.15-alpine3.24@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+{% elif backups.dumps.version == 15 %}
+    image: postgres:15.19-alpine3.24@sha256:eab009ce9447a891d9482702d370bbf132c18563bb87cfdcc2b815c6d3b0372f
+{% else %}
+    image: postgres:14.24-alpine3.24@sha256:928ce526d67711997cc5c6949b55382d4e7cb559d981d5899df132e4936ec03e
+{% endif %}
+    entrypoint: ["sleep", "2147483647"]
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    environment:
+      PGAPPNAME: ayeops-backup
+      PGCONNECT_TIMEOUT: "30"
+{% for name in backups.dumps.env %}
+      {{ name }}: {{ ("${" ~ name ~ ":?set " ~ name ~ "}") | tojson }}
+{% endfor %}
+    volumes:
+      - "./backups/db_dump.sh:/backups/db_dump.sh:ro"
+{% for directory in backups.dumps.directories %}
+      - {{ (directory ~ ":" ~ directory) | tojson }}
+{% endfor %}
+    healthcheck:
+      test: ["CMD", "pg_dump", "--version"]
+      interval: 5m
+      timeout: 10s
+      retries: 3
+{% endif %}
+{% if textfile == "node-textfile" %}
+volumes:
+  node-textfile: {}
+{% endif %}

@@ -1,0 +1,5 @@
+name: ayeops
+paths-ignore:
+  - examples/rendered/**
+  - tests/**
+  - cloud/status/test/**

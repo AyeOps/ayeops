@@ -1,0 +1,12 @@
+- job_name: smartctl
+  scrape_interval: 60s
+  scrape_timeout: 50s
+  static_configs:
+    - targets: ["smartctl-exporter:9633"]
+{% if settings.ignore_temperature %}
+  metric_relabel_configs:
+    - source_labels: [__name__, device]
+      regex: {{ ("smartctl_device_(temperature|critical_warning);(" ~ (settings.ignore_temperature | join("|")) ~ ")") | tojson }}
+      target_label: temperature_sensor
+      replacement: ignored
+{% endif %}

@@ -1,0 +1,103 @@
+services:
+  autopilot:
+{% if settings.runner == "claude-code" %}
+    image: python:3.13.18-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+{% else %}
+    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+{% endif %}
+    command: ["python", "-I", "/app/autopilot.py"]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      AYE_AUTOPILOT_WEBHOOK_SECRET: "${AYE_AUTOPILOT_WEBHOOK_SECRET:?set AYE_AUTOPILOT_WEBHOOK_SECRET}"
+      AYE_AUTOPILOT_RUNNER: {{ settings.runner | tojson }}
+      AYE_AUTOPILOT_AUTH: {{ settings.auth | tojson }}
+{% if settings.auth == "subscription" %}
+      AYE_AUTOPILOT_OAUTH_TOKEN: "${AYE_AUTOPILOT_OAUTH_TOKEN:?set AYE_AUTOPILOT_OAUTH_TOKEN}"
+{% elif settings.runner != "none" %}
+      AYE_AUTOPILOT_API_KEY: "${AYE_AUTOPILOT_API_KEY:?set AYE_AUTOPILOT_API_KEY}"
+{% endif %}
+      AYE_AUTOPILOT_MODEL: {{ settings.model | tojson }}
+      AYE_AUTOPILOT_ESCALATION_MODEL: {{ settings.escalation_model | tojson }}
+      AYE_AUTOPILOT_CRITICAL_SERVICES: {{ settings.critical_services | tojson | tojson }}
+      AYE_AUTOPILOT_METRICS_URL: http://victoriametrics:8428
+      AYE_AUTOPILOT_LOKI_URL: {{ autopilot.loki_url | tojson }}
+      AYE_AUTOPILOT_CATALOG: /app/catalog.json
+      AYE_AUTOPILOT_STATE: /tmp
+      AYE_AUTOPILOT_LOOKBACK_MINUTES: {{ settings.lookback_minutes | string | tojson }}
+      AYE_AUTOPILOT_DOSSIER_TOKENS: {{ settings.dossier_tokens | string | tojson }}
+      AYE_AUTOPILOT_RUN_USD: {{ settings.run_usd | string | tojson }}
+      AYE_AUTOPILOT_RUN_SECONDS: {{ settings.run_seconds | string | tojson }}
+      AYE_AUTOPILOT_RUNS_PER_HOUR: {{ settings.runs_per_hour | string | tojson }}
+      AYE_AUTOPILOT_DAY_USD: {{ settings.day_usd | string | tojson }}
+      AYE_AUTOPILOT_NIGHT_USD: {{ settings.night_usd | string | tojson }}
+{% if settings.quiet_hours %}
+      AYE_AUTOPILOT_QUIET_START: {{ settings.quiet_hours.start | tojson }}
+      AYE_AUTOPILOT_QUIET_END: {{ settings.quiet_hours.end | tojson }}
+{% endif %}
+      AYE_AUTOPILOT_TIMEZONE: {{ settings.timezone | tojson }}
+{% if autopilot.incidents %}
+      AYE_AUTOPILOT_INCIDENTS: {{ autopilot.incidents | tojson }}
+{% endif %}
+      AYE_AUTOPILOT_POST_VERDICT: {{ settings.post_verdict | string | lower | tojson }}
+{% if settings.post_verdict or settings.mode == "act" %}
+      AYE_ONCALL_TELEGRAM_TOKEN: "${AYE_ONCALL_TELEGRAM_TOKEN:?set AYE_ONCALL_TELEGRAM_TOKEN}"
+      AYE_AUTOPILOT_CHAT_ID: {{ autopilot.chat_id | tojson }}
+{% endif %}
+{% if settings.mode == "act" %}
+      AYE_AUTOPILOT_MODE: "act"
+      AYE_AUTOPILOT_HOST: {{ host.name | tojson }}
+      AYE_AUTOPILOT_ACTIONS: {{ autopilot.actions | tojson | tojson }}
+      AYE_AUTOPILOT_ACTIONS_PER_HOUR: {{ settings.actions_per_hour | string | tojson }}
+      AYE_AUTOPILOT_ACTIONS_PER_DAY: {{ settings.actions_per_day | string | tojson }}
+      AYE_AUTOPILOT_HEALTH_WINDOW: {{ settings.health_window_seconds | string | tojson }}
+      AYE_AUTOPILOT_CONFIRM_MINUTES: {{ settings.confirm_minutes | string | tojson }}
+      AYE_AUTOPILOT_HIT_RATE_FLOOR: {{ settings.hit_rate_floor | string | tojson }}
+      AYE_AUTOPILOT_HIT_RATE_MIN_RUNS: {{ settings.hit_rate_min_runs | string | tojson }}
+      AYE_AUTOPILOT_EXECUTOR: "/executor/executor.sock"
+      AYE_AUTOPILOT_EXECUTOR_SECRET: "${AYE_AUTOPILOT_EXECUTOR_SECRET:?set AYE_AUTOPILOT_EXECUTOR_SECRET}"
+{% if settings.confirm_bot %}
+      AYE_AUTOPILOT_TELEGRAM_TOKEN: "${AYE_AUTOPILOT_TELEGRAM_TOKEN:?set AYE_AUTOPILOT_TELEGRAM_TOKEN}"
+      AYE_AUTOPILOT_CONFIRM_USERS: {{ settings.confirm_users | map("string") | list | tojson | tojson }}
+{% endif %}
+{% endif %}
+{% if settings.mask %}
+      AYE_AUTOPILOT_MASK: {{ settings.mask | tojson | tojson }}
+{% endif %}
+{% if settings.mask_env %}
+      AYE_AUTOPILOT_MASK_ENV: {{ settings.mask_env | tojson | tojson }}
+{% for name in settings.mask_env %}
+      {{ name }}: {{ ("${" ~ name ~ ":?set " ~ name ~ "}") | tojson }}
+{% endfor %}
+{% endif %}
+    volumes:
+      - "./autopilot/autopilot.py:/app/autopilot.py:ro"
+      - "./autopilot/catalog.json:/app/catalog.json:ro"
+      - "/usr/share/zoneinfo:/usr/share/zoneinfo:ro"
+      - "autopilot-state:/tmp"
+{% if autopilot.incidents %}
+      - "incidents-journal:/incidents:ro"
+{% endif %}
+{% if settings.mode == "act" %}
+      - "autopilot-executor:/executor:ro"
+{% endif %}
+{% if settings.runner == "claude-code" %}
+      - {{ (settings.claude_binary ~ ":/usr/local/bin/claude:ro") | tojson }}
+{% endif %}
+    healthcheck:
+{% if settings.runner == "claude-code" %}
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+{% else %}
+      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+{% endif %}
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+volumes:
+  autopilot-state: {}
+{% if settings.mode == "act" %}
+  autopilot-executor: {}
+{% endif %}
