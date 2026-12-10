@@ -490,7 +490,7 @@
         "type": "prometheus",
         "uid": "victoriametrics"
       },
-      "description": "The on-disk queue of vmagent; it grows while the central host is out of reach.",
+      "description": "The on-disk queue of vmagent per target, 1:secret-url for remote_write and 2:secret-url for the mirror; it grows while its store is out of reach.",
       "fieldConfig": {
         "defaults": {
           "thresholds": {
@@ -528,8 +528,8 @@
             "type": "prometheus",
             "uid": "victoriametrics"
           },
-          "expr": "sum by (host) (vmagent_remotewrite_pending_data_bytes)",
-          "legendFormat": "{{host}}",
+          "expr": "sum by (host, url) (vmagent_remotewrite_pending_data_bytes)",
+          "legendFormat": "{{host}} {{url}}",
           "refId": "A"
         }
       ],
@@ -749,6 +749,160 @@
         }
       ],
       "type": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 49
+      },
+      "id": 19,
+      "panels": [],
+      "title": "Metrics store",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": "Disk used by VictoriaMetrics, the declared disk budget, the room it has on its disk, and the size it reaches at the current ingest rate when it holds retention plus 31 days of samples, its peak by the VictoriaMetrics docs. The metrics-store-budget and metrics-store-forecast alerts compare these lines.",
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "decbytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 50
+      },
+      "id": 20,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum by (host) (vm_data_size_bytes{job=\"victoriametrics\"})",
+          "legendFormat": "{{host}} used",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "max by (host) (label_value(ayeops_metrics_store_info{job=\"victoriametrics\"}, \"budget_disk_bytes\"))",
+          "legendFormat": "{{host}} budget",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum by (host) (vm_data_size_bytes{job=\"victoriametrics\"}) / sum by (host) (vm_rows{job=\"victoriametrics\", type!~\"indexdb.*\"}) * sum by (host) (rate(vm_rows_added_to_storage_total{job=\"victoriametrics\"}[1d])) * on (host) max by (host) (label_value(ayeops_metrics_store_info{job=\"victoriametrics\"}, \"retention_seconds\") + 2678400)",
+          "legendFormat": "{{host}} at full retention",
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum by (host) (vm_data_size_bytes{job=\"victoriametrics\"}) + sum by (host) (vm_free_disk_space_bytes{job=\"victoriametrics\"} - vm_free_disk_space_limit_bytes{job=\"victoriametrics\"})",
+          "legendFormat": "{{host}} room on disk",
+          "refId": "D"
+        }
+      ],
+      "title": "Store size and its room",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": "Series that received a sample in the current hour, as VictoriaMetrics counts them, against the declared series budget.",
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 50
+      },
+      "id": 21,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum by (host) (vm_cache_entries{job=\"victoriametrics\", type=\"storage/hour_metric_ids\"})",
+          "legendFormat": "{{host}} active",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "max by (host) (label_value(ayeops_metrics_store_info{job=\"victoriametrics\"}, \"budget_series\"))",
+          "legendFormat": "{{host}} budget",
+          "refId": "B"
+        }
+      ],
+      "title": "Active series and their budget",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": "Churn: series the store has not seen before. A steady high value is a label that changes on every scrape, such as a request id or a pod name; add its metric or label to the drop list of the metrics module.",
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 50
+      },
+      "id": 22,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sum by (host) (increase(vm_new_timeseries_created_total{job=\"victoriametrics\"}[1h]))",
+          "legendFormat": "{{host}}",
+          "refId": "A"
+        }
+      ],
+      "title": "New series per hour",
+      "type": "timeseries"
     }
   ],
   "refresh": "1m",

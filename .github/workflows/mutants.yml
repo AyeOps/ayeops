@@ -12,11 +12,14 @@ on:
       - "src/ayeops/defaults.py"
       - "src/ayeops/deploy.py"
       - "src/ayeops/downtime.py"
+      - "src/ayeops/drill.py"
       - "src/ayeops/duties.py"
       - "src/ayeops/eol.py"
       - "src/ayeops/i18n.py"
       - "src/ayeops/inventory.py"
       - "src/ayeops/links.py"
+      - "src/ayeops/logins.py"
+      - "src/ayeops/metricstore.py"
       - "src/ayeops/modules/eol/files/eol_agent.py"
       - "src/ayeops/modules/hygiene/files/hygiene_runner.py"
       - "src/ayeops/modules/mcp/files/catalog_server.py"
@@ -32,6 +35,7 @@ on:
       - "src/ayeops/render_index.py"
       - "src/ayeops/replication.py"
       - "src/ayeops/sentinel.py"
+      - "src/ayeops/sopsfile.py"
       - "src/ayeops/status_deploy.py"
       - "src/ayeops/strict.py"
       - "src/ayeops/texthygiene.py"
@@ -65,7 +69,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
       - name: modules whose mutated functions changed
@@ -91,7 +95,7 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
       - run: uv sync --locked --group mutants
@@ -168,7 +172,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

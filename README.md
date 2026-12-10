@@ -165,7 +165,7 @@ aye --version
 
 ```yaml
 version: 1
-ayeops: ">=0.4,<0.5"
+ayeops: ">=0.5,<0.6"
 project: acme
 ```
 
@@ -197,9 +197,12 @@ renders a host, ships it over ssh without a half-written file in between and sta
 to every host, a canary first and the central stack last: see [docs/deploy.md](docs/deploy.md).
 With `connect: {ssh: ops-central, sudo: true}` on the host in the manifest, `--host central`
 alone says the same, and every host of a fleet gets its own ssh alias and mode.
+A host that pulls from a private registry is logged in before every pull with a pull-only token
+from its `.env`, named in the manifest's `registries`; the token goes over stdin only.
 `aye doctor examples/acme.yaml --host central --ssh ops-central --sudo` checks first, read-only,
 what would make that deploy fail: docker and compose, arch, the directory, sudo or sudo-rs, disk,
-clock, memory and which required `.env` variables are missing, without moving a value.
+clock, memory, which required `.env` variables are missing, without moving a value, and
+whether each private registry still accepts the host's login.
 `aye diff` with the same options shows first what the deploy would change on each host: the
 files added, changed and removed, a unified diff of each, the `.env` keys missing, unused or
 changed since the last deploy (compared on the host, no value or hash leaves it) and the services
@@ -227,9 +230,9 @@ Ports bind to `127.0.0.1` unless the manifest exposes them on an explicit addres
 
 | Module | Status | What it runs |
 |---|---|---|
-| `metrics` | stable | VictoriaMetrics single-node and vmagent; `role: agent` ships to a central host over remote_write; `backup: true` archives a snapshot of the store every day and opens the newest archive in a scratch VictoriaMetrics every week to prove it restores |
+| `metrics` | stable | VictoriaMetrics single-node and vmagent; `role: agent` ships to a central host over remote_write; `backup: true` archives a snapshot of the store every day and opens the newest archive in a scratch VictoriaMetrics every week to prove it restores; a store budget (disk, active series) with a forecast of the size at full retention, and a drop list for high-cardinality series; `ingest_auth` puts vmauth with write-only tokens per role in front of the store, and `mirror` ships to a second store through its own queue |
 | `logs` | stable | Loki and Alloy; Alloy ships the containers of the compose projects declared for its host, optionally journald, to a central Loki |
-| `node` | stable | node-exporter, plus textfile collectors for laptop battery capacity, status and AC, and for a pending reboot; `host-down` leaves out a host the manifest marks [`volatile`](docs/manifest.md#volatile-hosts-and-maintenance-windows), which warns only after a day away, and a host's declared maintenance windows hold its alerts back |
+| `node` | stable | node-exporter, plus textfile collectors for laptop battery capacity, status and AC, and for a pending reboot, and the record `aye deploy` leaves of each deploy, drawn as annotations on the Hosts dashboard; `host-down` leaves out a host the manifest marks [`volatile`](docs/manifest.md#volatile-hosts-and-maintenance-windows), which warns only after a day away, and a host's declared maintenance windows hold its alerts back |
 | `containers` | stable | cAdvisor |
 | `smart` | stable | smartctl_exporter: SMART health, bad sectors, NVMe wear, drive temperature |
 | `gpu` | stable | nvidia_gpu_exporter: NVIDIA GPU temperature, memory and driver health |
@@ -240,7 +243,7 @@ Ports bind to `127.0.0.1` unless the manifest exposes them on an explicit addres
 | `image-updates` | stable | Diun once a day over the running containers on a floating tag (`latest`, `postgres:18`): which of them run an older image than their tag now points to, as metrics and one alert per host |
 | `updates` | stable | self-hosted Renovate once a day over your repositories: update pull requests for images, libraries and actions, with open and overdue updates as metrics |
 | `vulns` | preview | Trivy once a day over every image the host's compose projects run: known vulnerabilities per image, severity and fix as metrics, an alert for a critical one with a fix and for a scan that failed or did not run |
-| `eol` | preview | endoflife.date once a day for the cycles the host's image tags carry, its OS and listed components: days until end of support and of security support as metrics, an alert 90 days before security support ends, after it ended, and when the data is 3 days old |
+| `eol` | preview | endoflife.date once a day for the cycles the host's image tags carry, the base system `vulns` finds inside each image, its OS and listed components: days until end of support and of security support as metrics, an alert 90 days before security support ends, after it ended, and when the data is 3 days old |
 | `probes` | stable | blackbox-exporter for HTTP 2xx and TLS expiry, for the host's own internet (ping of the gateway and public addresses, DNS) and for the private network links to other hosts (`link-down` per zone instead of a `host-down` per host), RDAP exporter for domain expiry |
 | `checks` | stable | the runners of the [checks](docs/checks.md) declared under a service: HTTP, TCP, SMTP (greeting, `STARTTLS` or TLS on 465, certificate expiry) and DNS through blackbox-exporter, sandboxed scripts and read-only SQL queries, each with its metrics and alert |
 | `cloudflare` | stable | optional: Cloudflare edge traffic, cache, errors and origin time of proxied zones, and the free-plan limits of R2, Workers and D1 |
@@ -249,17 +252,17 @@ Ports bind to `127.0.0.1` unless the manifest exposes them on an explicit addres
 | `ai-usage` | stable | optional: the month's and day's spend of Anthropic and OpenAI by model, tokens, rate limits and key expiry from their admin reports, with budget, spike and key-expiry alerts |
 | `sentinel` | stable | a 48 MB watcher on another host: one Telegram message (Slack with `alerting.contact: slack`) when the central host stops answering, a reminder every 6 hours, an all-clear, a dead-man ping while all is well, and on request a daily digest of every backup, so that "all fresh" also arrives |
 | `oncall` | preview | optional: on-call escalation for critical alerts with GoAlert: a Telegram message with an acknowledge button that repeats until someone presses it, quiet hours at night, email, escalation steps from the manifest |
-| `incidents` | preview | optional: the incident journal: every firing alert from Grafana's alert state history becomes one record with service, host, severity, start, end, duration and night, kept as JSON lines on the central host, and the `Incidents` dashboard with downtime weighted by service `criticality` (a host outage counts for every manifest service of the host), degraded minutes from warnings, requests lost behind the ingress against a four-week baseline, time to restore and night incidents; with `oncall` also who acknowledged each paged incident in GoAlert and when, and the time to acknowledge by criticality, day and night |
+| `incidents` | preview | optional: the incident journal: every firing alert from Grafana's alert state history becomes one record with service, host, severity, start, end, duration and night, kept as JSON lines on the central host, and the `Incidents` dashboard with downtime weighted by service `criticality` (a host outage counts for every manifest service of the host), degraded minutes from warnings, requests lost behind the ingress against a four-week baseline, the money downtime cost for a service with a `cost` (estimated from its monthly revenue or measured from a PromQL query), time to restore and night incidents; with `oncall` also who acknowledged each paged incident in GoAlert and when, and the time to acknowledge by criticality, day and night |
 | `status` | preview | optional: the status page reporter next to Grafana: the firing alerts and maintenance silences of the services behind each public component, pushed once a minute, signed, to the status page Worker |
-| `autopilot` | preview | optional: level 1 in shadow mode: for each critical alert a dossier from metrics, logs, containers and deploys, then up to three ranked hypotheses from Claude, within hard caps per run, hour, night and day, and a journal of every run with its timing, tokens and cost; after the incident it labels which hypothesis matched what fixed it (the reconciler, a host outage in the incident journal, or a person's verdict; an acknowledgement in GoAlert marks a run no signal explains as one a person handled) and exports the hit rate per incident class and rank; secrets in logs, labels and the environment are masked before anything leaves the host ([what leaves](docs/autopilot.md#what-leaves-your-host)); it runs no action and messages nobody by default |
-| `grafana` | stable | Grafana with the datasource, dashboards and alert rules of the enabled modules, fleet Health, Services and Reliability dashboards in English or Ukrainian, your own dashboards and datasources, a Telegram, Slack or email contact point, and a Viewer token in a volume for agents that read alerts |
+| `autopilot` | preview | optional: level 1 in shadow mode: for each critical alert a dossier from metrics, logs, containers and deploys, then up to three ranked hypotheses from Claude, within hard caps per run, hour, night and day, and a journal of every run with its timing, tokens and cost; after the incident it labels which hypothesis matched what fixed it (the reconciler, an `aye deploy` of the host, a host outage in the incident journal, or a person's verdict; an acknowledgement in GoAlert marks a run no signal explains as one a person handled) and exports the hit rate per incident class and rank; secrets in logs, labels and the environment are masked before anything leaves the host ([what leaves](docs/autopilot.md#what-leaves-your-host)); it runs no action and messages nobody by default; `mode: act` lets it restart the container of its first hypothesis through the reconciler of its host, for the classes you allow, within rate limits and a hit-rate gate, after a Telegram confirmation where required ([level 2](docs/autopilot.md#level-2-first-slice-restart-a-container)) |
+| `grafana` | stable | Grafana with the datasource, dashboards and alert rules of the enabled modules, fleet Health, Services and Reliability dashboards in English or Ukrainian, your own dashboards and datasources, a Telegram, Slack or email contact point, a Viewer token in a volume for agents that read alerts, and on request an [alert drill](docs/modules.md#alert-drill) through the real contact point with an alert when no notification was delivered for a drill period |
 | `ingress` | stable | Traefik with human HTTPS names for internal services over a private network, wildcard certificate via Cloudflare DNS-01; `aye dns` writes the A records |
 | `auth` | stable | oauth2-proxy: Google or OIDC sign-in in front of every ingress route without a login of its own, an email allowlist, and Grafana's own OAuth with the same client |
-| `secrets` | stable | a self-hosted secrets manager (Infisical by default) with its own PostgreSQL, Valkey and a daily dump; `aye secrets pull` writes a host's `.env` from it at deploy time; `set`, `ask`, `gen` and `run` store and use single keys without printing them |
+| `secrets` | stable | a self-hosted secrets manager (Infisical by default) with its own PostgreSQL, Valkey and a daily dump, or no server with `provider: sops`: a SOPS file per host in git, encrypted with age; `aye secrets pull` writes a host's `.env` from it at deploy time; `set`, `ask`, `gen` and `run` store and use single keys without printing them |
 | `errors` | stable | self-hosted error tracking for the Sentry SDKs (GlitchTip by default) with its own PostgreSQL, Valkey and a daily dump; the UI behind the sign-in, ingest over the private network |
-| `mcp` | preview | optional: an MCP hub, agentgateway by default, with read-only tools from Grafana, VictoriaMetrics, S3 stores, the service catalog and its runbooks, other MCP servers and OpenAPI specs, reached over ssh on the host's loopback port; tools that write are denied unless allowed one by one |
+| `mcp` | preview | optional: an MCP hub, agentgateway by default, with read-only tools from Grafana, VictoriaMetrics, S3 stores, the service catalog, its runbooks and the recent deploys of each host, other MCP servers and OpenAPI specs, reached over ssh on the host's loopback port; tools that write are denied unless allowed one by one |
 | `objectstore` | preview | the store for the off-site copies of other hosts: Garage (S3, one bucket with a quota) or an append-only restic REST server whose clients cannot delete their copies |
-| `backups` | preview | the metrics contract of every dump job, the host's own and the built-in dumps of `secrets`, `errors` and the `metrics` store: a wrapper writes start, end, success, size and duration of every run, alerts fire on a failed run and on a missing one with the threshold taken from the job's cron schedule, a job with a `command` becomes a systemd timer that `aye deploy` installs, and a service's [`data`](docs/manifest.md#data) declares the `rpo`, `rto` and copies its dump must meet, which `aye check` holds the jobs to |
+| `backups` | preview | the metrics contract of every dump job, the host's own and the built-in dumps of `secrets`, `errors` and the `metrics` store: a wrapper writes start, end, success, size and duration of every run, alerts fire on a failed run and on a missing one with the threshold taken from the job's cron schedule, a job with a `command` becomes a systemd timer that `aye deploy` installs, a job that names a PostgreSQL datasource of Grafana gets its `pg_dump` written by the kit, and a service's [`data`](docs/manifest.md#data) declares the `rpo`, `rto` and copies its dump must meet, which `aye check` holds the jobs to |
 | `offsite` | preview | restic copies of a host's newest backup file to an objectstore on another host or any restic repository, with retention (on the store when it is append-only), a weekly restore test and an optional restore drill that restores the copy into a throwaway PostgreSQL on the store and checks it |
 | `portal` | stable | two static pages generated from the manifest: where things run, and how to reach each service and where its secrets live, with product icons and live status, latency and resources read in the browser through a read-only metrics proxy; anything not described shows red |
 
@@ -280,7 +283,8 @@ Details: [docs/modules.md](docs/modules.md).
 - [Runbooks](docs/runbooks/)
 - [Status page](docs/status.md): the Worker, its push contract, and `aye status deploy`
 - [MCP hub](docs/mcp.md): the four gateways compared, sources, and what `aye check` refuses
-- [Autopilot](docs/autopilot.md): level 1 in shadow mode, its caps and what leaves the host
+- [Autopilot](docs/autopilot.md): level 1 in shadow mode, its caps and what leaves the host,
+  and the first slice of level 2 with its trust model
 - [Failover](docs/failover.md): the design of failover by priority; the [replication](docs/manifest.md#replication) alerts of a declared replica ship
 - [End-to-end run](docs/e2e.md): the CI job that deploys a manifest on one runner and checks it
 - [Roadmap](docs/roadmap.md)

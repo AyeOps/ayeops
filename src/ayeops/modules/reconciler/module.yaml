@@ -76,3 +76,8 @@ dashboards: []
 files:
   - src: files/reconciler.py
     dest: reconciler/reconciler.py
+generated:
+  - env: [AYE_AUTOPILOT_EXECUTOR_SECRET]
+    format: hex
+    bytes: 32
+    when: "modules.autopilot is defined and modules.autopilot.mode == 'act'"

@@ -4,7 +4,7 @@ import copy
 import hashlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -13,14 +13,16 @@ from typing import Any
 import jinja2
 import yaml
 
-from ayeops import downtime, grafana_reader
+from ayeops import downtime, grafana_reader, metricstore
 from ayeops.alert_links import Board, board_from, link_annotations, pick_link
+from ayeops.autopilot import ACTIONS_ENV as AUTOPILOT_ACTIONS
 from ayeops.autopilot import CATALOG_FILE as AUTOPILOT_CATALOG
 from ayeops.autopilot import NAME as AUTOPILOT
 from ayeops.autopilot import RECEIVER as AUTOPILOT_RECEIVER
 from ayeops.autopilot import ROUTE as AUTOPILOT_ROUTE
-from ayeops.autopilot import autopilot_catalog, autopilot_context
-from ayeops.backups import backup_units, backups_context
+from ayeops.autopilot import acts as autopilot_acts
+from ayeops.autopilot import autopilot_catalog, autopilot_context, executor_policy
+from ayeops.backups import backup_units, backups_context, known_databases
 from ayeops.baseline import DASHBOARD_UID as BASELINE_UID
 from ayeops.baseline import dashboard as baseline_dashboard
 from ayeops.baseline import expand, is_baseline
@@ -28,6 +30,8 @@ from ayeops.checks import baseline_sources, checks_context, service_alerts
 from ayeops.dashboards import build, localize, requirement_met
 from ayeops.datastores import job_rpos, offsite_max_age
 from ayeops.downtime import Downtime
+from ayeops.drill import LABEL as DRILL_LABEL
+from ayeops.drill import alert_drill_context, drill_alert, spec_of
 from ayeops.duties import SCOPE as DUTY_SCOPE
 from ayeops.duties import overdue_alert, runbook_annotation
 from ayeops.eol import tracked as eol_tracked
@@ -36,6 +40,7 @@ from ayeops.incidents import incidents_context
 from ayeops.links import linked as links_linked
 from ayeops.links import links_context
 from ayeops.local_modules import with_local_modules
+from ayeops.logins import credential_keys, host_logins
 from ayeops.logs import compose_project, declared_projects, logs_context, loki_datasource
 from ayeops.manifest import Manifest
 from ayeops.mcp import mcp_context, mcp_files
@@ -277,18 +282,6 @@ def rule_uid(name: str) -> str:
     return f"aye-{hashlib.sha1(name.encode()).hexdigest()[:16]}"
 
 
-def remote_write_url(manifest: Manifest, settings: dict[str, Any]) -> str:
-    target = settings.get("remote_write") or {}
-    if "url" in target:
-        return str(target["url"])
-    if "host" in target:
-        address = manifest.hosts.get(target["host"], {}).get("address", target["host"])
-        return f"http://{address}:{METRICS_PORT}/api/v1/write"
-    if settings.get("role") == "server":
-        return f"http://victoriametrics:{METRICS_PORT}/api/v1/write"
-    return ""
-
-
 AUTH_ROUTE = "auth"
 AUTH_TARGET = "oauth2-proxy:4180"
 SSO = "sso"
@@ -400,13 +393,16 @@ def host_context(
         "timezone": manifest.timezone,
         "contact": manifest.contact,
         "mail": mail_context(manifest),
-        "remote_write_url": remote_write_url(manifest, metrics) if metrics else "",
+        "metrics_ship": metricstore.ship_flags(metricstore.ship_targets(manifest, metrics or {})),
+        "metrics_store": metricstore.context(metrics),
         "checks": checks_context(manifest, host, all_settings.get("checks") or {}),
         "textfile": textfile_source(all_settings),
         "logs": logs_context(manifest, host, all_settings.get("logs")),
         "offsite": offsite_context(manifest, host, all_settings.get("offsite"))
         | {"max_age": offsite_max_age(manifest, host)},
-        "backups": backups_context(all_settings, job_rpos(manifest, host)),
+        "backups": backups_context(
+            all_settings, job_rpos(manifest, host), known_databases(manifest)
+        ),
         "reststore": reststore_context(manifest, host, all_settings.get("objectstore")),
         "drill": drill_context(manifest, host, all_settings.get("objectstore")),
         "sentinel": sentinel_context(manifest, all_settings.get("sentinel")),
@@ -417,6 +413,7 @@ def host_context(
         "mcp": mcp_context(manifest, host, all_settings.get("mcp")),
         "autopilot": autopilot_context(manifest, host, all_settings),
         "grafana_reader": grafana_reader.context(reader and "grafana" in all_settings),
+        "alert_drill": alert_drill_context(all_settings.get("grafana"), manifest.contact),
     }
 
 
@@ -446,7 +443,7 @@ def host_render(
     settings: dict[str, Any] | None = None,
 ) -> HostRender:
     all_settings = host_settings(manifest, host, modules) if settings is None else settings
-    reader = grafana_reader.consumed(all_settings, modules)
+    reader = grafana_reader.wanted(all_settings, modules)
     return HostRender(all_settings, host_context(manifest, host, all_settings, reader))
 
 
@@ -545,6 +542,10 @@ def with_desired(
     return {**service, "environment": environment}
 
 
+def with_env(service: dict[str, Any], name: str, value: str) -> dict[str, Any]:
+    return {**service, "environment": {**(service.get("environment") or {}), name: value}}
+
+
 VULNS_AGENT = "vulns-agent"
 VULNS_IMAGES = "AYE_VULNS_IMAGES"
 
@@ -591,6 +592,7 @@ def with_images(service: dict[str, Any], images: list[str]) -> dict[str, Any]:
 
 
 EOL_AGENT = "eol-agent"
+EOL_VULNS = "AYE_EOL_VULNS"
 
 
 def with_eol(
@@ -603,6 +605,9 @@ def with_eol(
         [component.as_json() for component in components], separators=(",", ":")
     )
     environment["AYE_EOL_UNMAPPED"] = json.dumps(unmapped, separators=(",", ":"))
+    vulns = (services.get(VULNS_AGENT) or {}).get("environment") or {}
+    if vulns.get("AYE_VULNS_TEXTFILE"):
+        environment[EOL_VULNS] = vulns["AYE_VULNS_TEXTFILE"]
     return {**services[EOL_AGENT], "environment": environment}
 
 
@@ -636,6 +641,9 @@ def host_compose(
         desired = desired_projects(manifest, host, project, services, all_settings[RECONCILER])
         declared = declared_projects(manifest, host)
         services[RECONCILER] = with_desired(services[RECONCILER], desired, declared)
+        if autopilot_acts(all_settings):
+            policy = executor_policy(manifest, host, desired, all_settings[AUTOPILOT])
+            services[RECONCILER] = with_env(services[RECONCILER], AUTOPILOT_ACTIONS, policy)
     if VULNS_AGENT in services:
         images = scanned_images(manifest, host, services, all_settings["vulns"])
         services[VULNS_AGENT] = with_images(services[VULNS_AGENT], images)
@@ -825,7 +833,7 @@ def held_module_alert(
 
 def reader_rendered(manifest: Manifest, modules: dict[str, Module]) -> bool:
     return any(
-        "grafana" in names and grafana_reader.consumed(names, modules)
+        "grafana" in names and grafana_reader.wanted(names, modules)
         for names in (manifest.host_modules(host) for host in manifest.hosts)
     )
 
@@ -932,6 +940,14 @@ def grafana_rules(
         rule["annotations"]["runbook_url"] = escape_provisioning(runbook_annotation(manifest))
         groups.append(
             {"orgId": 1, "name": "duties", "folder": FOLDER, "interval": "1m", "rules": [rule]}
+        )
+    drill = spec_of((grafana_host(manifest, modules) or {}).get("grafana"))
+    if drill is not None:
+        rule = grafana_rule(
+            drill_alert(drill), MODULE_RUNBOOK_BASE, {DRILL_LABEL: "true"}, ("OK", "Error")
+        )
+        groups.append(
+            {"orgId": 1, "name": "drill", "folder": FOLDER, "interval": "1m", "rules": [rule]}
         )
     return {"apiVersion": 1, "groups": groups}
 
@@ -1176,6 +1192,7 @@ def grafana_tree(
     settings: dict[str, Any],
     oncall: bool = False,
     autopilot: bool = False,
+    host: str = "",
 ) -> dict[str, str]:
     tree = {
         "grafana/provisioning/datasources/victoriametrics.yaml": dump_yaml(
@@ -1201,7 +1218,7 @@ def grafana_tree(
     rules = grafana_rules(manifest, modules, grafana_boards(manifest, modules, settings))
     tree["grafana/provisioning/alerting/rules.yaml"] = dump_yaml(rules)
     if autopilot:
-        tree[AUTOPILOT_CATALOG] = autopilot_catalog(manifest, modules, rules)
+        tree[AUTOPILOT_CATALOG] = autopilot_catalog(manifest, modules, rules, host)
     contact = contact_points(manifest, grafana_locale(manifest, settings), oncall, autopilot)
     if contact:
         tree["grafana/provisioning/alerting/contact-points.yaml"] = dump_yaml(contact)
@@ -1217,8 +1234,8 @@ def grafana_tree(
     return tree
 
 
-def env_example(texts: list[str]) -> str:
-    names = sorted({match for text in texts for match in ENV_REFERENCE.findall(text)})
+def env_example(texts: list[str], keys: Iterable[str] = ()) -> str:
+    names = sorted({match for text in texts for match in ENV_REFERENCE.findall(text)} | set(keys))
     return "".join(f"{name}={PLACEHOLDER}\n" for name in names)
 
 
@@ -1332,11 +1349,12 @@ def host_tree(
                 all_settings["grafana"],
                 ONCALL in all_settings,
                 AUTOPILOT in all_settings,
+                host,
             )
         )
         tree.update(loki_datasource(manifest, host))
     tree.update(mcp_files(manifest, host, modules, renders))
-    tree.update(backup_units(host, all_settings))
+    tree.update(backup_units(host, all_settings, known_databases(manifest)))
     if "portal" in all_settings:
         from ayeops.portal.pages import portal_pages
 
@@ -1346,7 +1364,8 @@ def host_tree(
             live.add(f"portal/{name}")
     compose = stamp_config_hashes(renders.compose(host), tree, live)
     tree["compose.yaml"] = dump_yaml(compose)
-    env = env_example([tree["compose.yaml"]])
+    logins = credential_keys(host_logins(manifest, host, compose))
+    env = env_example([tree["compose.yaml"]], logins)
     if env:
         tree[".env.example"] = env
     return tree

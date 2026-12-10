@@ -13,6 +13,9 @@ No fresh node metrics from the host for three minutes: the machine is off or asl
    it lives in the manifest, so nobody forgets it ([manifest](../manifest.md#volatile-hosts-and-maintenance-windows)).
 2. On the host: `docker compose ps`; vmagent buffers to disk while storage is unreachable and replays when it is back. The buffer lasts until `queue_max` is full, then [metrics-shipping-dropped](metrics-shipping-dropped.md) follows; `curl -s http://127.0.0.1:8429/metrics | grep pending_data_bytes` on the host shows its size in bytes.
 3. On the central host: is VictoriaMetrics up and is port 8428 reachable from the edge over the private address?
+   With [`ingest_auth`](../modules.md#authenticated-ingest) on the central host, `401` in
+   `docker compose logs vmagent` on the edge means its `AYE_METRICS_WRITE_TOKEN` is not
+   the central `AYE_METRICS_INGEST_TOKEN`; the samples wait in the queue until it is.
    A host that `probes.links` pings is held back while none of its zone answers: then
    [link-down](link-down.md) fires once for the zone instead. A `host-down` of such a host means
    the host still answers ping, or another host of its zone does, so the link is up and the host

@@ -1,14 +1,21 @@
 from __future__ import annotations
 
 import argparse
+import copy
+import datetime
+import getpass
+import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +36,7 @@ from ayeops.deploy import (
     TIMED_OUT,
     TIMEOUT,
     Connection,
+    Note,
     Result,
     add_connection,
     add_parser,
@@ -36,6 +44,7 @@ from ayeops.deploy import (
     compose_script,
     connection,
     deploy,
+    deployer,
     diff_script,
     finish,
     fleet,
@@ -45,17 +54,31 @@ from ayeops.deploy import (
     install_timers,
     installed_units,
     is_central,
+    log_in,
+    login_input,
+    login_problem,
+    login_script,
+    logins_of,
+    names,
+    one_line,
+    parse_login,
     parse_ps,
     parse_pull,
+    parse_record,
     parse_swap,
     plan_text,
     positive,
     prepare,
     pull_script,
+    record,
+    record_input,
+    record_script,
+    record_text,
     remote,
     remote_steps,
     rollout,
     seconds,
+    service_sums,
     ship,
     ssh_runner,
     status_rows,
@@ -66,6 +89,7 @@ from ayeops.deploy import (
     timers_script,
     wave_name,
 )
+from ayeops.logins import Login
 from ayeops.manifest import Manifest
 from ayeops.mounts import (
     CONFIG_HASH_LABEL,
@@ -76,7 +100,7 @@ from ayeops.mounts import (
     stamp_config_hashes,
 )
 from ayeops.registry import load_modules
-from ayeops.retire import RULES
+from ayeops.retire import RULES, read_script
 from ayeops.rules import check_manifest
 from ayeops.stamp import Stamp
 from tests.conftest import (
@@ -84,6 +108,7 @@ from tests.conftest import (
     EXAMPLE_STAMP,
     RENDERED,
     WAIT,
+    check_once,
     example_data,
     manifest_from,
     render_once,
@@ -93,6 +118,7 @@ TOOLS = all(shutil.which(tool) for tool in ("sh", "tar", "cmp", "grep"))
 needs_shell = pytest.mark.skipif(not TOOLS, reason="needs sh, tar, cmp and grep")
 GZIP = b"\x1f\x8b"
 PULL_FLAGS = "pull --quiet --policy missing --ignore-buildable"
+RECORD_OUT = "recorded 1767225600\nbaseline yes\nchanged grafana\nremoved \n"
 
 
 def labels(data: dict[str, Any], stamp: Stamp | None = None) -> dict[str, str | None]:
@@ -268,6 +294,21 @@ def test_remote_steps_carry_the_diff_step_for_every_mode() -> None:
     assert STEPS.index("rules") < STEPS.index("pull")
 
 
+def test_remote_steps_run_every_script_and_compose_call_in_the_target() -> None:
+    target = "/opt/ayeops/a b"
+    assert remote_steps(target, True, False) == {
+        "rules": remote(read_script(f"{target}/{RULES}"), True),
+        "login": remote(login_script(target), True),
+        "pull": remote(pull_script(target), True),
+        "swap": remote(swap_script(target), True),
+        "up": remote(compose_script(target, "up -d --remove-orphans"), True),
+        "ps": remote(compose_script(target, "ps --all --format json"), True),
+        "diff": remote(diff_script(target), True),
+        "timers": remote(timers_script(target), True),
+        "record": remote(record_script(target), True),
+    }
+
+
 def test_parse_swap_reads_changed_and_removed_lines() -> None:
     out = "changed a/b.yml\nremoved old.yml\nnoise\nnoise here\nchanged \nremoved \nchanged c d\n"
     assert parse_swap(out) == (["a/b.yml", "c d"], ["old.yml"])
@@ -316,6 +357,8 @@ class FakeSsh:
         live: Result | None = None,
         timers: Result | None = None,
         pull: Result | None = None,
+        record: Result | None = None,
+        login: Result | None = None,
     ) -> None:
         self.calls: list[tuple[list[str], bytes | None]] = []
         self.timeouts: list[float] = []
@@ -327,11 +370,17 @@ class FakeSsh:
         self.live = live or Result(0)
         self.timers = timers or Result(0, "changed a.service\nchanged a.timer\n")
         self.pull = pull or Result(0, f"{STAGED}\n")
+        self.record = record or Result(0, RECORD_OUT)
+        self.login = login or Result(0, "ok ghcr.io\n")
 
     def __call__(self, argv: list[str], stdin: bytes | None, timeout: float) -> Result:
         self.calls.append((argv, stdin))
         self.timeouts.append(timeout)
         command = argv[-1]
+        if command.endswith(" record") or "\nR=$D/.aye-deploys\n" in command:
+            return self.record
+        if command.endswith(" login") or "\nK=$C/logins\n" in command:
+            return self.login
         if command.endswith(" timers") or "\nU=/etc/systemd/system\n" in command:
             return self.timers
         if "then cat " in command or command.endswith(" rules"):
@@ -361,8 +410,8 @@ def test_deploy_ships_swaps_starts_and_reports(capsys: pytest.CaptureFixture[str
     runner = FakeSsh(Result(0, "changed grafana/provisioning/alerting/rules.yaml\n"), Result(0))
     code = deploy(EXAMPLE, "central", "ops-arm", True, None, runner, "2026-01-01 00:00 UTC", "x")
     assert code == 0
-    assert [argv[:2] for argv, _ in runner.calls] == [["ssh", "ops-arm"]] * 5
-    read, pull, swap, up, ps = (argv[-1] for argv, _ in runner.calls)
+    assert [argv[:2] for argv, _ in runner.calls] == [["ssh", "ops-arm"]] * 6
+    read, pull, swap, up, ps, noted = (argv[-1] for argv, _ in runner.calls)
     assert read.startswith("sudo sh -c ")
     assert "cat /opt/ayeops/central/grafana/provisioning/alerting/rules.yaml" in read
     assert pull == remote(pull_script("/opt/ayeops/central"), True)
@@ -372,6 +421,7 @@ def test_deploy_ships_swaps_starts_and_reports(capsys: pytest.CaptureFixture[str
     assert "\nS=$D/.aye-staging\n" in swap
     assert "cd /opt/ayeops/central && docker compose up -d --remove-orphans" in up
     assert "ps --all --format json" in ps
+    assert noted == remote(record_script("/opt/ayeops/central"), True)
     assert runner.calls[0][1] is None
     blob = runner.calls[2][1]
     assert blob is not None
@@ -385,6 +435,17 @@ def test_deploy_ships_swaps_starts_and_reports(capsys: pytest.CaptureFixture[str
     assert out.splitlines()[0] == "ops-arm:/opt/ayeops/central: 1 file(s) changed, 0 removed"
     assert any(
         line.split()[:4] == ["grafana", "running", "1", "file(s)"] for line in out.splitlines()
+    )
+    assert (
+        out.splitlines()[-1]
+        == "ops-arm: deploy recorded: 1 service(s) changed (grafana), 0 removed"
+    )
+    sent = (runner.calls[5][1] or b"").decode().splitlines()
+    assert sent[:3] == ["result ok", "commit x", "build_time 2026-01-01 00:00 UTC"]
+    assert sent[3].startswith("by ")
+    assert "touched grafana" in sent
+    assert sum(line.startswith("service ") for line in sent) == len(
+        yaml.safe_load((RENDERED / "central" / "compose.yaml").read_text("utf-8"))["services"]
     )
 
 
@@ -405,10 +466,10 @@ def test_deploy_stops_before_compose_when_the_swap_fails(
 def test_deploy_gives_every_ssh_call_the_timeout() -> None:
     runner = FakeSsh(Result(0), Result(0))
     assert deploy(EXAMPLE, "central", runner=runner, timeout=42) == 0
-    assert runner.timeouts == [42] * 5
+    assert runner.timeouts == [42] * 6
     default = FakeSsh(Result(0), Result(0))
     deploy(EXAMPLE, "central", runner=default)
-    assert default.timeouts == [TIMEOUT] * 5
+    assert default.timeouts == [TIMEOUT] * 6
     assert TIMEOUT >= 1800
 
 
@@ -429,7 +490,8 @@ def test_a_compose_up_that_times_out_fails_the_deploy(
 ) -> None:
     runner = FakeSsh(Result(0), Result(TIMED_OUT, "", "ssh timed out after 5s"))
     assert deploy(EXAMPLE, "central", runner=runner, timeout=5) == 1
-    assert len(runner.calls) == 4
+    assert len(runner.calls) == 5
+    assert (runner.calls[4][1] or b"").startswith(b"result up-failed\n")
     assert capsys.readouterr().err.splitlines() == [
         "ssh timed out after 5s",
         "central: docker compose up failed",
@@ -439,7 +501,7 @@ def test_a_compose_up_that_times_out_fails_the_deploy(
 def test_deploy_fails_when_compose_up_fails(capsys: pytest.CaptureFixture[str]) -> None:
     runner = FakeSsh(Result(0), Result(1, "", "boom"))
     assert deploy(EXAMPLE, "central", runner=runner) == 1
-    assert len(runner.calls) == 4
+    assert len(runner.calls) == 5
     assert capsys.readouterr().err.splitlines() == ["boom", "central: docker compose up failed"]
 
 
@@ -447,6 +509,7 @@ def test_deploy_fails_when_compose_ps_fails(capsys: pytest.CaptureFixture[str]) 
     runner = FakeSsh(Result(0), Result(0), ps=Result(1, "", "no ps"))
     assert deploy(EXAMPLE, "central", runner=runner) == 1
     assert capsys.readouterr().err.splitlines() == ["no ps"]
+    assert (runner.calls[-1][1] or b"").startswith(b"result ps-failed\n")
 
 
 def test_deploy_fails_when_a_declared_service_has_no_container(
@@ -455,6 +518,7 @@ def test_deploy_fails_when_a_declared_service_has_no_container(
     runner = FakeSsh(Result(0), Result(0), drop={"grafana"})
     assert deploy(EXAMPLE, "central", runner=runner) == 1
     assert capsys.readouterr().err.splitlines() == ["grafana: declared but has no container"]
+    assert (runner.calls[-1][1] or b"").startswith(b"result unhealthy\n")
 
 
 def test_deploy_refuses_a_manifest_that_fails_the_check(
@@ -664,9 +728,10 @@ def test_deploy_with_the_helper_runs_each_step_through_sudo_and_the_helper(
     assert code == 0
     helper = "sudo -n /usr/local/libexec/ayeops/aye-host /opt/ayeops/central"
     assert [argv for argv, _ in runner.calls] == [
-        ["ssh", "aye@ops", f"{helper} {step}"] for step in ("rules", "pull", "swap", "up", "ps")
+        ["ssh", "aye@ops", f"{helper} {step}"]
+        for step in ("rules", "pull", "swap", "up", "ps", "record")
     ]
-    assert [stdin is None for _, stdin in runner.calls] == [True, False, False, True, True]
+    assert [stdin is None for _, stdin in runner.calls] == [True, False, False, True, True, False]
     assert capsys.readouterr().out.splitlines()[0] == (
         "aye@ops:/opt/ayeops/central: 1 file(s) changed, 0 removed"
     )
@@ -700,7 +765,7 @@ def test_deploy_refuses_sudo_and_helper_together(capsys: pytest.CaptureFixture[s
     runner = FakeSsh(Result(0), Result(0))
     assert deploy(EXAMPLE, "central", sudo=True, runner=runner, helper=True) == 2
     assert runner.calls == []
-    assert "exclude each other" in capsys.readouterr().err
+    assert capsys.readouterr() == ("", "--helper and --sudo exclude each other\n")
 
 
 def test_the_helper_and_the_swap_name_the_paths_deploy_uses() -> None:
@@ -783,7 +848,7 @@ def test_deploy_installs_the_backup_timers_after_compose_up(
 ) -> None:
     runner = FakeSsh(Result(0, "changed compose.yaml\n"), Result(0), ps=edge_ps())
     assert deploy(EXAMPLE, "edge", "ops-edge", True, runner=runner) == 0
-    _, _, up, timers, ps = (argv[-1] for argv, _ in runner.calls)
+    _, _, up, timers, ps, _ = (argv[-1] for argv, _ in runner.calls)
     assert "docker compose up" in up and "docker compose ps" in ps
     assert timers.startswith("sudo sh -c 'set -- /opt/ayeops/edge\nset -eu\nD=$1\n")
     assert "\nU=/etc/systemd/system\n" in timers
@@ -801,7 +866,7 @@ def test_deploy_with_the_helper_runs_the_timers_step_of_the_helper() -> None:
     assert deploy(EXAMPLE, "edge", "aye@edge", runner=runner, helper=True) == 0
     helper = f"sudo -n {HELPER} /opt/ayeops/edge"
     assert [argv[-1] for argv, _ in runner.calls] == [
-        f"{helper} {step}" for step in ("pull", "swap", "up", "timers", "ps")
+        f"{helper} {step}" for step in ("pull", "swap", "up", "timers", "ps", "record")
     ]
 
 
@@ -826,6 +891,7 @@ def test_units_the_swap_removed_are_taken_off_the_host_too(
         "up",
         "timers",
         "ps",
+        "record",
     ]
     assert "central: 0 backup timer(s), 0 unit file(s) changed, 1 removed" in (
         capsys.readouterr().out.splitlines()
@@ -852,6 +918,7 @@ def test_the_deploy_after_a_failed_removal_of_the_last_timer_takes_the_units_off
         "up",
         "timers",
         "ps",
+        "record",
     ]
     out = capsys.readouterr().out.splitlines()
     assert "central: 0 backup timer(s), 0 unit file(s) changed, 2 removed" in out
@@ -896,7 +963,8 @@ def test_a_failed_timers_step_fails_the_deploy_after_the_stack_is_up(
     refused = Result(64, "", "aye-host: usage: aye-host </opt/ayeops/name> rules|swap|up|ps|diff")
     runner = FakeSsh(Result(0), Result(0), ps=edge_ps(), timers=refused)
     assert deploy(EXAMPLE, "edge", runner=runner, helper=True) == 1
-    assert runner.calls[-1][0][-1].endswith(" ps")
+    assert runner.calls[-2][0][-1].endswith(" ps")
+    assert (runner.calls[-1][1] or b"").startswith(b"result unhealthy\n")
     err = capsys.readouterr().err.splitlines()
     assert err[:2] == [refused.err, "edge: backup timers not installed"]
     assert "run the aye host-init script of this host again" in err[2]
@@ -1110,7 +1178,7 @@ def test_deploy_pulls_on_the_staged_compose_before_it_swaps() -> None:
     runner = FakeSsh(Result(0), Result(0))
     assert deploy(EXAMPLE, "central", runner=runner, helper=True) == 0
     steps = [argv[-1].split()[-1] for argv, _ in runner.calls]
-    assert steps == ["rules", "pull", "swap", "up", "ps"]
+    assert steps == ["rules", "pull", "swap", "up", "ps", "record"]
     assert runner.calls[1][1] == (RENDERED / "central" / "compose.yaml").read_bytes()
     blob = runner.calls[2][1]
     assert blob is not None
@@ -1187,6 +1255,18 @@ def test_without_the_helper_a_pull_that_never_staged_gets_no_host_init_hint(
 
 FAKE_COMPOSE = """#!/bin/sh
 echo "$*" >> "$STATE/docker.log"
+echo "${DOCKER_CONFIG:-none}" >> "$STATE/config.log"
+if [ "$1" = login ]; then
+  token=$(cat)
+  printf '%s|' "$token" >> "$STATE/tokens"
+  case " $* " in
+    *" baduser "*) echo "Error response from daemon: unauthorized: wrong password" >&2; exit 1 ;;
+    *" leaky "*) echo "denied for $token" >&2; exit 1 ;;
+  esac
+  echo '{"auths": {}}' > "$DOCKER_CONFIG/config.json"
+  echo "Login Succeeded"
+  exit 0
+fi
 prev=
 for a in "$@"; do
   if [ "$prev" = -f ]; then cp "$a" "$STATE/seen.yaml"; fi
@@ -1294,10 +1374,12 @@ def test_a_deploy_whose_pull_fails_keeps_the_live_files_and_never_runs_up(
     target = tmp_path / "central"
     first = {"compose.yaml": "old\n", "kept.yml": "k\n"}
     assert sh_env(swap_script(target.as_posix()), tarball(first), env).returncode == 0
-    before = {path.name: path.read_bytes() for path in target.iterdir()}
+    before = {path.name: path.read_bytes() for path in target.iterdir() if path.is_file()}
+    assert sorted(path.name for path in target.iterdir() if path.is_dir()) == [".aye-deploys"]
     (state / "fail").write_text("", encoding="utf-8")
     assert deploy(EXAMPLE, "central", directory=target.as_posix(), runner=local_runner(env)) == 1
-    assert {path.name: path.read_bytes() for path in target.iterdir()} == before
+    assert {path.name: path.read_bytes() for path in target.iterdir() if path.is_file()} == before
+    assert list((target / ".aye-deploys").iterdir()) == []
     log = (state / "docker.log").read_text("utf-8").splitlines()
     assert log
     assert all(" pull " in line or line.endswith(" config --services") for line in log)
@@ -1320,6 +1402,10 @@ def test_a_deploy_whose_pull_passes_swaps_then_starts_compose(
     assert [line.split()[-1] for line in log] == ["--ignore-buildable", "--remove-orphans", "json"]
     assert (state / "seen.yaml").read_bytes() == (target / "compose.yaml").read_bytes()
     assert not (target / STAGING).exists()
+    journal = (target / ".aye-deploys" / "ayeops_deploy.prom").read_text("utf-8").splitlines()
+    assert journal[1] == "# TYPE ayeops_deploy_timestamp_seconds gauge"
+    assert 'result="ok"' in journal[2]
+    assert 'baseline="no"' in journal[2]
 
 
 def connected(**hosts: Any) -> Manifest:
@@ -2057,3 +2143,959 @@ def test_deploy_stamps_the_render_with_the_given_build_time_and_commit(
     assert asked == [(EXAMPLE, "T", "C")]
     assert rendered == [EXAMPLE_STAMP]
     assert runner.calls[1][1] == (RENDERED / "central" / "compose.yaml").read_bytes()
+
+
+def test_deploy_records_the_stamp_and_who_ran_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AYE_DEPLOY_BY", "ci on main")
+    runner = FakeSsh(Result(0), Result(0))
+    assert deploy(EXAMPLE, "central", runner=runner, time="T 1", commit="abc1234+") == 0
+    sent = (runner.calls[-1][1] or b"").decode().splitlines()
+    assert sent[:4] == ["result ok", "commit abc1234+", "build_time T 1", "by ci on main"]
+
+
+def test_a_fleet_records_each_host_with_the_stamp(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AYE_DEPLOY_BY", "ops")
+    runner = FakeSsh(Result(0), Result(0), ps=edge_ps())
+    assert fleet(EXAMPLE, ["edge"], runner=runner, time="T", commit="c1") == 0
+    sent = (runner.calls[-1][1] or b"").decode().splitlines()
+    assert sent[:4] == ["result ok", "commit c1", "build_time T", "by ops"]
+    assert "edge: deploy recorded: 1 service(s) changed (grafana), 0 removed" in (
+        capsys.readouterr().out.splitlines()
+    )
+
+
+def test_deployer_takes_aye_deploy_by_then_the_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(getpass, "getuser", lambda: "mykola")
+    assert deployer({"AYE_DEPLOY_BY": " release bot "}) == "release bot"
+    assert deployer({"AYE_DEPLOY_BY": "  "}) == "mykola"
+    assert deployer({}) == "mykola"
+
+    def nobody() -> str:
+        raise OSError("no user")
+
+    monkeypatch.setattr(getpass, "getuser", nobody)
+    assert deployer({}) == ""
+
+    def unknown() -> str:
+        raise KeyError("uid")
+
+    monkeypatch.setattr(getpass, "getuser", unknown)
+    assert deployer({}) == ""
+
+
+def test_service_sums_hash_each_compose_definition_with_its_keys_sorted() -> None:
+    when = datetime.date(2026, 1, 2)
+    compose = {"services": {"web": {"image": "x", "labels": {"b": 1, "a": when}}, "db": {}}}
+    web = '{"image": "x", "labels": {"a": "2026-01-02", "b": 1}}'
+    assert service_sums(compose) == {
+        "web": hashlib.sha256(web.encode()).hexdigest()[:12],
+        "db": hashlib.sha256(b"{}").hexdigest()[:12],
+    }
+    assert service_sums({"services": None}) == {}
+    assert service_sums({}) == {}
+
+
+def test_record_input_is_one_line_per_field_service_and_touched_service() -> None:
+    note = Note("abc\n1", "2026-01-01 00:00 UTC", "ci\tbot ")
+    compose = {"services": {"web": {"image": "x"}, "db": {}}}
+    sums = service_sums(compose)
+    assert (
+        record_input(note, "ok", compose, ["web", "api"])
+        == (
+            "result ok\ncommit abc 1\nbuild_time 2026-01-01 00:00 UTC\nby ci bot\n"
+            f"service db {sums['db']}\nservice web {sums['web']}\n"
+            "touched api\ntouched web\n"
+        ).encode()
+    )
+    assert one_line(" a \n b\r\nc ") == "a b c"
+
+
+def test_parse_record_reads_the_baseline_and_the_service_lists() -> None:
+    out = "recorded 5\nbaseline yes\nchanged a,b\nremoved c\nchanged z\n"
+    assert parse_record(out) == (True, ["a", "b"], ["c"])
+    assert parse_record("recorded 5\nbaseline no\nchanged \nremoved \n") == (False, [], [])
+    assert parse_record("recorded 5\n") == (False, [], [])
+    assert parse_record("recorded 5 at noon\nbaseline yes\nchanged a\n") == (True, ["a"], [])
+    assert parse_record("baseline yes\nchanged a\n") is None
+    assert parse_record("") is None
+    assert names(",a,,b,") == ["a", "b"]
+
+
+def test_record_text_says_what_the_deploy_changed() -> None:
+    assert record_text(False, ["x"], []) == (
+        "deploy recorded, the first on this host: the services it changed are not known"
+    )
+    assert record_text(True, [], []) == "deploy recorded: 0 service(s) changed, 0 removed"
+    assert record_text(True, ["a", "b"], ["c"]) == (
+        "deploy recorded: 2 service(s) changed (a, b), 1 removed (c)"
+    )
+    assert record_text(True, ["a"], ["c", "d"]) == (
+        "deploy recorded: 1 service(s) changed (a), 2 removed (c, d)"
+    )
+
+
+RECORD_HINT = (
+    f"box: --helper needs the record step of {HELPER}; "
+    "run the aye host-init script of this host again if it predates the record step\n"
+)
+NOT_RECORDED = "box: deploy not recorded on the host; the deploy itself is not affected\n"
+HELPER_STEPS = remote_steps("/opt/ayeops/box", False, True)
+
+
+@pytest.mark.parametrize(
+    ("steps", "answer", "recorded", "out", "err"),
+    [
+        (
+            NAMED,
+            Result(0, RECORD_OUT),
+            True,
+            "box: deploy recorded: 1 service(s) changed (grafana), 0 removed\n",
+            "",
+        ),
+        (NAMED, Result(1, "recorded 1\n", " refused \n"), False, "", f"refused\n{NOT_RECORDED}"),
+        (NAMED, Result(0, "nothing\n"), False, "", NOT_RECORDED),
+        (HELPER_STEPS, Result(64, "", "usage"), False, "", f"usage\n{NOT_RECORDED}{RECORD_HINT}"),
+        (HELPER_STEPS, Result(TIMED_OUT, "", "late"), False, "", f"late\n{NOT_RECORDED}"),
+    ],
+)
+def test_record_sends_the_record_and_never_fails_the_deploy(
+    steps: dict[str, str], answer: Result, recorded: bool, out: str, err: str
+) -> None:
+    note = Note("c", "t", "me")
+    compose = {"services": {"web": {"image": "x"}}}
+    runner = Scripted(**{steps["record"]: answer})
+    streams = io.StringIO(), io.StringIO()
+    assert record(note, "ok", compose, ["web"], "box", steps, runner, 7, *streams) is recorded
+    assert runner.calls == [
+        (["ssh", "box", steps["record"]], record_input(note, "ok", compose, ["web"]), 7)
+    ]
+    assert (streams[0].getvalue(), streams[1].getvalue()) == (out, err)
+
+
+@pytest.mark.parametrize(
+    ("results", "code", "result"),
+    [
+        ({"ps": WEB_UP}, 0, "ok"),
+        ({"ps": Result(0, json.dumps([{"Service": "web", "State": "exited"}]))}, 1, "unhealthy"),
+        ({"ps": Result(0, "[]")}, 1, "unhealthy"),
+        ({"up": Result(1, "", "boom")}, 1, "up-failed"),
+        ({"ps": Result(1, "", "no ps")}, 1, "ps-failed"),
+    ],
+)
+def test_finish_with_a_note_records_the_result_after_the_swap(
+    results: dict[str, Result], code: int, result: str
+) -> None:
+    files = {"compose.yaml": "services:\n  web:\n    image: x\n    volumes: [./web:/w]\n"}
+    files["web/a.conf"] = "a"
+    runner = Scripted(
+        swap=Result(0, "changed web/a.conf\n"), record=Result(0, RECORD_OUT), **results
+    )
+    note = Note("c", "t", "me")
+    out, err = io.StringIO(), io.StringIO()
+    assert finish(files, "box", "/srv/x", NAMED, runner, 3, out, err, note) == code
+    argv, stdin, limit = runner.calls[-1]
+    assert argv == ["ssh", "box", "record"]
+    assert limit == 3
+    compose = yaml.safe_load(files["compose.yaml"])
+    assert stdin == record_input(note, result, compose, ["web"])
+    assert out.getvalue().endswith(
+        "box: deploy recorded: 1 service(s) changed (grafana), 0 removed\n"
+    )
+
+
+def test_finish_tells_of_a_record_it_could_not_make_on_its_error_stream() -> None:
+    runner = Scripted(ps=WEB_UP, record=Result(1, "", " full \n"))
+    out, err = io.StringIO(), io.StringIO()
+    note = Note("c", "t", "me")
+    assert finish({"compose.yaml": WEB}, "box", "/srv/x", NAMED, runner, 3, out, err, note) == 0
+    assert out.getvalue() == f"box:/srv/x: 0 file(s) changed, 0 removed\n{WEB_TABLE}"
+    assert err.getvalue() == f"full\n{NOT_RECORDED}"
+
+
+def test_finish_records_nothing_when_the_swap_fails() -> None:
+    runner = Scripted(swap=Result(2, "", "tar"))
+    out, err = io.StringIO(), io.StringIO()
+    note = Note("", "", "")
+    assert finish({"compose.yaml": WEB}, "box", "/x", NAMED, runner, 3, out, err, note) == 1
+    assert [argv[-1] for argv, _, _ in runner.calls] == ["swap"]
+
+
+def test_the_record_step_runs_record_sh_in_the_target() -> None:
+    script = record_script("/opt/ayeops/edge")
+    assert script == f"set -- /opt/ayeops/edge\n{hostside('record.sh')}"
+    assert remote_steps("/opt/ayeops/edge", True, False)["record"] == remote(script, True)
+    assert remote_steps("/opt/ayeops/edge", False, True)["record"] == (
+        f"sudo -n {HELPER} /opt/ayeops/edge record"
+    )
+    assert STEPS[-1] == "record"
+
+
+def run_record(target: Path, stdin: str) -> subprocess.CompletedProcess[bytes]:
+    return sh(record_script(target.as_posix()), stdin.encode())
+
+
+def journal(target: Path) -> list[str]:
+    return (target / ".aye-deploys" / "ayeops_deploy.prom").read_text("utf-8").splitlines()
+
+
+SAMPLE = re.compile(
+    r'^ayeops_deploy_timestamp_seconds\{at="(\d+)",baseline="(yes|no)",build_time="([^"]*)",'
+    r'by="([^"]*)",changed="([^"]*)",commit="([^"]*)",removed="([^"]*)",result="([^"]*)"\} (\d+)$'
+)
+
+
+@needs_shell
+def test_record_sh_keeps_a_textfile_of_the_deploys_and_the_service_sums(tmp_path: Path) -> None:
+    target = tmp_path / "edge"
+    first = run_record(
+        target,
+        'result ok\ncommit ab1+\nbuild_time 2026-01-01 00:00 UTC\nby a "b"\\c\n'
+        "service db 0123456789ab\nservice web aaaaaaaaaaaa\nservice bad name\n"
+        "service x$y 000000000000\ntouched web\nnoise here\n",
+    )
+    assert first.returncode == 0, first.stderr
+    lines = first.stdout.decode().splitlines()
+    assert lines[1:] == ["baseline no", "changed ", "removed "]
+    assert re.fullmatch(r"recorded \d+", lines[0])
+    text = journal(target)
+    assert text[:2] == [
+        "# HELP ayeops_deploy_timestamp_seconds Unix time of each aye deploy of this host,"
+        " newest last.",
+        "# TYPE ayeops_deploy_timestamp_seconds gauge",
+    ]
+    found = SAMPLE.match(text[2])
+    assert found is not None
+    at, *labels, value = found.groups()
+    assert at == value == lines[0].split()[1]
+    assert labels == ["no", "2026-01-01 00:00 UTC", "a bc", "", "ab1+", "", "ok"]
+    services = target / ".aye-deploys" / "services"
+    assert services.read_text("utf-8") == "db 0123456789ab\nweb aaaaaaaaaaaa\n"
+    second = run_record(
+        target,
+        "result unhealthy\ncommit c2\nservice api 111111111111\nservice db 0123456789ab\n"
+        "service web bbbbbbbbbbbb\n",
+    )
+    assert second.returncode == 0, second.stderr
+    assert second.stdout.decode().splitlines()[1:] == [
+        "baseline yes",
+        "changed api,web",
+        "removed ",
+    ]
+    third = run_record(target, "result ok\nservice db 0123456789ab\ntouched db\n")
+    assert third.stdout.decode().splitlines()[1:] == [
+        "baseline yes",
+        "changed db",
+        "removed api,web",
+    ]
+    samples = [found for line in journal(target)[2:] if (found := SAMPLE.match(line))]
+    assert len(samples) == len(journal(target)) - 2
+    assert samples[-1].group(8) == "ok"
+    assert len({found.group(1) for found in samples}) == len(samples)
+    assert services.read_text("utf-8") == "db 0123456789ab\n"
+    assert sorted(path.name for path in (target / ".aye-deploys").iterdir()) == [
+        "ayeops_deploy.prom",
+        "services",
+    ]
+
+
+@needs_shell
+def test_record_sh_keeps_the_last_twenty_deploys(tmp_path: Path) -> None:
+    target = tmp_path / "edge"
+    (target / ".aye-deploys").mkdir(parents=True)
+    old = [
+        f'ayeops_deploy_timestamp_seconds{{at="{1000 + i}",result="ok"}} {1000 + i}'
+        for i in range(25)
+    ]
+    (target / ".aye-deploys" / "ayeops_deploy.prom").write_text(
+        "# HELP x\n# TYPE x gauge\n" + "\n".join(old) + "\nother 1\n", encoding="utf-8"
+    )
+    done = run_record(target, "result ok\n")
+    assert done.returncode == 0, done.stderr
+    lines = journal(target)
+    assert len(lines) == 22
+    assert lines[2:21] == old[6:]
+    assert lines[21].startswith('ayeops_deploy_timestamp_seconds{at="')
+
+
+@needs_shell
+@pytest.mark.skipif(sys.platform == "win32", reason="MSYS makes a link a copy")
+def test_record_sh_refuses_a_linked_record_directory(tmp_path: Path) -> None:
+    target = tmp_path / "edge"
+    target.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (target / ".aye-deploys").symlink_to(elsewhere)
+    done = run_record(target, "result ok\n")
+    assert done.returncode == 1
+    assert b"is a symbolic link" in done.stderr
+    assert list(elsewhere.iterdir()) == []
+    (target / ".aye-deploys").unlink()
+    (target / ".aye-deploys").mkdir()
+    (target / ".aye-deploys" / "services").symlink_to(elsewhere / "x")
+    assert run_record(target, "result ok\n").returncode == 1
+    assert list(elsewhere.iterdir()) == []
+
+
+@needs_shell
+def test_the_swap_creates_the_record_directory_for_the_node_exporter_mount(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "edge"
+    done = sh(swap_script(target.as_posix()), tarball({"compose.yaml": "x\n"}))
+    assert done.returncode == 0, done.stderr
+    assert (target / ".aye-deploys").is_dir()
+    assert ".aye-deploys" not in (target / INDEX).read_text("utf-8")
+
+
+GHCR = Login("ghcr.io", "AYE_REGISTRY_GHCR_USER", "AYE_REGISTRY_GHCR_TOKEN")
+HUB = Login("docker.io", "AYE_REGISTRY_HUB_USER", "AYE_REGISTRY_HUB_TOKEN")
+NOT_LOGGED = (
+    "box: not logged in to every registry; the pull goes on with the logins stored before\n"
+)
+LOGIN_HINT = (
+    f"box: --helper needs the login step of {HELPER}; "
+    "run the aye host-init script of this host again if it predates the login step\n"
+)
+
+
+def with_registries(**declared: Any) -> Manifest:
+    data = example_data()
+    data["registries"] = declared
+    return manifest_from(data)
+
+
+def test_the_login_step_runs_login_sh_in_the_target_before_the_pull() -> None:
+    script = login_script("/opt/ayeops/edge")
+    assert script == f"set -- /opt/ayeops/edge\n{hostside('login.sh')}"
+    assert remote_steps("/opt/ayeops/edge", True, False)["login"] == remote(script, True)
+    assert remote_steps("/opt/ayeops/edge", False, False)["login"] == remote(script, False)
+    assert remote_steps("/opt/ayeops/edge", False, True)["login"] == (
+        f"sudo -n {HELPER} /opt/ayeops/edge login"
+    )
+    assert STEPS[:3] == ("rules", "login", "pull")
+
+
+def test_login_input_names_the_keys_and_never_a_value() -> None:
+    assert login_input([GHCR, HUB]) == (
+        b"login ghcr.io AYE_REGISTRY_GHCR_USER AYE_REGISTRY_GHCR_TOKEN\n"
+        b"login docker.io AYE_REGISTRY_HUB_USER AYE_REGISTRY_HUB_TOKEN\n"
+    )
+    assert login_input([]) == b""
+
+
+def test_parse_login_keeps_the_first_answer_of_each_registry() -> None:
+    out = (
+        "ok ghcr.io\nfailed quay.io  bad  creds \nkept ghcr.io\nmissing x.io AYE_REGISTRY_T\n"
+        "refused \nrefused y.io\nstaged z.io\nkept docker.io\n"
+    )
+    assert parse_login(out) == {
+        "ghcr.io": ("ok", ""),
+        "quay.io": ("failed", "bad  creds"),
+        "x.io": ("missing", "AYE_REGISTRY_T"),
+        "y.io": ("refused", ""),
+        "docker.io": ("kept", ""),
+    }
+    assert parse_login("") == {}
+
+
+def test_login_problem_says_what_kept_the_host_from_logging_in() -> None:
+    assert login_problem("x.io", "missing", "AYE_REGISTRY_T") == (
+        "x.io: AYE_REGISTRY_T is not set in .env, not logged in"
+    )
+    assert login_problem("x.io", "failed", "denied") == "x.io: login failed: denied"
+    assert login_problem("x.io", "failed", "") == "x.io: login failed: docker login gave no reason"
+    assert login_problem("x.io", "refused", "") == "x.io: the host refused the login request"
+
+
+@pytest.mark.parametrize(
+    ("steps", "answer", "fine", "out", "err"),
+    [
+        (NAMED, Result(0, "ok ghcr.io\nkept docker.io\n"), True, "box: logged in to ghcr.io\n", ""),
+        (NAMED, Result(0, "kept ghcr.io\nkept docker.io\n", " noise \n"), True, "", ""),
+        (
+            NAMED,
+            Result(1, "ok ghcr.io\nmissing docker.io AYE_REGISTRY_HUB_TOKEN\n", " x \n"),
+            False,
+            "box: logged in to ghcr.io\n",
+            "box: docker.io: AYE_REGISTRY_HUB_TOKEN is not set in .env, not logged in\nx\n"
+            + NOT_LOGGED,
+        ),
+        (
+            NAMED,
+            Result(1, "failed ghcr.io denied\nrefused docker.io\n"),
+            False,
+            "",
+            "box: ghcr.io: login failed: denied\nbox: docker.io: the host refused the login"
+            " request\n" + NOT_LOGGED,
+        ),
+        (NAMED, Result(0, "ok ghcr.io\n"), False, "box: logged in to ghcr.io\n", NOT_LOGGED),
+        (NAMED, Result(64, "", "usage"), False, "", f"usage\n{NOT_LOGGED}"),
+        (HELPER_STEPS, Result(64, "", "usage"), False, "", f"usage\n{NOT_LOGGED}{LOGIN_HINT}"),
+        (HELPER_STEPS, Result(TIMED_OUT, "", "late"), False, "", f"late\n{NOT_LOGGED}"),
+        (
+            HELPER_STEPS,
+            Result(1, "failed ghcr.io no\nkept docker.io\n"),
+            False,
+            "",
+            f"box: ghcr.io: login failed: no\n{NOT_LOGGED}",
+        ),
+    ],
+)
+def test_log_in_reports_each_registry_and_never_stops_the_deploy(
+    steps: dict[str, str], answer: Result, fine: bool, out: str, err: str
+) -> None:
+    runner = Scripted(**{steps["login"]: answer})
+    streams = io.StringIO(), io.StringIO()
+    assert log_in([GHCR, HUB], "box", steps, runner, 9, *streams) is fine
+    assert runner.calls == [(["ssh", "box", steps["login"]], login_input([GHCR, HUB]), 9)]
+    assert (streams[0].getvalue(), streams[1].getvalue()) == (out, err)
+
+
+def test_prepare_logs_in_after_the_rules_and_pulls_even_when_the_login_fails() -> None:
+    runner = Scripted(login=Result(0, "ok ghcr.io\n"))
+    out, err = io.StringIO(), io.StringIO()
+    files = {"compose.yaml": WEB, RULES: "apiVersion: 1\ngroups: []\n"}
+    assert prepare(files, "box", NAMED, runner, 8, out, err, False, [GHCR]) is True
+    assert runner.calls == [
+        (["ssh", "box", "rules"], None, 8),
+        (["ssh", "box", "login"], login_input([GHCR]), 8),
+        (["ssh", "box", "pull"], WEB.encode(), 8),
+    ]
+    assert out.getvalue() == "box: logged in to ghcr.io\n"
+    failing = Scripted(login=Result(1, "failed ghcr.io denied\n"))
+    out, err = io.StringIO(), io.StringIO()
+    assert prepare({"compose.yaml": WEB}, "box", NAMED, failing, 8, out, err, True, [GHCR])
+    assert [argv[-1] for argv, _, _ in failing.calls] == ["login", "pull"]
+    assert err.getvalue() == f"box: ghcr.io: login failed: denied\n{NOT_LOGGED}"
+
+
+def test_ship_hands_the_logins_to_the_pull() -> None:
+    runner = Scripted(ps=WEB_UP, login=Result(0, "ok ghcr.io\n"))
+    out, err = io.StringIO(), io.StringIO()
+    files = {"compose.yaml": WEB}
+    assert ship(files, "box", "/srv/x", NAMED, runner, 8, out, err, False, None, [GHCR]) == 0
+    assert [argv[-1] for argv, _, _ in runner.calls] == ["login", "pull", "swap", "up", "ps"]
+    assert runner.calls[0][1] == login_input([GHCR])
+    assert out.getvalue() == (
+        f"box: logged in to ghcr.io\nbox:/srv/x: 0 file(s) changed, 0 removed\n{WEB_TABLE}"
+    )
+    assert err.getvalue() == ""
+
+
+def test_logins_of_takes_the_declared_registries_the_render_pulls_from() -> None:
+    manifest = with_registries(
+        **{
+            "ghcr.io": {"user": GHCR.user, "token": GHCR.token},
+            "registry.gitlab.com": {"user": "AYE_REGISTRY_GL_USER", "token": "AYE_REGISTRY_GL"},
+        }
+    )
+    edge = {"compose.yaml": (RENDERED / "edge" / "compose.yaml").read_text("utf-8")}
+    assert logins_of(manifest, "edge", edge) == [GHCR]
+    assert logins_of(manifest, "edge", {"compose.yaml": ""}) == []
+    assert logins_of(connected(), "edge", edge) == []
+
+
+def test_deploy_logs_the_host_in_before_the_pull(monkeypatch: pytest.MonkeyPatch) -> None:
+    loaded(monkeypatch, with_registries(**{"ghcr.io": {"user": GHCR.user, "token": GHCR.token}}))
+    runner = FakeSsh(Result(0), Result(0))
+    assert deploy(EXAMPLE, "central", runner=runner) == 0
+    assert len(runner.calls) == 7
+    assert runner.calls[1][0][-1] == remote(login_script("/opt/ayeops/central"), False)
+    assert runner.calls[1][1] == login_input([GHCR])
+    assert "--policy missing" in runner.calls[2][0][-1]
+
+
+def test_a_fleet_logs_each_host_in_before_its_pull(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    loaded(monkeypatch, with_registries(**{"ghcr.io": {"user": GHCR.user, "token": GHCR.token}}))
+    runner = FakeSsh(Result(0), Result(0), ps=edge_ps())
+    assert fleet(EXAMPLE, ["edge"], runner=runner, helper=True) == 0
+    commands = [argv[-1] for argv, _ in runner.calls]
+    assert commands[:2] == [f"sudo -n {HELPER} /opt/ayeops/edge {step}" for step in STEPS[1:3]]
+    assert runner.calls[0][1] == login_input([GHCR])
+    assert "edge: logged in to ghcr.io" in capsys.readouterr().out.splitlines()
+
+
+ENV_FILE = (
+    "# keys of the host\n"
+    "export AYE_REGISTRY_GHCR_USER = acme-bot\n"
+    'AYE_REGISTRY_GHCR_TOKEN="ghp secret one"\n'
+    "AYE_REGISTRY_HUB_USER=hubber # the Docker ID\n"
+    "AYE_REGISTRY_HUB_TOKEN='dckr#two'\n"
+    "AYE_REGISTRY_BAD_USER=baduser\n"
+    "AYE_REGISTRY_BAD_TOKEN=bad-three\n"
+    "AYE_REGISTRY_LEAK_USER=leaky\n"
+    "AYE_REGISTRY_LEAK_TOKEN=leak-four\n"
+    "AYE_REGISTRY_EMPTY_TOKEN=\n"
+    "AYE_REGISTRY_GHCR_USERX=wrong\n"
+    "AYE_SMTP_PASSWORD=smtp-five\n"
+)
+VALUES = ("ghp secret one", "dckr#two", "bad-three", "leak-four", "smtp-five")
+
+
+def run_login(target: Path, env: dict[str, str], lines: str) -> subprocess.CompletedProcess[bytes]:
+    return sh_env(login_script(target.as_posix()), lines.encode(), env)
+
+
+@needs_shell
+def test_login_sh_logs_in_with_the_env_values_passing_the_token_on_stdin(tmp_path: Path) -> None:
+    env, state = compose_env(tmp_path)
+    target = tmp_path / "edge"
+    target.mkdir()
+    (target / ".env").write_text(ENV_FILE, encoding="utf-8", newline="\n")
+    asked = (
+        "login ghcr.io AYE_REGISTRY_GHCR_USER AYE_REGISTRY_GHCR_TOKEN\n"
+        "login docker.io AYE_REGISTRY_HUB_USER AYE_REGISTRY_HUB_TOKEN\n"
+        "login quay.io AYE_REGISTRY_BAD_USER AYE_REGISTRY_BAD_TOKEN\n"
+        "login leak.io AYE_REGISTRY_LEAK_USER AYE_REGISTRY_LEAK_TOKEN\n"
+        "login x.io AYE_REGISTRY_GHCR_USER AYE_REGISTRY_EMPTY_TOKEN\n"
+        "login z.io AYE_REGISTRY_NONE AYE_REGISTRY_GHCR_TOKEN\n"
+        "login y.io AYE_REGISTRY_GHCR_USER AYE_SMTP_PASSWORD\n"
+        "login -x.io AYE_REGISTRY_GHCR_USER AYE_REGISTRY_GHCR_TOKEN\n"
+        "login a$b AYE_REGISTRY_GHCR_USER AYE_REGISTRY_GHCR_TOKEN\n"
+        "noise ghcr.io\n"
+        "login w.io AYE_REGISTRY_GHCR_USER AYE_registry_lower"
+    )
+    done = run_login(target, env, asked)
+    assert done.returncode == 1
+    assert done.stdout.decode().splitlines() == [
+        "ok ghcr.io",
+        "ok docker.io",
+        "failed quay.io Error response from daemon: unauthorized: wrong password",
+        "failed leak.io docker login failed, its message held the token and is withheld",
+        "missing x.io AYE_REGISTRY_EMPTY_TOKEN",
+        "missing z.io AYE_REGISTRY_NONE",
+        "refused y.io",
+        "refused -x.io",
+        "refused a$b",
+        "refused w.io",
+    ]
+    logged = (state / "docker.log").read_text("utf-8").splitlines()
+    assert logged == [
+        "login --username acme-bot --password-stdin ghcr.io",
+        "login --username hubber --password-stdin",
+        "login --username baduser --password-stdin quay.io",
+        "login --username leaky --password-stdin leak.io",
+    ]
+    assert (state / "tokens").read_text("utf-8") == "ghp secret one|dckr#two|bad-three|leak-four|"
+    config = (target / ".aye-docker").as_posix()
+    assert set((state / "config.log").read_text("utf-8").split()) == {config}
+    output = done.stdout + done.stderr
+    assert not [value for value in VALUES if value.encode() in output]
+    kept = (target / ".aye-docker" / "logins").read_text("utf-8").splitlines()
+    assert [line.split()[0] for line in kept] == ["ghcr.io", "docker.io"]
+    assert all(re.fullmatch(r"[0-9a-f]{64}", line.split()[1]) for line in kept)
+    assert not [value for value in VALUES if value in "".join(kept)]
+    if os.name == "posix":
+        assert (target / ".aye-docker").stat().st_mode & 0o777 == 0o700
+        assert (target / ".aye-docker" / "logins").stat().st_mode & 0o777 == 0o600
+
+
+@needs_shell
+def test_login_sh_keeps_an_unchanged_login_and_logs_in_again_after_a_change(
+    tmp_path: Path,
+) -> None:
+    env, state = compose_env(tmp_path)
+    target = tmp_path / "edge"
+    target.mkdir()
+    (target / ".env").write_text(ENV_FILE, encoding="utf-8", newline="\n")
+    both = (
+        "login ghcr.io AYE_REGISTRY_GHCR_USER AYE_REGISTRY_GHCR_TOKEN\n"
+        "login docker.io AYE_REGISTRY_HUB_USER AYE_REGISTRY_HUB_TOKEN\n"
+    )
+    assert run_login(target, env, both).stdout == b"ok ghcr.io\nok docker.io\n"
+    again = run_login(target, env, both)
+    assert again.returncode == 0
+    assert again.stdout == b"kept ghcr.io\nkept docker.io\n"
+    assert len((state / "docker.log").read_text("utf-8").splitlines()) == 2
+    changed = ENV_FILE.replace("ghp secret one", "ghp secret six")
+    (target / ".env").write_text(changed, encoding="utf-8", newline="\n")
+    assert run_login(target, env, both).stdout == b"ok ghcr.io\nkept docker.io\n"
+    kept = (target / ".aye-docker" / "logins").read_text("utf-8").splitlines()
+    assert [line.split()[0] for line in kept] == ["docker.io", "ghcr.io"]
+    (target / ".aye-docker" / "config.json").unlink()
+    assert run_login(target, env, both).stdout == b"ok ghcr.io\nok docker.io\n"
+
+
+@needs_shell
+def test_login_sh_without_an_env_file_logs_in_nowhere(tmp_path: Path) -> None:
+    env, state = compose_env(tmp_path)
+    target = tmp_path / "edge"
+    target.mkdir()
+    done = run_login(target, env, "login ghcr.io AYE_REGISTRY_GHCR_USER AYE_REGISTRY_GHCR_TOKEN")
+    assert done.returncode == 1
+    assert done.stdout == b"missing ghcr.io AYE_REGISTRY_GHCR_USER\n"
+    assert not (state / "docker.log").exists()
+    assert run_login(target, env, "").returncode == 0
+
+
+@needs_shell
+@pytest.mark.skipif(sys.platform == "win32", reason="MSYS makes a link a copy")
+def test_login_sh_refuses_a_linked_env_or_docker_config(tmp_path: Path) -> None:
+    env, state = compose_env(tmp_path)
+    target = tmp_path / "edge"
+    target.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / ".env").write_text(ENV_FILE, encoding="utf-8")
+    line = "login ghcr.io AYE_REGISTRY_GHCR_USER AYE_REGISTRY_GHCR_TOKEN\n"
+    (target / ".env").symlink_to(elsewhere / ".env")
+    done = run_login(target, env, line)
+    assert done.returncode == 1
+    assert b"is a symbolic link" in done.stderr
+    (target / ".env").unlink()
+    (target / ".env").write_text(ENV_FILE, encoding="utf-8")
+    (target / ".aye-docker").symlink_to(elsewhere)
+    assert run_login(target, env, line).returncode == 1
+    assert sorted(path.name for path in elsewhere.iterdir()) == [".env"]
+    assert not (state / "docker.log").exists()
+
+
+@needs_shell
+def test_the_pull_uses_the_deploy_login_once_there_is_one(tmp_path: Path) -> None:
+    env, state = compose_env(tmp_path)
+    target = tmp_path / "central"
+    target.mkdir()
+    assert sh_env(pull_script(target.as_posix()), b"services: {}\n", env).returncode == 0
+    (target / ".aye-docker").mkdir()
+    assert sh_env(pull_script(target.as_posix()), b"services: {}\n", env).returncode == 0
+    (target / ".aye-docker" / "config.json").write_text("{}", encoding="utf-8")
+    assert sh_env(pull_script(target.as_posix()), b"services: {}\n", env).returncode == 0
+    used = (state / "config.log").read_text("utf-8").split()
+    assert used == ["none", "none", (target / ".aye-docker").as_posix()]
+
+
+LEAVES = ("leaf1", "leaf2")
+SWAPPED = "{0}:/opt/ayeops/{0}: 0 file(s) changed, 0 removed"
+FIRST_RECORD = "{0}: deploy recorded, the first on this host: the services it changed are not known"
+
+
+def with_leaves() -> Manifest:
+    data = example_data()
+    for leaf in LEAVES:
+        data["hosts"][leaf] = copy.deepcopy(data["hosts"]["edge"])
+    return manifest_from(data)
+
+
+def quick(monkeypatch: pytest.MonkeyPatch, manifest: Manifest) -> list[Stamp | None]:
+    stamps: list[Stamp | None] = []
+
+    def render(manifest: Manifest, modules: Any, stamp: Stamp | None = None) -> dict[str, str]:
+        stamps.append(stamp)
+        return render_once(manifest, modules, stamp)
+
+    loaded(monkeypatch, manifest)
+    monkeypatch.setattr(deploy_module, "check_manifest", check_once)
+    monkeypatch.setattr(deploy_module, "render_tree", render)
+    return stamps
+
+
+class Terminal(io.StringIO):
+    def __init__(self) -> None:
+        super().__init__()
+        self.shown = ""
+
+    def flush(self) -> None:
+        self.shown = self.getvalue()
+
+
+def on_terminal(monkeypatch: pytest.MonkeyPatch) -> Terminal:
+    terminal = Terminal()
+    monkeypatch.setattr(sys, "stdout", terminal)
+    monkeypatch.setattr(sys, "stderr", terminal)
+    return terminal
+
+
+class Lanes:
+    def __init__(
+        self,
+        answers: dict[tuple[str, str], Result | Exception] | None = None,
+        sudo: bool = False,
+        helper: bool = False,
+    ) -> None:
+        self.answers = answers or {}
+        self.steps = {
+            command: (host, step)
+            for host in ("central", "edge", *LEAVES)
+            for step, command in remote_steps(f"{REMOTE_ROOT}/{host}", sudo, helper).items()
+        }
+        self.lock = threading.Lock()
+        self.calls: list[tuple[str, str, str, float]] = []
+        self.shown: dict[str, str] = {}
+        self.services: dict[str, list[str]] = {}
+
+    def __call__(self, argv: list[str], stdin: bytes | None, timeout: float) -> Result:
+        alias = argv[1]
+        host, step = self.steps[argv[-1]]
+        with self.lock:
+            self.calls.append((alias, host, step, timeout))
+            self.shown.setdefault(alias, getattr(sys.stdout, "shown", ""))
+        answer = self.answers.get((alias, step))
+        if isinstance(answer, Exception):
+            raise answer
+        if answer is not None:
+            return answer
+        if step == "swap":
+            assert stdin is not None
+            with tarfile.open(fileobj=io.BytesIO(stdin), mode="r:gz") as archive:
+                member = archive.extractfile("compose.yaml")
+                assert member is not None
+                self.services[alias] = list(yaml.safe_load(member.read())["services"])
+        if step == "pull":
+            return Result(0, f"{STAGED}\n")
+        if step == "record":
+            return Result(0, "recorded 1767225600\nbaseline no\n")
+        if step == "ps":
+            rows = [{"Service": name, "State": "running"} for name in self.services[alias]]
+            return Result(0, json.dumps(rows))
+        return Result(0)
+
+
+def lanes_of(text: str, tail: str) -> dict[str, list[str]]:
+    assert text.endswith(tail)
+    lines = text.removesuffix(tail).splitlines()
+    assert lines[0].startswith("== ")
+    found: dict[str, list[str]] = {}
+    current: list[str] = []
+    for line in lines:
+        if line.startswith("== "):
+            current = found.setdefault(line, [])
+        else:
+            current.append(line)
+    return found
+
+
+@pytest.mark.parametrize(
+    ("hosts", "ssh", "sudo", "helper", "directory", "err"),
+    [
+        (["edge"], None, True, True, None, "--helper and --sudo exclude each other\n"),
+        (
+            ["edge", "nope", "gone"],
+            None,
+            False,
+            False,
+            None,
+            f"{EXAMPLE}: unknown host 'nope'\n{EXAMPLE}: unknown host 'gone'\n",
+        ),
+        ([], None, False, False, None, ""),
+        (
+            ["edge", "central"],
+            "ops",
+            False,
+            False,
+            None,
+            "--ssh names the destination of one host, not of a fleet\n",
+        ),
+        (
+            ["edge"],
+            None,
+            False,
+            False,
+            "/srv/x",
+            "edge: its backup timers run the jobs from /opt/ayeops/edge,"
+            " deploy it there and not to /srv/x\n",
+        ),
+    ],
+)
+def test_a_fleet_refuses_its_options_and_hosts_before_any_call(
+    hosts: list[str],
+    ssh: str | None,
+    sudo: bool,
+    helper: bool,
+    directory: str | None,
+    err: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    quick(monkeypatch, connected())
+    runner = Lanes()
+    assert fleet(EXAMPLE, hosts, ssh, sudo, directory, runner=runner, helper=helper) == 2
+    assert runner.calls == []
+    assert capsys.readouterr() == ("", err)
+
+
+def test_a_fleet_deploys_nothing_of_a_manifest_that_fails_the_check(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    quick(monkeypatch, connected(central={"port": 22}))
+    runner = Lanes()
+    assert fleet(EXAMPLE, ["edge"], runner=runner) == 1
+    assert runner.calls == []
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert said.err.endswith(f"\n{EXAMPLE}: not deployed, fix the errors first\n")
+
+
+def test_a_dry_run_takes_every_host_one_per_wave_by_default_and_one_host_with_its_ssh(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    quick(monkeypatch, with_leaves())
+    runner = Lanes()
+    assert fleet(EXAMPLE, None, runner=runner, dry_run=True) == 0
+    assert capsys.readouterr() == (
+        "canary: edge\nwave 1: leaf1\nwave 2: leaf2\nwave 3: central\n",
+        "",
+    )
+    assert fleet(EXAMPLE, ["leaf2"], "ops", runner=runner, dry_run=True) == 0
+    assert capsys.readouterr() == ("canary: leaf2\n", "")
+    assert runner.calls == []
+
+
+def test_a_fleet_runs_waves_under_sudo_with_its_stamp_timeout_and_one_block_per_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stamps = quick(monkeypatch, with_leaves())
+    sizes: list[int | None] = []
+
+    class Pool(ThreadPoolExecutor):
+        def __init__(self, max_workers: int | None = None) -> None:
+            sizes.append(max_workers)
+            super().__init__(max_workers)
+
+    monkeypatch.setattr(deploy_module, "ThreadPoolExecutor", Pool)
+    terminal = on_terminal(monkeypatch)
+    runner = Lanes({("leaf2", "record"): Result(1, "", " disk full \n")}, sudo=True)
+    hosts = ["leaf1", "leaf2", "edge", "central"]
+    code = fleet(
+        EXAMPLE,
+        hosts,
+        sudo=True,
+        runner=runner,
+        time="T",
+        commit="c1",
+        timeout=7.5,
+        parallel=2,
+    )
+    assert code == 0
+    assert stamps == [Stamp("T", "c1")]
+    assert sizes == [2]
+    assert {timeout for *_, timeout in runner.calls} == {7.5}
+    assert {alias for alias, host, _, _ in runner.calls if alias != host} == set()
+    assert runner.shown["leaf1"] == "== leaf1 (canary)\n"
+    assert "== leaf2" not in runner.shown["leaf2"]
+    blocks = lanes_of(terminal.getvalue(), summary(dict.fromkeys(hosts, "deployed")) + "\n")
+    headers = list(blocks)
+    assert headers in (
+        ["== leaf1 (canary)", "== leaf2 (wave 1)", "== edge (wave 1)", "== central (wave 2)"],
+        ["== leaf1 (canary)", "== edge (wave 1)", "== leaf2 (wave 1)", "== central (wave 2)"],
+    )
+    for header, lines in blocks.items():
+        host = header.split()[1]
+        assert lines[0] == SWAPPED.format(host)
+        assert sum(line.split()[:2] == ["SERVICE", "STATE"] for line in lines) == 1
+        if host != "leaf2":
+            assert lines[-1] == FIRST_RECORD.format(host)
+    assert blocks["== leaf2 (wave 1)"][-2:] == [
+        "disk full",
+        "leaf2: deploy not recorded on the host; the deploy itself is not affected",
+    ]
+
+
+def test_a_failed_pull_in_a_wave_holds_back_the_pulled_host_and_skips_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    quick(monkeypatch, with_leaves())
+    terminal = on_terminal(monkeypatch)
+    runner = Lanes({("leaf2", "pull"): Result(1, "", " denied \n")})
+    hosts = ["leaf1", "leaf2", "edge", "central"]
+    assert fleet(EXAMPLE, hosts, runner=runner, parallel=2) == 1
+    results = {"leaf1": "deployed", "leaf2": "failed", "edge": "skipped", "central": "skipped"}
+    blocks = lanes_of(terminal.getvalue(), summary(results) + "\n")
+    assert list(blocks) == ["== leaf1 (canary)", "== leaf2 (wave 1)", "== edge (wave 1)"]
+    assert blocks["== leaf2 (wave 1)"] == [
+        "denied",
+        "leaf2: images not pulled, the running stack is untouched",
+    ]
+    assert blocks["== edge (wave 1)"] == [
+        "edge: pulled, not swapped: another host of wave 1 failed before its swap"
+    ]
+    later = sorted((alias, step) for alias, _, step, _ in runner.calls if alias != "leaf1")
+    assert later == [("edge", "pull"), ("leaf2", "pull")]
+
+
+@pytest.mark.parametrize(
+    ("answers", "result", "out", "err"),
+    [
+        (
+            {("edge", "swap"): Result(2, "", " tar: bad \n")},
+            "failed",
+            "",
+            "tar: bad\nedge: files not swapped, the running stack is untouched\n",
+        ),
+        (
+            {("edge", "pull"): Result(TIMED_OUT, "", "ssh timed out after 9s")},
+            "timed out",
+            "",
+            "ssh timed out after 9s\nedge: pull timed out, the running stack is untouched\n",
+        ),
+        (
+            {("edge", "up"): Result(TIMED_OUT, "", "late")},
+            "timed out",
+            f"{SWAPPED.format('edge')}\n{FIRST_RECORD.format('edge')}\n",
+            "late\nedge: docker compose up failed\n",
+        ),
+        ({("edge", "pull"): OSError("no ssh")}, "failed", "", "edge: OSError('no ssh')\n"),
+        (
+            {("edge", "up"): OSError("gone")},
+            "failed",
+            f"{SWAPPED.format('edge')}\n",
+            "edge: OSError('gone')\n",
+        ),
+    ],
+)
+def test_a_failed_canary_says_why_as_it_runs_and_skips_every_other_host(
+    answers: dict[tuple[str, str], Result | Exception],
+    result: str,
+    out: str,
+    err: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    quick(monkeypatch, connected())
+    runner = Lanes(answers)
+    assert fleet(EXAMPLE, ["edge", "central"], runner=runner) == 1
+    table = summary({"edge": result, "central": "skipped"})
+    assert capsys.readouterr() == (f"== edge (canary)\n{out}{table}\n", err)
+    assert {alias for alias, *_ in runner.calls} == {"edge"}
+
+
+def test_a_fleet_of_one_reaches_it_by_its_ssh_alias_and_hints_at_the_helper_pull_step(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    quick(monkeypatch, connected())
+    runner = Lanes({("ops-edge", "pull"): Result(1)}, helper=True)
+    assert fleet(EXAMPLE, ["edge"], "ops-edge", runner=runner, helper=True) == 1
+    assert runner.calls == [("ops-edge", "edge", "pull", TIMEOUT)]
+    hint = PULL_HINT.replace("box:", "ops-edge:")
+    assert capsys.readouterr() == (
+        f"== edge (canary)\n{summary({'edge': 'failed'})}\n",
+        f"ops-edge: images not pulled, the running stack is untouched\n{hint}",
+    )
+
+
+def test_deploy_hands_ship_the_connection_the_stamp_and_the_process_streams(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manifest = connected(edge={"ssh": "ops-edge"})
+    quick(monkeypatch, manifest)
+    monkeypatch.setenv("AYE_DEPLOY_BY", "ops")
+    seen: list[tuple[Any, ...]] = []
+
+    def shipped(*args: Any) -> int:
+        seen.append(args)
+        return 5
+
+    monkeypatch.setattr(deploy_module, "ship", shipped)
+    runner = Lanes()
+    assert deploy(EXAMPLE, "edge", runner=runner, time="T", commit="c1", timeout=4.0) == 5
+    [(files, alias, target, steps, used, timeout, out, err, helper, note, logins)] = seen
+    stamp = Stamp("T", "c1")
+    assert files == host_files(render_once(manifest, load_modules(), stamp), "edge")
+    assert (alias, target, used, timeout) == ("ops-edge", "/opt/ayeops/edge", runner, 4.0)
+    assert steps == remote_steps("/opt/ayeops/edge", False, False)
+    assert out is sys.stdout
+    assert err is sys.stderr
+    assert (helper, note, logins) == (False, Note("c1", "T", "ops"), [])

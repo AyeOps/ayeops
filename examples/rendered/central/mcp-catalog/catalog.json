@@ -66,6 +66,39 @@
       "summary": "{{ .Labels.provider }} spent today more than three times its median day of the last week",
       "title": "AI spend today far above the usual day"
     },
+    "alert-delivery-failing": {
+      "expr": "max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_last_attempt_ok) == bool 0",
+      "for": "10m",
+      "module": "grafana",
+      "name": "alert-delivery-failing",
+      "runbook": "alert-delivery-failing",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-failing.md",
+      "severity": "critical",
+      "summary": "The last notification Grafana on {{ .Labels.host }} sent to the {{ .Labels.receiver }} contact point failed: alerts are not reaching the channel",
+      "title": "Grafana fails to deliver notifications"
+    },
+    "alert-delivery-stale": {
+      "expr": "time() - max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_last_success_timestamp_seconds) > bool max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_max_age_seconds)",
+      "for": "1h",
+      "module": "grafana",
+      "name": "alert-delivery-stale",
+      "runbook": "alert-delivery-stale",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-stale.md",
+      "severity": "warning",
+      "summary": "Grafana on {{ .Labels.host }} has delivered nothing to the {{ .Labels.receiver }} contact point for longer than its drill period: the alert drill did not arrive, so real alerts may not either",
+      "title": "No alert delivered within a drill period"
+    },
+    "autopilot-action-unhealthy": {
+      "expr": "sum by (host, project, group) (increase(ayeops_autopilot_actions_total{result=~\"unhealthy|failed\"}[1h])) > bool 0",
+      "for": "0m",
+      "module": "autopilot",
+      "name": "autopilot-action-unhealthy",
+      "runbook": "autopilot-action-unhealthy",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/autopilot-action-unhealthy.md",
+      "severity": "warning",
+      "summary": "An action of the autopilot on {{ .Labels.host }} failed or left its service unhealthy within the health window in the last hour; it tries nothing else, a person is needed",
+      "title": "Autopilot action did not make the service healthy"
+    },
     "autopilot-cap-reached": {
       "expr": "max by (host, project, group, cap) (ayeops_autopilot_cap_reached) == bool 1",
       "for": "0m",
@@ -76,6 +109,17 @@
       "severity": "warning",
       "summary": "The {{ .Labels.cap }} cap of the autopilot on {{ .Labels.host }} is reached; critical alerts arrive without a diagnosis until it resets",
       "title": "Autopilot spend cap reached"
+    },
+    "autopilot-executor-failing": {
+      "expr": "sum by (host, project, group) (increase(ayeops_autopilot_executor_failures_total[1h])) > bool 0",
+      "for": "0m",
+      "module": "autopilot",
+      "name": "autopilot-executor-failing",
+      "runbook": "autopilot-executor-failing",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/autopilot-executor-failing.md",
+      "severity": "warning",
+      "summary": "The reconciler on {{ .Labels.host }} refused an action of the autopilot or could not be reached in the last hour",
+      "title": "Autopilot executor refused or unreachable"
     },
     "autopilot-failing": {
       "expr": "sum by (host, project, group) (increase(ayeops_autopilot_runs_total{status=\"failed\"}[1h])) > bool 0",
@@ -705,26 +749,48 @@
       "title": "Memory available below 10 %"
     },
     "metrics-shipping-backlog": {
-      "expr": "(sum by (host, project, group) (vmagent_remotewrite_pending_data_bytes) > bool 1800 * sum by (host, project, group) (rate(vmagent_remotewrite_block_size_bytes_sum[1h]))) + (sum by (host, project, group) (vmagent_remotewrite_pending_data_bytes) > bool sum by (host, project, group) (vm_persistentqueue_free_disk_space_bytes))",
+      "expr": "(sum by (host, project, group, url) (vmagent_remotewrite_pending_data_bytes) > bool on (host, project, group) group_left 1800 * sum by (host, project, group) (rate(vmagent_remotewrite_block_size_bytes_sum[1h]))) + (sum by (host, project, group, url) (vmagent_remotewrite_pending_data_bytes) > bool sum by (host, project, group, url) (label_replace(vm_persistentqueue_free_disk_space_bytes, \"url\", \"$1\", \"name\", \"(.*)\")))",
       "for": "15m",
       "module": "metrics",
       "name": "metrics-shipping-backlog",
       "runbook": "metrics-shipping-backlog",
       "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-shipping-backlog.md",
       "severity": "warning",
-      "summary": "vmagent on {{ .Labels.host }} holds more than 30 minutes of its samples or half its queue room unshipped",
+      "summary": "vmagent on {{ .Labels.host }} holds more than 30 minutes of its samples or half its queue room unshipped for target {{ .Labels.url }} (1 is remote_write, 2 the mirror)",
       "title": "vmagent falls behind shipping metrics"
     },
     "metrics-shipping-dropped": {
-      "expr": "sum by (host, project, group) (increase(vm_persistentqueue_blocks_dropped_total[1h])) + sum by (host, project, group) (increase(vmagent_remotewrite_packets_dropped_total[1h])) > bool 0",
+      "expr": "sum by (host, project, group, url) (label_replace(increase(vm_persistentqueue_blocks_dropped_total[1h]), \"url\", \"$1\", \"name\", \"(.*)\")) + sum by (host, project, group, url) (increase(vmagent_remotewrite_packets_dropped_total[1h])) > bool 0",
       "for": "0m",
       "module": "metrics",
       "name": "metrics-shipping-dropped",
       "runbook": "metrics-shipping-dropped",
       "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-shipping-dropped.md",
       "severity": "critical",
-      "summary": "vmagent on {{ .Labels.host }} dropped metrics: its full queue discarded the oldest, or storage rejected a block",
+      "summary": "vmagent on {{ .Labels.host }} dropped metrics for target {{ .Labels.url }} (1 is remote_write, 2 the mirror): its full queue discarded the oldest, or the store rejected a block",
       "title": "vmagent drops metrics"
+    },
+    "metrics-store-budget": {
+      "expr": "label_replace(sum by (host, project, group) (vm_data_size_bytes{job=\"victoriametrics\"}) > bool on (host, project, group) max by (host, project, group) (label_value(ayeops_metrics_store_info{job=\"victoriametrics\"}, \"budget_disk_bytes\")), \"budget\", \"disk\", \"\", \"\") or label_replace(sum by (host, project, group) (vm_cache_entries{job=\"victoriametrics\", type=\"storage/hour_metric_ids\"}) > bool on (host, project, group) max by (host, project, group) (label_value(ayeops_metrics_store_info{job=\"victoriametrics\"}, \"budget_series\")), \"budget\", \"series\", \"\", \"\")",
+      "for": "30m",
+      "module": "metrics",
+      "name": "metrics-store-budget",
+      "runbook": "metrics-store-budget",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-store-budget.md",
+      "severity": "warning",
+      "summary": "The metrics store on {{ .Labels.host }} is over its declared {{ .Labels.budget }} budget",
+      "title": "Metrics store over its budget"
+    },
+    "metrics-store-forecast": {
+      "expr": "sum by (host, project, group) (vm_data_size_bytes{job=\"victoriametrics\"}) / (sum by (host, project, group) (vm_rows{job=\"victoriametrics\", type!~\"indexdb.*\"}) > 0) * sum by (host, project, group) (rate(vm_rows_added_to_storage_total{job=\"victoriametrics\"}[1d])) * on (host, project, group) max by (host, project, group) (label_value(ayeops_metrics_store_info{job=\"victoriametrics\"}, \"retention_seconds\") + 2678400) > bool on (host, project, group) (max by (host, project, group) (label_value(ayeops_metrics_store_info{job=\"victoriametrics\"}, \"budget_disk_bytes\")) or sum by (host, project, group) (vm_data_size_bytes{job=\"victoriametrics\"}) + sum by (host, project, group) (vm_free_disk_space_bytes{job=\"victoriametrics\"} - vm_free_disk_space_limit_bytes{job=\"victoriametrics\"}))",
+      "for": "6h",
+      "module": "metrics",
+      "name": "metrics-store-forecast",
+      "runbook": "metrics-store-forecast",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-store-forecast.md",
+      "severity": "warning",
+      "summary": "At its current ingest rate the metrics store on {{ .Labels.host }} needs more than its disk budget, or than its disk, to hold retention plus 31 days of samples",
+      "title": "Metrics store outgrows its room before samples age out"
     },
     "mutation-score-dropped": {
       "expr": "aye:mutation_score_percent:median30d - aye:mutation_score_percent:last > bool 3",
@@ -1188,6 +1254,7 @@
       "zone": "office"
     }
   },
+  "metrics_url": "http://victoriametrics:8428",
   "project": "acme",
   "runbooks": {
     "acme-db-dump-small": {
@@ -1215,10 +1282,30 @@
       "text": "# AI spend today far above the usual day\n\nToday's cost of a provider (UTC day so far) is more than three times its median day over the\nseven days before, and above `spike_floor_usd` (default $1), so a few cents never page.\n\n## What to do\n\n1. `AyeOps / AI` → «Spend of the day so far by model»: which model, since when.\n2. «Tokens of the day so far by kind»: more output tokens means longer answers or more calls;\n   more uncached input with fewer cache reads means caching broke (a timestamp or a changing\n   field in the cached prefix).\n3. Find the caller by the API key or project in the provider console's usage page.\n4. If it is expected (a backfill, a batch), ignore it for today; the median adapts within a week.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/ai-spend-spike.md"
     },
+    "alert-delivery-failing": {
+      "name": "alert-delivery-failing",
+      "text": "# Grafana fails to deliver notifications\n\nThe newest notification Grafana sent to the contact point (`receiver` label) ended with an\nerror, as the contact point page shows it (\"last delivery attempt\" and its error), and no later\nattempt succeeded for 10 minutes. Alerts fire and are evaluated, but they do not reach the\nchannel. `grafana-reader` reads this state every 5 minutes on a fleet with an\n[alert drill](../modules.md#alert-drill).\n\nThis alert is critical, so with the [`oncall`](../modules.md#oncall) module it reaches GoAlert\nthrough its own webhook even while the Telegram, Slack or email leg is broken; without it, you\nsee it in Grafana, and the [sentinel](../modules.md#sentinel) and\n[`alert-delivery-stale`](alert-delivery-stale.md) speak up once the period passes without a\ndelivery.\n\n## What to do\n\n1. Grafana on the central host, Alerting, Contact points: the error of the last attempt.\n   `docker compose logs grafana | grep -i notify` has the same with the time.\n2. Telegram: `401 Unauthorized` means `AYE_TELEGRAM_BOT_TOKEN` is wrong or was revoked;\n   `400 chat not found` or `403 bot was kicked` means `AYE_TELEGRAM_CHAT_ID` is wrong or the\n   bot left the chat. Slack: `403`, `404` or `410` mean the incoming webhook in\n   `AYE_SLACK_WEBHOOK_URL` was revoked or its channel is gone or archived. Email: an SMTP\n   error names the relay of [`mail`](../manifest.md#mail) and its answer.\n3. A timeout or connection error: the Grafana host cannot reach `api.telegram.org`,\n   `hooks.slack.com` or the mail relay; check its DNS and outbound firewall.\n4. Fix the value in the `.env` of the Grafana host (and of the sentinel's host, which uses the\n   same bot or webhook), then `docker compose up -d grafana`.\n5. Prove it with the `curl` line of `aye drill`: a drill through the whole path. The Test\n   button of the contact point sends a message too, but through a temporary copy of the\n   contact point, so do not count on it to change the recorded attempt. The alert clears within\n   5 minutes of the first successful attempt.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-failing.md"
+    },
+    "alert-delivery-stale": {
+      "name": "alert-delivery-stale",
+      "text": "# No alert delivered within a drill period\n\nGrafana has not delivered a single notification to the contact point (`receiver` label) for\nlonger than the period of the [alert drill](../modules.md#alert-drill): 8 days with\n`every: week`, 36 days with `every: month`, the longest gap between two drills plus a day. The\ndrill should have fired at least once in that time, so either it did not fire, or it fired and\ndid not reach the channel. Real alerts take the same path, so assume they are lost too until\nthis clears.\n\n`grafana-reader` asks Grafana every 5 minutes, with the admin password, for the state of its\ncontact points (`GET /api/alertmanager/grafana/config/api/v1/receivers`, the \"last delivery\nattempt\" of the contact point page) and keeps the time of the newest attempt without an error in\n`/tmp/delivery.json` of the `grafana-reader` volume, so a restart of Grafana or of the reader\ndoes not reset it. Before the first delivery it counts from the reader's first start.\n\nWhen this alert cannot reach you, the [sentinel](../modules.md#sentinel), if one watches the\nGrafana host, reads the same record (its check `delivery`) and sends its own message, and its\ndead-man ping stops until a delivery is recorded again.\n\n## What to do\n\n1. On the Grafana host, Alerting, Contact points: the contact point shows its last delivery\n   attempt and the error, if any. An error: follow\n   [alert-delivery-failing](alert-delivery-failing.md).\n2. No attempt at all: Alerting, Alert rules, group `drill`: is the rule `aye-alert-drill`\n   there, and is it silenced (Alerting, Silences)? A silence over `drill=\"true\"` or over every\n   alert swallows the drill. Is Grafana evaluating rules at all (the `AyeOps / Health`\n   dashboard, `grafana_alerting_rule_evaluations_total`)?\n3. Start a drill by hand: `aye drill` next to the manifest prints the `curl` line that pushes\n   one sample of `ayeops_alert_drill_requested` into VictoriaMetrics; the rule fires within 3\n   minutes and the message should arrive. If the push fails, VictoriaMetrics is the problem.\n4. The reader itself: `docker compose logs grafana-reader` on the Grafana host; lines starting\n   with `delivery:` name the HTTP status of the contact point request or a write error of the\n   record. `ayeops_grafana_reader_delivery_last_success_timestamp_seconds` is the recorded time.\n5. The alert clears within 5 minutes of the next delivered notification, plus the hour of `for`\n   if it fires again.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/alert-delivery-stale.md"
+    },
+    "autopilot-action-unhealthy": {
+      "name": "autopilot-action-unhealthy",
+      "text": "# Autopilot action did not make the service healthy\n\nIn [act mode](../autopilot.md#level-2-first-slice-restart-a-container) the autopilot ran an\naction in the last hour, and either the action failed (`result=\"failed\"`: the executor refused\nit, could not be reached, or Docker returned an error) or the service was still not healthy at\nthe end of the health window (`result=\"unhealthy\"`). The autopilot stops after one action: it\ntries no second hypothesis and runs nothing more for this alert, so the incident is a person's\nnow. The original critical alert keeps paging as before.\n\n## What to do\n\n1. Read what the autopilot did, in the journal of the agent on the host of Grafana:\n\n   ```sh\n   docker compose exec autopilot sh -c 'grep \"\\\"kind\\\":\\\"action\\\"\" /tmp/journal.jsonl | tail -n 5'\n   ```\n\n   The line with `\"status\":\"done\"` or `\"status\":\"failed\"` has the `service`, the `compose_service`\n   and `project` it restarted, `confirmed_by`, `before` and `after` (the status, exit code, error\n   and health of each container as the reconciler saw them), `healthy_after_seconds` or `null`,\n   and for a failure the `reason`. The evidence of the run is in `/tmp/dossiers/<run>.json`; the\n   restart kept the container, so `docker logs <container>` still holds the lines from before it.\n2. `failed` with `executor unreachable` or `executor refused: ...`: see\n   [autopilot-executor-failing](autopilot-executor-failing.md).\n3. `failed` with `restart-failed`: Docker refused the restart; the reconciler's log line of the\n   action (`docker compose logs --tail 50 reconciler`, `\"event\": \"action\"`) has the error.\n4. `unhealthy`: a restart was not the fix. Read the hypotheses of the run\n   (`docker compose exec autopilot python -I /app/autopilot.py runs 5`), work the incident as\n   usual, and record what fixed it, so the hit rate counts a miss and not a hit:\n\n   ```sh\n   docker compose exec autopilot python -I /app/autopilot.py outcome <run> 0 --cause <class> [what was done]\n   ```\n\n5. If the autopilot should not act again until you know more, pause it; this needs no deploy and\n   survives restarts of the agent:\n\n   ```sh\n   docker compose exec autopilot python -I /app/autopilot.py pause \"<why>\"\n   docker compose exec autopilot python -I /app/autopilot.py resume\n   ```\n\nThe alert clears an hour after the action. A restart cannot be undone and needs none: the\ncontainer runs the same image and configuration as before it.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/autopilot-action-unhealthy.md"
+    },
     "autopilot-cap-reached": {
       "name": "autopilot-cap-reached",
       "text": "# Autopilot spend cap reached\n\nThe next autopilot run would cross one of its caps, so runs do not start until the cap resets.\nCritical alerts keep arriving in the ops channel and on-call as usual, without a diagnosis. Each\nalert that came in the meantime is in the journal as `\"status\":\"skipped\"` with\n`\"reason\":\"cap:<cap>\"`.\n\n| `cap` | Resets | Default |\n|---|---|---|\n| `hour` | an hour after the oldest of the last runs | 4 runs an hour (`runs_per_hour`) |\n| `day` | at midnight in `timezone` | 3 USD (`day_usd`) |\n| `night` | at the end of quiet hours | 2 USD for the whole night (`night_usd`) |\n\nA run is counted at `run_usd` when it starts and at its real cost when it ends, so a cap stops\nthe run that could cross it, not the one after. What to check:\n\n- An alert storm: many critical fingerprints at once. `ayeops_autopilot_runs_last_hour` and the\n  `alertname` of the skipped lines show which alert. Fix the storm; raising the cap only spends\n  more on the same answer.\n- Expensive runs: `cost_usd` per line of the journal. Opus runs (an alert of a service in\n  `critical_services`, or the same alert twice within a day) cost about twice as much.\n- A cap set too low for the fleet: raise `day_usd`, `night_usd` or `runs_per_hour` in the\n  manifest, `aye render`, deploy.\n\nThe monthly budget of the provider is the [ai-usage](../modules.md#ai-usage) module's, and its\n`ai-budget-80` alert covers the autopilot's spend together with everything else on that key.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/autopilot-cap-reached.md"
+    },
+    "autopilot-executor-failing": {
+      "name": "autopilot-executor-failing",
+      "text": "# Autopilot executor refused or unreachable\n\nIn [act mode](../autopilot.md#level-2-first-slice-restart-a-container) the autopilot sends each\naction it decided on to the executor inside the [reconciler](../modules.md#reconciler) of the\nsame host, over the Unix socket `/executor/executor.sock` in the `autopilot-executor` volume. In\nthe last hour that request could not be delivered (`reason=\"unreachable\"`), or the executor\nrefused it (`reason=\"refused\"`). Nothing ran either way; the original alert keeps paging.\n\n## What to do\n\n1. The autopilot's journal has the reason:\n\n   ```sh\n   docker compose exec autopilot sh -c 'grep \"\\\"status\\\":\\\"failed\\\"\" /tmp/journal.jsonl | tail -n 3'\n   ```\n\n2. `executor unreachable: ...`: the reconciler is not listening.\n   - `docker compose ps reconciler`: is it running and healthy?\n   - `docker compose logs --tail 50 reconciler | grep executor`: at start it logs\n     `executor-start` with the socket, the actions and the targets; `executor-error` says why the\n     socket could not be opened, or that `AYE_AUTOPILOT_EXECUTOR_SECRET` is missing or shorter\n     than 32 characters (`aye secrets` generates one). Without `executor-start` the reconciler did not get\n     `AYE_RECONCILER_ACTIONS`: render and deploy again (`aye render`, `aye deploy`).\n   - The reconciler with `dry_run: true` refuses act mode in `aye check`; a hand-edited compose\n     file may still have it.\n3. `executor refused: <reason>`: the reconciler checked the request and said no. Its own log\n   line is `\"event\": \"action-refused\"` with the same reason:\n\n   | Reason | Means |\n   |---|---|\n   | `bad-signature` | the request was not signed with `AYE_AUTOPILOT_EXECUTOR_SECRET`: the two containers hold different values. Both read it from the same `.env`; recreate both after changing it |\n   | `stale` | the request was more than 60 seconds old when it arrived: the clocks of the containers differ (they share the host's clock, so this points at a very slow host) |\n   | `replay` | the same request id arrived twice; the second one was refused. Expected only when something replays requests on the socket |\n   | `unknown-action` | the action is not in the executor's own allowlist. Render and deploy again, so both containers carry the same settings |\n   | `undeclared`, `not-a-target` | the compose project or service is not one the render declares for this host, or not a target of the autopilot. Render and deploy again |\n   | `rate-limit-hour`, `rate-limit-day` | the executor already ran `actions_per_hour` or `actions_per_day` actions on that service; the autopilot counts the same, so this means its own count was lost (a new volume) |\n   | `bad-request` | not a well-formed request: something else than the autopilot writes to the socket |\n   | `no-container` | the service has no container to restart; the reconciler's own pass starts exited ones, and `aye deploy` creates missing ones |\n   | `restart-failed` | Docker refused the restart of at least one container; the `errors` of the journal line say why |\n\n4. A request that someone else sent (`bad-signature`, `bad-request`, `replay`) is a reason to\n   look at who can mount the `autopilot-executor` volume on this host.\n\nThe alert clears an hour after the last failure.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/autopilot-executor-failing.md"
     },
     "autopilot-failing": {
       "name": "autopilot-failing",
@@ -1227,7 +1314,7 @@
     },
     "backup-failed": {
       "name": "backup-failed",
-      "text": "# Backup job failed\n\nThe last run of a dump job (label `backup`) exited with an error, or exited 0 without leaving\na fresh, non-empty file at its output. The previous dump is still there; what is at risk is\ntoday's copy, and the off-site copy of tonight copies yesterday's file again. Setup:\n[backups](../modules.md#backups).\n\nThe label names either a job of the manifest (`backups.jobs.<name>`, run by its systemd timer\nor by your own cron) or a built-in dump: `secrets` (the `infisical-backup` service), `errors`\n(`glitchtip-backup`) or `metrics` (`victoriametrics-backup`), see\n[Built-in dumps](#built-in-dumps).\n\n## What to do\n\n1. On the host, `cat /var/lib/ayeops/textfile/ayeops_backup_job_<backup>.prom` (the node\n   `textfile_dir`; for a built-in dump on a host without one,\n   `docker compose exec node-exporter cat /textfile/ayeops_backup_job_<backup>.prom`):\n   `ayeops_backup_last_exit_code` is the exit code of the dump command, `0` with\n   `last_size_bytes 0` means it wrote nothing, `0` with a size means the output was not newer\n   than the start of the run (the command wrote somewhere else).\n2. The command's own output: `journalctl -u ayeops-<host>-backup-<backup>.service` for a job\n   with a `command` in the manifest, the cron mail or `grep CRON /var/log/syslog` for your own\n   cron line. The wrapper adds one line, `backup_run.sh: <backup> failed with exit code <n>`.\n3. Usual causes: the database refused the login (a changed password), the disk is full\n   (`df -h` and the `disk-full` alert), the job ran as a user that cannot write the output\n   directory, the dump tool is a major version older than the server.\n4. Run the job once: `systemctl start ayeops-<host>-backup-<backup>.service` for a job with a\n   timer, the same line as the cron otherwise. The wrapper writes the metrics again, and a\n   success clears the alert at the next scrape.\n\nThe alert clears once a run of the job succeeds. If the job left the manifest, its old file is\nignored: alerts only cover declared jobs. If it fails again by the next scheduled run,\n[backup-missing](backup-missing.md) follows after the job's `grace`.\n\n## Built-in dumps\n\n`infisical-backup` and `glitchtip-backup` look for today's dump every 5 minutes and retry a\nfailed one on the next pass, so one failure right after a restart of the database is normal.\n\n1. `docker compose ps infisical-backup infisical-db` (or `glitchtip-backup glitchtip-db`): both\n   up and healthy?\n2. `docker compose logs --tail 50 infisical-backup`: the output of `pg_dump` and of the\n   wrapper. A wrong `AYE_SECRETS_DB_PASSWORD` (`AYE_ERRORS_DB_PASSWORD`) in `.env`, changed\n   after the volume was created, is the usual lasting cause; the password of an existing volume\n   changes only with `ALTER USER infisical PASSWORD '...'` inside `infisical-db`.\n3. To dump now instead of waiting for the next pass:\n   `docker compose exec -e AYE_BACKUP_ONCE=1 -e AYE_BACKUP_HOUR=0 infisical-backup sh /backup.sh`\n   writes a dump only when today has none; delete today's file first to force one. Restore:\n   [infisical](infisical.md#restore), [glitchtip](glitchtip.md#restore).\n\n## The metrics store\n\n`victoriametrics-backup` archives a snapshot of VictoriaMetrics once a day, see\n[backup of the store](../modules.md#backup-of-the-store), and retries a failed run on the next\npass, 5 minutes later.\n\n1. `docker compose logs --tail 50 victoriametrics-backup`: every failure is a `backup:` line.\n   - `/snapshot/create answered without a snapshot` or a `wget` error: the store did not take a\n     snapshot. `docker compose ps victoriametrics` must be healthy; with `-snapshotAuthKey` set\n     by hand the API refuses the call. A store whose disk is full cannot snapshot either.\n   - `tar of the snapshot <name> failed`: usually `No space left on device` on `backup_dir`\n     (`df -h /var/backups/ayeops/metrics`): an archive needs room for a full copy of the store.\n     Lower `backup_keep_days`, or give `backup_dir` a larger disk.\n   - `cannot delete the snapshot <name> yet`: the archive may be fine; the snapshot stays until\n     a later pass deletes it, or VictoriaMetrics after `-snapshotsMaxAge`. `vm_snapshots` above\n     1 for a day means they pile up: `curl -s http://127.0.0.1:8428/snapshot/list` on the host\n     and `curl -s 'http://127.0.0.1:8428/snapshot/delete?snapshot=<name>'` for each.\n2. To archive now: `docker compose restart victoriametrics-backup` takes one 2 minutes later\n   when today has none; delete today's file in `backup_dir` first to force one.\n",
+      "text": "# Backup job failed\n\nThe last run of a dump job (label `backup`) exited with an error, or exited 0 without leaving\na fresh, non-empty file at its output. The previous dump is still there; what is at risk is\ntoday's copy, and the off-site copy of tonight copies yesterday's file again. Setup:\n[backups](../modules.md#backups).\n\nThe label names either a job of the manifest (`backups.jobs.<name>`, run by its systemd timer\nor by your own cron) or a built-in dump: `secrets` (the `infisical-backup` service), `errors`\n(`glitchtip-backup`) or `metrics` (`victoriametrics-backup`), see\n[Built-in dumps](#built-in-dumps).\n\n## What to do\n\n1. On the host, `cat /var/lib/ayeops/textfile/ayeops_backup_job_<backup>.prom` (the node\n   `textfile_dir`; for a built-in dump on a host without one,\n   `docker compose exec node-exporter cat /textfile/ayeops_backup_job_<backup>.prom`):\n   `ayeops_backup_last_exit_code` is the exit code of the dump command, `0` with\n   `last_size_bytes 0` means it wrote nothing, `0` with a size means the output was not newer\n   than the start of the run (the command wrote somewhere else).\n2. The command's own output: `journalctl -u ayeops-<host>-backup-<backup>.service` for a job\n   with a `command` in the manifest, the cron mail or `grep CRON /var/log/syslog` for your own\n   cron line. The wrapper adds one line, `backup_run.sh: <backup> failed with exit code <n>`.\n3. Usual causes: the database refused the login (a changed password), the disk is full\n   (`df -h` and the `disk-full` alert), the job ran as a user that cannot write the output\n   directory, the dump tool is a major version older than the server.\n4. Run the job once: `systemctl start ayeops-<host>-backup-<backup>.service` for a job with a\n   timer, the same line as the cron otherwise. The wrapper writes the metrics again, and a\n   success clears the alert at the next scrape.\n\nThe alert clears once a run of the job succeeds. If the job left the manifest, its old file is\nignored: alerts only cover declared jobs. If it fails again by the next scheduled run,\n[backup-missing](backup-missing.md) follows after the job's `grace`.\n\n## Built-in dumps\n\n`infisical-backup` and `glitchtip-backup` look for today's dump every 5 minutes and retry a\nfailed one on the next pass, so one failure right after a restart of the database is normal.\n\n1. `docker compose ps infisical-backup infisical-db` (or `glitchtip-backup glitchtip-db`): both\n   up and healthy?\n2. `docker compose logs --tail 50 infisical-backup`: the output of `pg_dump` and of the\n   wrapper. A wrong `AYE_SECRETS_DB_PASSWORD` (`AYE_ERRORS_DB_PASSWORD`) in `.env`, changed\n   after the volume was created, is the usual lasting cause; the password of an existing volume\n   changes only with `ALTER USER infisical PASSWORD '...'` inside `infisical-db`.\n3. To dump now instead of waiting for the next pass:\n   `docker compose exec -e AYE_BACKUP_ONCE=1 -e AYE_BACKUP_HOUR=0 infisical-backup sh /backup.sh`\n   writes a dump only when today has none; delete today's file first to force one. Restore:\n   [infisical](infisical.md#restore), [glitchtip](glitchtip.md#restore).\n\n## The metrics store\n\n`victoriametrics-backup` archives a snapshot of VictoriaMetrics once a day, see\n[backup of the store](../modules.md#backup-of-the-store), and retries a failed run on the next\npass, 5 minutes later.\n\n1. `docker compose logs --tail 50 victoriametrics-backup`: every failure is a `backup:` line.\n   - `/snapshot/create answered without a snapshot` or a `wget` error: the store did not take a\n     snapshot. `docker compose ps victoriametrics` must be healthy; with `-snapshotAuthKey` set\n     by hand the API refuses the call. A store whose disk is full cannot snapshot either.\n   - `tar of the snapshot <name> failed`: usually `No space left on device` on `backup_dir`\n     (`df -h /var/backups/ayeops/metrics`): an archive needs room for a full copy of the store.\n     Lower `backup_keep_days`, or give `backup_dir` a larger disk.\n   - `cannot delete the snapshot <name> yet`: the archive may be fine; the snapshot stays until\n     a later pass deletes it, or VictoriaMetrics after `-snapshotsMaxAge`. `vm_snapshots` above\n     1 for a day means they pile up: `curl -s http://127.0.0.1:8428/snapshot/list` on the host\n     and `curl -s 'http://127.0.0.1:8428/snapshot/delete?snapshot=<name>'` for each. With\n     `ingest_auth` the port is vmauth, which refuses them: run the same URLs with\n     `docker compose exec victoriametrics wget -qO-` instead of `curl -s`.\n2. To archive now: `docker compose restart victoriametrics-backup` takes one 2 minutes later\n   when today has none; delete today's file in `backup_dir` first to force one.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/backup-failed.md"
     },
     "backup-missing": {
@@ -1352,7 +1439,7 @@
     },
     "eol-soon": {
       "name": "eol-soon",
-      "text": "# Security support of a component ends within 90 days\n\nThe release cycle of a component on this host gets security fixes for less than 90 more days,\naccording to [endoflife.date](https://endoflife.date): the alert's `date` label is the first day\nwithout them (the `eolFrom` date of the cycle). The [eol](../modules.md#eol) module reads the\ncycle from the image tag (`postgres:14` is PostgreSQL 14), from the host's `/etc/os-release`\n(`component=\"os\"`), or from the `components` the manifest lists. Nothing is broken yet; this is\nthe window in which an upgrade can still be planned instead of rushed.\n\nThe alert fires once per component and cycle, and stays on until the upgrade or until the date\npasses, when [eol-passed](eol-passed.md) takes over.\n\n## What to do\n\n1. Which component, and how long: `ayeops_eol_security_days_left{host=\"<host>\"} < 90`, with\n   `component`, `product`, `cycle` and `date`. The cycle page is\n   `https://endoflife.date/<product>`, with the supported cycles and their dates.\n2. Plan the upgrade to a supported cycle, preferably the newest with long support:\n   - an image (`postgres:14-alpine`): bump the tag in the compose file or let Renovate's pull\n     request from [updates](../modules.md#updates) do it. A database major (PostgreSQL,\n     MariaDB, MongoDB) needs a dump and restore or `pg_upgrade`, not only a new tag: test it on\n     a copy first, the [offsite](../modules.md#offsite) restore drill is one;\n   - the base of an image (`python:3.13-alpine3.20` tracks Alpine 3.20 too): move to the tag on\n     a newer base, or rebuild the project's image on one;\n   - the host OS (`component=\"os\"`): schedule a release upgrade (`do-release-upgrade` on Ubuntu,\n     a new `sources.list` suite on Debian) or a fresh host, with a backup first;\n   - a manual component: upgrade it and update its `cycle` in the manifest.\n3. Deploy. `aye render` reads the new tag and the agent tracks the new cycle after the next\n   deploy; the alert resolves at the next textfile write, within an hour.\n4. Some distributions sell support past this date (Ubuntu Pro, Debian ELTS, vendor contracts);\n   endoflife.date lists it as extended support, which this module does not count. If such a\n   contract covers the component, list it under the module's `exclude` (an image) or remove the\n   manual entry, and say in the manifest why.\n",
+      "text": "# Security support of a component ends within 90 days\n\nThe release cycle of a component on this host gets security fixes for less than 90 more days,\naccording to [endoflife.date](https://endoflife.date): the alert's `date` label is the first day\nwithout them (the `eolFrom` date of the cycle). The [eol](../modules.md#eol) module reads the\ncycle from the image tag (`postgres:14` is PostgreSQL 14), from the base system Trivy found\ninside an image when [vulns](../modules.md#vulns) runs on the host too (`redis:7` on Debian 12),\nfrom the host's `/etc/os-release` (`component=\"os\"`), or from the `components` the manifest\nlists. Nothing is broken yet; this is\nthe window in which an upgrade can still be planned instead of rushed.\n\nThe alert fires once per component and cycle, and stays on until the upgrade or until the date\npasses, when [eol-passed](eol-passed.md) takes over.\n\n## What to do\n\n1. Which component, and how long: `ayeops_eol_security_days_left{host=\"<host>\"} < 90`, with\n   `component`, `product`, `cycle` and `date`. The cycle page is\n   `https://endoflife.date/<product>`, with the supported cycles and their dates.\n2. Plan the upgrade to a supported cycle, preferably the newest with long support:\n   - an image (`postgres:14-alpine`): bump the tag in the compose file or let Renovate's pull\n     request from [updates](../modules.md#updates) do it. A database major (PostgreSQL,\n     MariaDB, MongoDB) needs a dump and restore or `pg_upgrade`, not only a new tag: test it on\n     a copy first, the [offsite](../modules.md#offsite) restore drill is one;\n   - the base of an image (`python:3.13-alpine3.20` tracks Alpine 3.20 too, and with vulns any\n     image on the base Trivy found in it): move to the tag on a newer base, pull the newer\n     image behind a floating tag, or rebuild the project's image on one;\n   - the host OS (`component=\"os\"`): schedule a release upgrade (`do-release-upgrade` on Ubuntu,\n     a new `sources.list` suite on Debian) or a fresh host, with a backup first;\n   - a manual component: upgrade it and update its `cycle` in the manifest.\n3. Deploy. `aye render` reads the new tag and the agent tracks the new cycle after the next\n   deploy; the alert resolves at the next textfile write, within an hour. A base found by\n   Trivy changes after the next vulns scan of the new image, which a deploy that changes the\n   image list asks for at once.\n4. Some distributions sell support past this date (Ubuntu Pro, Debian ELTS, vendor contracts);\n   endoflife.date lists it as extended support, which this module does not count. If such a\n   contract covers the component, list it under the module's `exclude` (an image) or remove the\n   manual entry, and say in the manifest why.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/eol-soon.md"
     },
     "github-minutes-limit": {
@@ -1392,7 +1479,7 @@
     },
     "host-down": {
       "name": "host-down",
-      "text": "# Host down\n\nNo fresh node metrics from the host for three minutes: the machine is off or asleep, vmagent cannot reach storage, or node-exporter is down.\n\n## What to do\n\n1. Is the host reachable at all (ping, ssh)? A laptop that sleeps fires this by design. If the\n   host is expected to disappear (a workstation switched off at night, a machine on an\n   unreliable link), mark it `volatile: true` in the manifest: `host-down` then leaves it out\n   and [host-gone](host-gone.md) warns only after it has been away for a day, or the duration\n   given. If the outage is planned and recurs (an update night, a weekly backup run that takes\n   the box down), declare a `maintenance` window on the host instead of a silence in Grafana:\n   it lives in the manifest, so nobody forgets it ([manifest](../manifest.md#volatile-hosts-and-maintenance-windows)).\n2. On the host: `docker compose ps`; vmagent buffers to disk while storage is unreachable and replays when it is back. The buffer lasts until `queue_max` is full, then [metrics-shipping-dropped](metrics-shipping-dropped.md) follows; `curl -s http://127.0.0.1:8429/metrics | grep pending_data_bytes` on the host shows its size in bytes.\n3. On the central host: is VictoriaMetrics up and is port 8428 reachable from the edge over the private address?\n   A host that `probes.links` pings is held back while none of its zone answers: then\n   [link-down](link-down.md) fires once for the zone instead. A `host-down` of such a host means\n   the host still answers ping, or another host of its zone does, so the link is up and the host\n   itself stopped reporting.\n4. While the host is down its other alerts are held back (value 0 in Grafana, see `docs/modules.md`, grafana). Once `host-down` resolves, look at what fires on the host in the next minutes: that is what was hidden.\n5. Fired right after a maintenance window of the host ended? The window holds the alert back\n   only while it is open; a host still down two minutes after its end is down.\n",
+      "text": "# Host down\n\nNo fresh node metrics from the host for three minutes: the machine is off or asleep, vmagent cannot reach storage, or node-exporter is down.\n\n## What to do\n\n1. Is the host reachable at all (ping, ssh)? A laptop that sleeps fires this by design. If the\n   host is expected to disappear (a workstation switched off at night, a machine on an\n   unreliable link), mark it `volatile: true` in the manifest: `host-down` then leaves it out\n   and [host-gone](host-gone.md) warns only after it has been away for a day, or the duration\n   given. If the outage is planned and recurs (an update night, a weekly backup run that takes\n   the box down), declare a `maintenance` window on the host instead of a silence in Grafana:\n   it lives in the manifest, so nobody forgets it ([manifest](../manifest.md#volatile-hosts-and-maintenance-windows)).\n2. On the host: `docker compose ps`; vmagent buffers to disk while storage is unreachable and replays when it is back. The buffer lasts until `queue_max` is full, then [metrics-shipping-dropped](metrics-shipping-dropped.md) follows; `curl -s http://127.0.0.1:8429/metrics | grep pending_data_bytes` on the host shows its size in bytes.\n3. On the central host: is VictoriaMetrics up and is port 8428 reachable from the edge over the private address?\n   With [`ingest_auth`](../modules.md#authenticated-ingest) on the central host, `401` in\n   `docker compose logs vmagent` on the edge means its `AYE_METRICS_WRITE_TOKEN` is not\n   the central `AYE_METRICS_INGEST_TOKEN`; the samples wait in the queue until it is.\n   A host that `probes.links` pings is held back while none of its zone answers: then\n   [link-down](link-down.md) fires once for the zone instead. A `host-down` of such a host means\n   the host still answers ping, or another host of its zone does, so the link is up and the host\n   itself stopped reporting.\n4. While the host is down its other alerts are held back (value 0 in Grafana, see `docs/modules.md`, grafana). Once `host-down` resolves, look at what fires on the host in the next minutes: that is what was hidden.\n5. Fired right after a maintenance window of the host ended? The window holds the alert back\n   only while it is open; a host still down two minutes after its end is down.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/host-down.md"
     },
     "host-drift": {
@@ -1477,13 +1564,23 @@
     },
     "metrics-shipping-backlog": {
       "name": "metrics-shipping-backlog",
-      "text": "# vmagent falls behind shipping metrics\n\nFor 15 minutes vmagent on `host` has held more unshipped data than it collects in 30 minutes,\nor more than half of the room its queue has: `queue_max` of the\n[metrics](../modules.md#metrics) module, or the free disk under the queue when that is less.\nNothing is lost yet. When the queue is full, vmagent drops its oldest blocks and\n[metrics-shipping-dropped](metrics-shipping-dropped.md) fires.\n\nvmagent sends fresh samples ahead of the backlog, so the host keeps reporting while the queue\ndrains and this alert sees the queue grow. While storage is out of reach entirely, nothing\narrives from the host: [host-down](host-down.md) fires and holds this alert back until the host\nreports again.\n\n## What to do\n\n1. How fast does the queue grow and how much room is left? In Grafana Explore:\n   `sum by (host) (vmagent_remotewrite_pending_data_bytes{host=\"<host>\"})` and\n   `sum by (host) (vm_persistentqueue_free_disk_space_bytes{host=\"<host>\"})`. The room divided by\n   the growth per second, `deriv(vmagent_remotewrite_pending_data_bytes{host=\"<host>\"}[30m])`,\n   is the time left before data loss. The health dashboard draws the queue of every host in\n   \"Metrics waiting to be shipped\".\n2. On the host: `docker compose logs --tail 100 vmagent`. Timeouts or `connection refused`\n   point at the network or the central VictoriaMetrics; `429` or `5xx` answers mean storage\n   cannot keep up.\n3. From the host, `curl -s http://<central address>:8428/health` should print `OK`. On the\n   central host: is VictoriaMetrics up, is its disk full ([disk-full](disk-full.md))?\n4. A queue that shrinks after an outage needs nothing; the alert resolves once the backlog is\n   under 30 minutes of traffic. A link that never catches up needs less traffic (a longer\n   `scrape_interval`, fewer scrape targets) or a faster link; a larger `queue_max` only buys time.\n",
+      "text": "# vmagent falls behind shipping metrics\n\nFor 15 minutes vmagent on `host` has held more unshipped data than it collects in 30 minutes,\nor more than half of the room its queue has: `queue_max` of the\n[metrics](../modules.md#metrics) module, or the free disk under the queue when that is less.\nNothing is lost yet. When the queue is full, vmagent drops its oldest blocks and\n[metrics-shipping-dropped](metrics-shipping-dropped.md) fires.\n\nEach target has its own queue, and the alert names it in the label `url`: `1:secret-url` is\n`remote_write` (or the local store of a server), `2:secret-url` the\n[`mirror`](../modules.md#two-targets). One target falling behind does not hold back the other.\n\nvmagent sends fresh samples ahead of the backlog, so the host keeps reporting while the queue\ndrains and this alert sees the queue grow. While storage is out of reach entirely, nothing\narrives from the host: [host-down](host-down.md) fires and holds this alert back until the host\nreports again.\n\n## What to do\n\n1. How fast does the queue grow and how much room is left? In Grafana Explore:\n   `sum by (host, url) (vmagent_remotewrite_pending_data_bytes{host=\"<host>\"})` and\n   `sum by (host, name) (vm_persistentqueue_free_disk_space_bytes{host=\"<host>\"})` (`name` is\n   the `url` of the queue). The room divided by the growth per second,\n   `deriv(vmagent_remotewrite_pending_data_bytes{host=\"<host>\", url=\"<url>\"}[30m])`, is the time\n   left before data loss. The health dashboard draws the queue of every host and target in\n   \"Metrics waiting to be shipped\".\n2. On the host: `docker compose logs --tail 100 vmagent`. Timeouts or `connection refused`\n   point at the network or the store of that target; `429` or `5xx` answers mean the store\n   cannot keep up; `401` means the store runs\n   [`ingest_auth`](../modules.md#authenticated-ingest) and the host's\n   `AYE_METRICS_WRITE_TOKEN` (`AYE_METRICS_MIRROR_TOKEN`, or the `token_env`, `password_env` of a URL) is missing\n   or not the store's current token: copy `AYE_METRICS_INGEST_TOKEN` of the server into the\n   host's `.env` and deploy the host.\n3. From the host, `curl -s http://<central address>:8428/health` should print `OK`. On the\n   central host: is VictoriaMetrics up (and `vmauth`, with `ingest_auth`), is its disk full\n   ([disk-full](disk-full.md))?\n4. A queue that shrinks after an outage needs nothing; the alert resolves once the backlog is\n   under 30 minutes of traffic. A link that never catches up needs less traffic (a longer\n   `scrape_interval`, fewer scrape targets) or a faster link; a larger `queue_max` only buys time.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-shipping-backlog.md"
     },
     "metrics-shipping-dropped": {
       "name": "metrics-shipping-dropped",
-      "text": "# vmagent drops metrics\n\nvmagent on `host` threw away metric data in the last hour. Those samples are not in\nVictoriaMetrics and do not come back; dashboards and reports show a gap for that host. There are\ntwo causes, one counter each:\n\n- `vm_persistentqueue_blocks_dropped_total`: the queue reached its maximum, `queue_max` of the\n  [metrics](../modules.md#metrics) module or the free disk under it, and vmagent dropped its\n  oldest blocks to make room for new ones. Storage was out of reach or too slow for hours;\n  [host-down](host-down.md) or [metrics-shipping-backlog](metrics-shipping-backlog.md) fired\n  first.\n- `vmagent_remotewrite_packets_dropped_total`: storage answered `400` or `409` to a block, and\n  vmagent does not retry a rejected block.\n\nThe alert counts drops over one hour, so it stays firing for an hour after the last one. After\na long outage it fires once the host reports again, since the counters travel with the samples.\n\n## What to do\n\n1. Which counter grew? In Grafana Explore:\n   `increase(vm_persistentqueue_blocks_dropped_total{host=\"<host>\"}[1h])` and\n   `increase(vmagent_remotewrite_packets_dropped_total{host=\"<host>\"}[1h])`.\n2. Queue full: restore the path to storage as in\n   [metrics-shipping-backlog](metrics-shipping-backlog.md), then check `df -h` on the host for\n   the volume `vmagent-data`. To bridge a longer outage next time, raise `queue_max`: the queue\n   lasts `queue_max` divided by `rate(vmagent_remotewrite_block_size_bytes_sum{host=\"<host>\"}[1d])`\n   seconds of outage.\n3. Rejected blocks: `docker compose logs vmagent | grep \"was rejected\"` on the host prints the\n   status code and the answer of storage; `docker compose logs --tail 200 victoriametrics` on the\n   central host says why it refused, for example a label longer than its limit. Fix the scrape\n   target or relabeling that produces such series.\n",
+      "text": "# vmagent drops metrics\n\nvmagent on `host` threw away metric data in the last hour. Those samples are not in the store\nof that target and do not come back; dashboards and reports show a gap for that host. The label\n`url` names the target: `1:secret-url` is `remote_write` (or the local store of a server),\n`2:secret-url` the [`mirror`](../modules.md#two-targets); the other target has its own queue and\nmay hold the samples. There are two causes, one counter each:\n\n- `vm_persistentqueue_blocks_dropped_total`: the queue reached its maximum, `queue_max` of the\n  [metrics](../modules.md#metrics) module or the free disk under it, and vmagent dropped its\n  oldest blocks to make room for new ones. Storage was out of reach or too slow for hours;\n  [host-down](host-down.md) or [metrics-shipping-backlog](metrics-shipping-backlog.md) fired\n  first.\n- `vmagent_remotewrite_packets_dropped_total`: storage answered `400` or `409` to a block, and\n  vmagent does not retry a rejected block.\n\nThe alert counts drops over one hour, so it stays firing for an hour after the last one. After\na long outage it fires once the host reports again, since the counters travel with the samples.\n\n## What to do\n\n1. Which counter grew? In Grafana Explore:\n   `increase(vm_persistentqueue_blocks_dropped_total{host=\"<host>\", name=\"<url>\"}[1h])` (the\n   queue calls its target `name`) and\n   `increase(vmagent_remotewrite_packets_dropped_total{host=\"<host>\", url=\"<url>\"}[1h])`.\n2. Queue full: restore the path to storage as in\n   [metrics-shipping-backlog](metrics-shipping-backlog.md), then check `df -h` on the host for\n   the volume `vmagent-data`. To bridge a longer outage next time, raise `queue_max`: the queue\n   lasts `queue_max` divided by `rate(vmagent_remotewrite_block_size_bytes_sum{host=\"<host>\"}[1d])`\n   seconds of outage.\n3. Rejected blocks: `docker compose logs vmagent | grep \"was rejected\"` on the host prints the\n   status code and the answer of storage; `docker compose logs --tail 200 victoriametrics` on the\n   central host says why it refused, for example a label longer than its limit. Fix the scrape\n   target or relabeling that produces such series.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-shipping-dropped.md"
+    },
+    "metrics-store-budget": {
+      "name": "metrics-store-budget",
+      "text": "# Metrics store over its budget\n\nFor 30 minutes the VictoriaMetrics store on `host` has used more than the `budget` the\n[metrics](../modules.md#store-budget-and-drop-list) module declares for it. The label `budget`\nsays which one:\n\n- `disk`: the store's size, the sum of `vm_data_size_bytes`, is above `budget.disk`;\n- `series`: its active series, `vm_cache_entries{type=\"storage/hour_metric_ids\"}` (series that\n  got a sample in the current hour), are above `budget.series`.\n\nNothing is lost yet. A budget is the room you decided the store may take, not the end of the\ndisk: [metrics-store-forecast](metrics-store-forecast.md) and [disk-full](disk-full.md) watch\nthat. A store far over its series budget needs more memory too, and gets slower to query.\n\n## What to do\n\n1. Look at the \"Metrics store\" row of the health dashboard: did the size or the series jump at\n   one moment (a new exporter, a deploy) or grow steadily (more hosts, a longer `retention`)?\n   \"New series per hour\" that stays high points at a label that changes all the time.\n2. Find what holds the series. vmui on the store, `http://<host>:8428/vmui/`, \"Explore\n   cardinality\", lists the metric names, labels and label values with the most series; in\n   Grafana Explore, `topk(10, count by (__name__) ({__name__!=\"\"}))` does the same at a cost, so\n   run it once, not on a dashboard.\n3. Keep out what nobody reads: add the metric name, or the metric with the offending label,\n   to `drop` of the metrics module on the server, then `aye check` (it refuses an entry that\n   would break an alert, a dashboard or the portal) and deploy. On an agent, a `drop` of its own\n   also spares the link. Better still, fix the exporter or the application that puts a request\n   path, an id or a timestamp into a label.\n4. If the growth is wanted, raise the budget, shorten `retention`, or give the store more disk.\n   Series already stored stay until `retention` ends; the size falls only then.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-store-budget.md"
+    },
+    "metrics-store-forecast": {
+      "name": "metrics-store-forecast",
+      "text": "# Metrics store outgrows its room before samples age out\n\nFor 6 hours the VictoriaMetrics store on `host` has been heading for a size it has no room for.\nAt its current ingest rate, the samples of the last day, it reaches its peak when it holds\n`retention` plus 31 days of samples: VictoriaMetrics deletes a monthly partition only on the\nfirst day of the next month. The alert compares that peak, bytes per stored sample times\ningested samples, with the `budget.disk` of the\n[metrics](../modules.md#store-budget-and-drop-list) module, or, without one, with the store's\nsize plus the free room on its disk (`vm_free_disk_space_bytes` minus\n`vm_free_disk_space_limit_bytes`).\n\nNothing is lost yet; the forecast looks weeks ahead. When the disk does run out, VictoriaMetrics\nswitches to read-only and every host's vmagent queues until [metrics-shipping-dropped](metrics-shipping-dropped.md)\nfires. Early in a store's life the estimate is a little high: the index of the first day weighs\nmore per sample than it will later.\n\n## What to do\n\n1. On the health dashboard, the panel \"Store size and its room\" draws the size, the budget, the\n   room on disk and the peak at full retention. How far apart are the peak and the room, and\n   since when did the ingest rate grow? \"New series per hour\" and \"Active series\" tell a new\n   high-cardinality exporter from more hosts.\n2. Lower the ingest: drop what nobody reads with `drop` of the metrics module\n   ([metrics-store-budget](metrics-store-budget.md#what-to-do) shows how to find it), scrape\n   less often (`scrape_interval`), or remove scrape targets.\n3. Or make room: a shorter `retention`, more disk under the store's volume, or a larger\n   `budget.disk` when the disk has it. A shorter `retention` frees space as VictoriaMetrics\n   deletes what falls outside it: parts during background merges, whole monthly partitions on\n   the first day of the next month.\n4. The alert resolves once the peak fits again; with a shorter `retention` the new value is in\n   `ayeops_metrics_store_info` after the deploy.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-store-forecast.md"
     },
     "mutation-score-dropped": {
       "name": "mutation-score-dropped",
@@ -1733,9 +1830,11 @@
       "alerts": [
         "target-down",
         "autopilot-failing",
-        "autopilot-cap-reached"
+        "autopilot-cap-reached",
+        "autopilot-action-unhealthy",
+        "autopilot-executor-failing"
       ],
-      "description": "Takes critical alerts from Grafana, collects a dossier with plain code and asks a model for ranked hypotheses within hard spend caps; shadow mode, it runs no action, and the journal of every run stays in its volume.",
+      "description": "Takes critical alerts from Grafana, collects a dossier with plain code and asks a model for ranked hypotheses within hard spend caps; in shadow mode it runs no action, in act mode it asks the reconciler of its own host to restart an allowed container, and the journal of every run and action stays in its volume.",
       "host": "central",
       "id": "central/autopilot",
       "logs": "docker",
@@ -1745,7 +1844,9 @@
         "ayeops_autopilot_cost_usd_total",
         "ayeops_autopilot_answer_seconds_sum",
         "ayeops_autopilot_hit_rate",
-        "ayeops_autopilot_masked_total"
+        "ayeops_autopilot_masked_total",
+        "ayeops_autopilot_actions_total",
+        "ayeops_autopilot_executor_failures_total"
       ],
       "name": "autopilot",
       "source": "module autopilot",
@@ -1957,9 +2058,11 @@
       "alerts": [
         "grafana-reader-failing",
         "dashboards-unmanaged",
+        "alert-delivery-stale",
+        "alert-delivery-failing",
         "target-down"
       ],
-      "description": "Keeps a Grafana service account with role Viewer and a token for it in the grafana-reader volume, so agents on the Grafana host read alert rules, silences, alerts and alert annotations without the admin password; checks the token every 5 minutes, writes a new one only when the file is missing or Grafana refuses it, counts the dashboards that no file provisions, and serves the result on 9137.",
+      "description": "Keeps a Grafana service account with role Viewer and a token for it in the grafana-reader volume, so agents on the Grafana host read alert rules, silences, alerts and alert annotations without the admin password; checks the token every 5 minutes, writes a new one only when the file is missing or Grafana refuses it, counts the dashboards that no file provisions, with an alert drill records when Grafana last delivered a notification to the contact point, and serves the result on 9137.",
       "host": "central",
       "id": "central/grafana-reader",
       "logs": "docker",
@@ -1968,7 +2071,10 @@
         "ayeops_grafana_reader_endpoint_ok",
         "ayeops_grafana_reader_last_success_timestamp_seconds",
         "ayeops_grafana_reader_rotations_total",
-        "ayeops_grafana_reader_dashboards_unmanaged"
+        "ayeops_grafana_reader_dashboards_unmanaged",
+        "ayeops_grafana_reader_delivery_last_success_timestamp_seconds",
+        "ayeops_grafana_reader_delivery_last_attempt_ok",
+        "ayeops_grafana_reader_delivery_max_age_seconds"
       ],
       "name": "grafana-reader",
       "source": "module grafana",
@@ -1992,6 +2098,7 @@
         "ayeops_incident_downtime_minutes_total",
         "ayeops_incident_degraded_minutes_total",
         "ayeops_incident_lost_requests_total",
+        "ayeops_incident_cost_total",
         "ayeops_incident_affected_module_minutes_total",
         "ayeops_incident_acknowledge_seconds",
         "ayeops_incidents_step_success",
@@ -2155,7 +2262,7 @@
         "memory-low",
         "swap-out-sustained"
       ],
-      "description": "Exposes CPU, memory, disk and filesystem metrics of the host and the battery textfile.",
+      "description": "Exposes CPU, memory, disk and filesystem metrics of the host, the battery textfile and the record aye deploy keeps of each deploy.",
       "host": "central",
       "id": "central/node-exporter",
       "logs": "docker",
@@ -2334,7 +2441,9 @@
     },
     "central/victoriametrics": {
       "alerts": [
-        "target-down"
+        "target-down",
+        "metrics-store-budget",
+        "metrics-store-forecast"
       ],
       "description": "Stores every metric of the fleet and answers dashboard and alert queries.",
       "host": "central",
@@ -2342,7 +2451,10 @@
       "logs": "docker",
       "metrics": [
         "vm_rows",
+        "vm_data_size_bytes",
         "vm_free_disk_space_bytes",
+        "vm_cache_entries",
+        "vm_new_timeseries_created_total",
         "vm_http_requests_total"
       ],
       "name": "victoriametrics",
@@ -2398,6 +2510,27 @@
       "state": "live",
       "status": {
         "internal": "delivery telemetry for the team, not a user-facing component"
+      }
+    },
+    "central/vmauth": {
+      "alerts": [
+        "target-down",
+        "metrics-shipping-backlog"
+      ],
+      "description": "With ingest_auth on, answers the store's port 8428 on the network in front of VictoriaMetrics; writes need the bearer token of their role (agents write remote_write, reports import Prometheus text), queries and health pass without one, deletes, snapshots and admin calls do not pass.",
+      "host": "central",
+      "id": "central/vmauth",
+      "logs": "docker",
+      "metrics": [
+        "vmauth_user_requests_total",
+        "vmauth_unauthorized_user_requests_total",
+        "vmauth_http_request_errors_total"
+      ],
+      "name": "vmauth",
+      "source": "module metrics",
+      "state": "live",
+      "status": {
+        "internal": "the network door of the metrics store; a failure stops the agents' shipping and surfaces as target-down and metrics-shipping-backlog"
       }
     },
     "central/web": {
@@ -2704,7 +2837,7 @@
         "memory-low",
         "swap-out-sustained"
       ],
-      "description": "Exposes CPU, memory, disk and filesystem metrics of the host and the battery textfile.",
+      "description": "Exposes CPU, memory, disk and filesystem metrics of the host, the battery textfile and the record aye deploy keeps of each deploy.",
       "host": "edge",
       "id": "edge/node-exporter",
       "logs": "docker",

@@ -650,7 +650,7 @@ def test_diff_through_the_helper_after_a_deploy_through_it(
 def test_the_helper_dispatches_the_diff_step_to_the_installed_script() -> None:
     helper = hostside("aye-host.sh")
     assert '\n    diff) exec sh "$LIB/diff.sh" "$1" ;;\n' in helper
-    assert "rules|pull|swap|up|ps|diff" in helper
+    assert "rules|login|pull|swap|up|ps|diff" in helper
     assert hostside("diff.sh").startswith("set -eu\nD=$1\n")
 
 
@@ -795,7 +795,7 @@ def test_a_host_without_env_misses_every_required_key(capsys: pytest.CaptureFixt
     host = FakeHost(dict(rendered("edge")), env={}, base={}, env_file="absent")
     assert diff(EXAMPLE, ["edge"], runner=host, **STAMP) == 1
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0].endswith("; .env 0 changed, 7 missing, 0 unused")
+    assert lines[0].endswith("; .env 0 changed, 8 missing, 0 unused")
     assert [line.split()[0] for line in lines[2:]] == sorted(edge_env())
 
 

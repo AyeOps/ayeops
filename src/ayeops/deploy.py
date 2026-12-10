@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import gzip
+import hashlib
 import io
 import json
+import os
 import re
 import shlex
 import subprocess
 import sys
 import tarfile
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +23,7 @@ import yaml
 
 from ayeops.backups import unit_files
 from ayeops.defaults import add_manifest, only_host
+from ayeops.logins import Login, host_logins
 from ayeops.manifest import Manifest, load_manifest
 from ayeops.mounts import services_touching
 from ayeops.registry import Module, load_modules
@@ -38,7 +42,7 @@ HOSTSIDE = Path(__file__).parent / "hostside"
 HELPER_DIR = "/usr/local/libexec/ayeops"
 HELPER = f"{HELPER_DIR}/aye-host"
 SUDO_RS = "sudo-rs "
-STEPS = ("rules", "pull", "swap", "up", "ps", "diff", "timers")
+STEPS = ("rules", "login", "pull", "swap", "up", "ps", "diff", "timers", "record")
 HELPER_TARGET = re.compile(r"^/opt/ayeops/[A-Za-z0-9_-][A-Za-z0-9._-]*$")
 CENTRAL = ("grafana", "objectstore")
 SERVERS = ("metrics", "logs")
@@ -48,6 +52,15 @@ SKIPPED = "skipped"
 TIMED_OUT_RESULT = "timed out"
 UNREACHABLE = 255
 STAGED = "staged"
+RECORDED = "recorded"
+OK = "ok"
+UNHEALTHY = "unhealthy"
+UP_FAILED = "up-failed"
+PS_FAILED = "ps-failed"
+SUM_CHARS = 12
+LOGGED_IN = "ok"
+LOGIN_KEPT = "kept"
+LOGIN_WORDS = (LOGGED_IN, LOGIN_KEPT, "missing", "failed", "refused")
 
 
 @dataclass(frozen=True)
@@ -58,6 +71,13 @@ class Result:
 
 
 Runner = Callable[[list[str], bytes | None, float], Result]
+
+
+@dataclass(frozen=True)
+class Note:
+    commit: str
+    build_time: str
+    by: str
 
 
 @dataclass(frozen=True)
@@ -155,6 +175,14 @@ def pull_script(directory: str) -> str:
     return f"set -- {shlex.quote(directory)}\n{hostside('pull.sh')}"
 
 
+def record_script(directory: str) -> str:
+    return f"set -- {shlex.quote(directory)}\n{hostside('record.sh')}"
+
+
+def login_script(directory: str) -> str:
+    return f"set -- {shlex.quote(directory)}\n{hostside('login.sh')}"
+
+
 def remote(script: str, sudo: bool) -> str:
     command = f"sh -c {shlex.quote(script)}"
     return f"sudo {command}" if sudo else command
@@ -169,12 +197,14 @@ def remote_steps(target: str, sudo: bool, helper: bool) -> dict[str, str]:
         return {step: f"sudo -n {HELPER} {target} {step}" for step in STEPS}
     return {
         "rules": remote(read_script(f"{target}/{RULES}"), sudo),
+        "login": remote(login_script(target), sudo),
         "pull": remote(pull_script(target), sudo),
         "swap": remote(swap_script(target), sudo),
         "up": remote(compose_script(target, "up -d --remove-orphans"), sudo),
         "ps": remote(compose_script(target, "ps --all --format json"), sudo),
         "diff": remote(diff_script(target), sudo),
         "timers": remote(timers_script(target), sudo),
+        "record": remote(record_script(target), sudo),
     }
 
 
@@ -333,6 +363,71 @@ def checked(manifest_path: Path) -> tuple[Manifest, dict[str, Module]] | None:
     return None
 
 
+def login_input(logins: Iterable[Login]) -> bytes:
+    lines = [f"login {login.registry} {login.user} {login.token}\n" for login in logins]
+    return "".join(lines).encode()
+
+
+def parse_login(out: str) -> dict[str, tuple[str, str]]:
+    found: dict[str, tuple[str, str]] = {}
+    for line in out.splitlines():
+        word, _, rest = line.partition(" ")
+        registry, _, detail = rest.partition(" ")
+        if word in LOGIN_WORDS and registry:
+            found.setdefault(registry, (word, detail.strip()))
+    return found
+
+
+def login_problem(registry: str, word: str, detail: str) -> str:
+    if word == "missing":
+        return f"{registry}: {detail} is not set in .env, not logged in"
+    if word == "failed":
+        return f"{registry}: login failed: {detail or 'docker login gave no reason'}"
+    return f"{registry}: the host refused the login request"
+
+
+def log_in(
+    logins: Sequence[Login],
+    alias: str,
+    steps: dict[str, str],
+    runner: Runner,
+    timeout: float,
+    out: TextIO,
+    err: TextIO,
+) -> bool:
+    done = runner(["ssh", alias, steps["login"]], login_input(logins), timeout)
+    answers = parse_login(done.out)
+    fine = True
+    for login in logins:
+        answer = answers.get(login.registry)
+        if answer is None:
+            fine = False
+        elif answer[0] == LOGGED_IN:
+            print(f"{alias}: logged in to {login.registry}", file=out)
+        elif answer[0] != LOGIN_KEPT:
+            fine = False
+            print(f"{alias}: {login_problem(login.registry, *answer)}", file=err)
+    if fine:
+        return True
+    if done.err.strip():
+        print(done.err.strip(), file=err)
+    print(
+        f"{alias}: not logged in to every registry; the pull goes on with the logins stored before",
+        file=err,
+    )
+    if not answers and steps["login"].startswith(f"sudo -n {HELPER} ") and done.code != TIMED_OUT:
+        print(
+            f"{alias}: --helper needs the login step of {HELPER}; "
+            "run the aye host-init script of this host again if it predates the login step",
+            file=err,
+        )
+    return fine
+
+
+def logins_of(manifest: Manifest, host: str, files: dict[str, str]) -> list[Login]:
+    return host_logins(manifest, host, yaml.safe_load(files["compose.yaml"]) or {})
+
+
 def prepare(
     files: dict[str, str],
     alias: str,
@@ -342,6 +437,7 @@ def prepare(
     out: TextIO,
     err: TextIO,
     helper: bool = False,
+    logins: Sequence[Login] = (),
 ) -> bool:
     if RULES in files:
         live = runner(["ssh", alias, steps["rules"]], None, timeout)
@@ -358,11 +454,146 @@ def prepare(
                 f"{alias}: alert rule {uid} left the manifest, Grafana deletes it on start",
                 file=out,
             )
-    pulled = runner(["ssh", alias, steps["pull"]], files["compose.yaml"].encode("utf-8"), timeout)
+    if logins:
+        log_in(logins, alias, steps, runner, timeout, out, err)
+    pulled = runner(["ssh", alias, steps["pull"]], files["compose.yaml"].encode(), timeout)
     if pulled.code != 0:
         pull_failed(pulled, files, alias, helper, err)
         return False
     return True
+
+
+def deployer(environ: Mapping[str, str] = os.environ) -> str:
+    named = environ.get("AYE_DEPLOY_BY", "").strip()
+    if named:
+        return named
+    try:
+        return getpass.getuser()
+    except (OSError, KeyError):
+        return ""
+
+
+def one_line(value: str) -> str:
+    return " ".join(value.split())
+
+
+def service_sums(compose: dict[str, Any]) -> dict[str, str]:
+    return {
+        str(name): hashlib.sha256(
+            json.dumps(spec, sort_keys=True, default=str).encode()
+        ).hexdigest()[:SUM_CHARS]
+        for name, spec in (compose.get("services") or {}).items()
+    }
+
+
+def record_input(note: Note, result: str, compose: dict[str, Any], touched: Iterable[str]) -> bytes:
+    lines = [
+        f"result {result}",
+        f"commit {one_line(note.commit)}",
+        f"build_time {one_line(note.build_time)}",
+        f"by {one_line(note.by)}",
+    ]
+    lines += [f"service {name} {sum_}" for name, sum_ in sorted(service_sums(compose).items())]
+    lines += [f"touched {name}" for name in sorted(touched)]
+    return ("\n".join(lines) + "\n").encode()
+
+
+def names(text: str) -> list[str]:
+    return [name for name in text.split(",") if name]
+
+
+def parse_record(out: str) -> tuple[bool, list[str], list[str]] | None:
+    fields: dict[str, str] = {}
+    for line in out.splitlines():
+        word, _, rest = line.partition(" ")
+        fields.setdefault(word, rest)
+    if RECORDED not in fields:
+        return None
+    return (
+        fields.get("baseline") == "yes",
+        names(fields.get("changed", "")),
+        names(fields.get("removed", "")),
+    )
+
+
+def record_text(baseline: bool, changed: list[str], removed: list[str]) -> str:
+    if not baseline:
+        return "deploy recorded, the first on this host: the services it changed are not known"
+    text = f"deploy recorded: {len(changed)} service(s) changed"
+    if changed:
+        text += f" ({', '.join(changed)})"
+    text += f", {len(removed)} removed"
+    if removed:
+        text += f" ({', '.join(removed)})"
+    return text
+
+
+def record(
+    note: Note,
+    result: str,
+    compose: dict[str, Any],
+    touched: Iterable[str],
+    alias: str,
+    steps: dict[str, str],
+    runner: Runner,
+    timeout: float,
+    out: TextIO,
+    err: TextIO,
+) -> bool:
+    done = runner(
+        ["ssh", alias, steps["record"]], record_input(note, result, compose, touched), timeout
+    )
+    found = parse_record(done.out) if done.code == 0 else None
+    if found is None:
+        if done.err.strip():
+            print(done.err.strip(), file=err)
+        print(
+            f"{alias}: deploy not recorded on the host; the deploy itself is not affected", file=err
+        )
+        if steps["record"].startswith(f"sudo -n {HELPER} ") and done.code != TIMED_OUT:
+            print(
+                f"{alias}: --helper needs the record step of {HELPER}; "
+                "run the aye host-init script of this host again if it predates the record step",
+                file=err,
+            )
+        return False
+    print(f"{alias}: {record_text(*found)}", file=out)
+    return True
+
+
+def settle(
+    files: dict[str, str],
+    compose: dict[str, Any],
+    changed: list[str],
+    shipped: Result,
+    alias: str,
+    steps: dict[str, str],
+    runner: Runner,
+    timeout: float,
+    out: TextIO,
+    err: TextIO,
+) -> tuple[int, str]:
+    removed = parse_swap(shipped.out)[1]
+    up = runner(["ssh", alias, steps["up"]], None, timeout)
+    if up.code != 0:
+        print(up.err.strip(), file=err)
+        print(f"{alias}: docker compose up failed", file=err)
+        return 1, UP_FAILED
+    installed = installed_units(shipped.out)
+    timers = install_timers(files, removed, installed, alias, steps, runner, timeout, out, err)
+    listed = runner(["ssh", alias, steps["ps"]], None, timeout)
+    if listed.code != 0:
+        print(listed.err.strip(), file=err)
+        return 1, PS_FAILED
+    rows = status_rows(parse_ps(listed.out), services_touching(compose, changed))
+    print(table(rows), file=out)
+    expected = set(compose.get("services") or {})
+    missing = sorted(expected - {row[0] for row in rows})
+    for name in missing:
+        print(f"{name}: declared but has no container", file=err)
+    if timers and all(healthy(row) for row in rows) and not missing:
+        return 0, OK
+    return 1, UNHEALTHY
 
 
 def finish(
@@ -374,6 +605,7 @@ def finish(
     timeout: float,
     out: TextIO,
     err: TextIO,
+    note: Note | None = None,
 ) -> int:
     shipped = runner(["ssh", alias, steps["swap"]], tarball(files), timeout)
     if shipped.code == TIMED_OUT:
@@ -389,25 +621,12 @@ def finish(
         return 1
     changed, removed = parse_swap(shipped.out)
     print(f"{alias}:{target}: {len(changed)} file(s) changed, {len(removed)} removed", file=out)
-    up = runner(["ssh", alias, steps["up"]], None, timeout)
-    if up.code != 0:
-        print(up.err.strip(), file=err)
-        print(f"{alias}: docker compose up failed", file=err)
-        return 1
-    installed = installed_units(shipped.out)
-    timers = install_timers(files, removed, installed, alias, steps, runner, timeout, out, err)
-    listed = runner(["ssh", alias, steps["ps"]], None, timeout)
-    if listed.code != 0:
-        print(listed.err.strip(), file=err)
-        return 1
     compose = yaml.safe_load(files["compose.yaml"]) or {}
-    rows = status_rows(parse_ps(listed.out), services_touching(compose, changed))
-    print(table(rows), file=out)
-    expected = set(compose.get("services") or {})
-    missing = sorted(expected - {row[0] for row in rows})
-    for name in missing:
-        print(f"{name}: declared but has no container", file=err)
-    return 0 if timers and all(healthy(row) for row in rows) and not missing else 1
+    code, result = settle(files, compose, changed, shipped, alias, steps, runner, timeout, out, err)
+    if note is not None:
+        touched = services_touching(compose, changed)
+        record(note, result, compose, touched, alias, steps, runner, timeout, out, err)
+    return code
 
 
 def ship(
@@ -420,10 +639,12 @@ def ship(
     out: TextIO,
     err: TextIO,
     helper: bool = False,
+    note: Note | None = None,
+    logins: Sequence[Login] = (),
 ) -> int:
-    if not prepare(files, alias, steps, runner, timeout, out, err, helper):
+    if not prepare(files, alias, steps, runner, timeout, out, err, helper, logins):
         return 1
-    return finish(files, alias, target, steps, runner, timeout, out, err)
+    return finish(files, alias, target, steps, runner, timeout, out, err, note)
 
 
 def deploy(
@@ -448,9 +669,8 @@ def deploy(
     if host not in manifest.hosts:
         print(f"{manifest_path}: unknown host {host!r}", file=sys.stderr)
         return 2
-    files = host_files(
-        render_tree(manifest, modules, current_stamp(manifest_path, time, commit)), host
-    )
+    stamp = current_stamp(manifest_path, time, commit)
+    files = host_files(render_tree(manifest, modules, stamp), host)
     reach = connection(manifest, host, ssh, sudo, helper, directory)
     target = reach.directory
     if refuse_helper_dirs([reach]):
@@ -460,8 +680,19 @@ def deploy(
         print(problem, file=sys.stderr)
         return 2
     steps = remote_steps(target, reach.sudo, reach.helper)
+    note = Note(stamp.commit, stamp.time, deployer())
     return ship(
-        files, reach.alias, target, steps, runner, timeout, sys.stdout, sys.stderr, reach.helper
+        files,
+        reach.alias,
+        target,
+        steps,
+        runner,
+        timeout,
+        sys.stdout,
+        sys.stderr,
+        reach.helper,
+        note,
+        logins_of(manifest, host, files),
     )
 
 
@@ -533,7 +764,9 @@ def fleet(
     if dry_run:
         print(plan_text(waves))
         return 0
-    tree = render_tree(manifest, modules, current_stamp(manifest_path, time, commit))
+    stamp = current_stamp(manifest_path, time, commit)
+    tree = render_tree(manifest, modules, stamp)
+    note = Note(stamp.commit, stamp.time, deployer())
     problems = [
         problem
         for host in selected
@@ -550,47 +783,54 @@ def fleet(
             self.host = host
             self.live = live
             self.header = f"== {host} ({label})"
-            self.timed: list[Result] = []
+            self.codes: list[int] = []
             self.captured, self.failures = io.StringIO(), io.StringIO()
             self.out: TextIO = sys.stdout if live else self.captured
             self.err: TextIO = sys.stderr if live else self.failures
             self.reach = reach[host]
             self.steps = remote_steps(self.reach.directory, self.reach.sudo, self.reach.helper)
             self.files = host_files(tree, host)
+            self.logins = logins_of(manifest, host, self.files)
 
         def watched(self, argv: list[str], stdin: bytes | None, limit: float) -> Result:
             done = runner(argv, stdin, limit)
-            if done.code == TIMED_OUT:
-                self.timed.append(done)
+            self.codes.append(done.code)
             return done
 
-        def pull(self) -> bool:
+        def pull(self) -> tuple[str, bool]:
             if self.live:
                 print(self.header, flush=True)
             alias = self.reach.alias
             args = (self.files, alias, self.steps, self.watched, timeout, self.out, self.err)
             try:
-                return prepare(*args, self.reach.helper)
+                return self.host, prepare(*args, self.reach.helper, self.logins)
             except Exception as error:
                 print(f"{self.host}: {error!r}", file=self.err)
-                return False
+                return self.host, False
 
-        def swap(self) -> str:
+        def swap(self) -> tuple[str, str]:
             alias, target = self.reach.alias, self.reach.directory
             try:
                 code = finish(
-                    self.files, alias, target, self.steps, self.watched, timeout, self.out, self.err
+                    self.files,
+                    alias,
+                    target,
+                    self.steps,
+                    self.watched,
+                    timeout,
+                    self.out,
+                    self.err,
+                    note,
                 )
             except Exception as error:
                 print(f"{self.host}: {error!r}", file=self.err)
-                code = 1
-            self.flush()
-            if code == 0:
-                return DEPLOYED
-            return self.failed()
+                return self.host, self.failed()
+            finally:
+                self.flush()
+            return self.host, DEPLOYED if code == 0 else self.failed()
 
         def failed(self) -> str:
-            return TIMED_OUT_RESULT if self.timed else FAILED
+            return TIMED_OUT_RESULT if TIMED_OUT in self.codes else FAILED
 
         def flush(self) -> None:
             if self.live:
@@ -607,12 +847,12 @@ def fleet(
         for index, wave in enumerate(waves):
             label = wave_name(index)
             lanes = [Lane(host, label, len(wave) == 1) for host in wave]
-            pulled = list(pool.map(Lane.pull, lanes))
-            if all(pulled):
-                results.update(zip(wave, pool.map(Lane.swap, lanes), strict=True))
+            pulled = dict(pool.map(Lane.pull, lanes))
+            if all(pulled.values()):
+                results.update(pool.map(Lane.swap, lanes))
             else:
-                for lane, ready in zip(lanes, pulled, strict=True):
-                    if ready:
+                for lane in lanes:
+                    if pulled[lane.host]:
                         print(
                             f"{lane.host}: pulled, not swapped: another host of {label} "
                             "failed before its swap",

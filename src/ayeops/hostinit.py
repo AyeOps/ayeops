@@ -266,6 +266,8 @@ fi
         'ensure_dir "$LIB" 0:0 0755',
         heredoc('"$LIB/aye-host.aye-new"', hostside("aye-host.sh")).rstrip(),
         'install_file "$LIB/aye-host" "$LIB/aye-host.aye-new" 0:0 0755',
+        heredoc('"$LIB/login.sh.aye-new"', hostside("login.sh")).rstrip(),
+        'install_file "$LIB/login.sh" "$LIB/login.sh.aye-new" 0:0 0644',
         heredoc('"$LIB/pull.sh.aye-new"', hostside("pull.sh")).rstrip(),
         'install_file "$LIB/pull.sh" "$LIB/pull.sh.aye-new" 0:0 0644',
         heredoc('"$LIB/swap.sh.aye-new"', hostside("swap.sh")).rstrip(),
@@ -274,6 +276,8 @@ fi
         'install_file "$LIB/diff.sh" "$LIB/diff.sh.aye-new" 0:0 0644',
         heredoc('"$LIB/timers.sh.aye-new"', hostside("timers.sh")).rstrip(),
         'install_file "$LIB/timers.sh" "$LIB/timers.sh.aye-new" 0:0 0644',
+        heredoc('"$LIB/record.sh.aye-new"', hostside("record.sh")).rstrip(),
+        'install_file "$LIB/record.sh" "$LIB/record.sh.aye-new" 0:0 0644',
         '[ -d "$SUDOERS_D" ] || fail "$SUDOERS_D does not exist"',
         f"""SUDO_VERSION=$(sudo -V 2>/dev/null || true)
 case $SUDO_VERSION in

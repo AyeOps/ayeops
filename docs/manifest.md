@@ -31,6 +31,7 @@ Names (project, hosts, services, alerts) match `^[a-z][a-z0-9-]{0,39}$`.
 | `externals` | no | services outside the fleet that others depend on or that call a service: `{<name>: {title, url, icon}}`, referenced as `external:<name>`; one nobody references warns with `external-used` |
 | `flows` | no | data flows of the project for the [portal](modules.md#portal), see below |
 | `duties` | no | recurring work only a person can do, with the day it was last done; one alert says when one is overdue, see [duties](#duties) |
+| `registries` | no | private container registries and the `.env` keys of their pull-only user and token, for every host; see [registries](#registries) |
 
 ## Host
 
@@ -50,6 +51,7 @@ Names (project, hosts, services, alerts) match `^[a-z][a-z0-9-]{0,39}$`.
 | `volatile` | no | `true`, or a duration from `1h` to `7d`, for a host that is expected to disappear: `host-down` leaves it out and `host-gone` warns once it has been away for a day, or for the duration; see [volatile hosts](#volatile-hosts-and-maintenance-windows) |
 | `maintenance` | no | planned windows in UTC, `{days, start, duration}`, during which the host's alerts are held back; see [maintenance windows](#volatile-hosts-and-maintenance-windows) |
 | `connect` | no | how `aye deploy`, `diff` and `doctor` reach the host, so their `--ssh`, `--sudo`, `--helper` and `--dir` need not be typed; see [connect](#connect) |
+| `registries` | no | registries of this host on top of the top-level `registries`; an entry of the same registry replaces its keys for this host, see [registries](#registries) |
 | `units` | no | services that run as systemd units on this host, as `<service>: <unit>` (`.service`, `.timer`, `.socket` or `.path`); they count as provided, like a cron backup or a host check that no container runs |
 | `compose` | no | your own compose files on this host, relative to the manifest; services defined there count as provided. An entry is a path or `{file: <path>, name: <project>}`: `name` is the compose project name, shown as the stack on the portal and used to match its containers |
 | `modules` | yes, here or in the profile | map of module name to its settings (`{}` or an empty value for the defaults, `false` for off, see [profiles](#profiles)) |
@@ -85,6 +87,36 @@ and `--sudo` or `--helper` replaces the whole mode, so `--helper` on a host with
 runs through the helper only. A fleet takes each host's own `connect`, which `--ssh` cannot do
 for more than one host. A [profile](#profiles) may carry `connect` for all its hosts, e.g.
 `{helper: true}`, and each host adds its `ssh`.
+
+### Registries
+
+```yaml
+registries:
+  ghcr.io:
+    user: AYE_REGISTRY_GHCR_USER
+    token: AYE_REGISTRY_GHCR_TOKEN
+hosts:
+  edge:
+    registries:
+      registry.gitlab.com:
+        user: AYE_REGISTRY_GITLAB_USER
+        token: AYE_REGISTRY_GITLAB_TOKEN
+```
+
+A key of `registries` is a registry as it starts an image reference: a hostname with a dot, with
+an optional port (`registry.example.com:5000`), `localhost`, or `docker.io` for Docker Hub, which
+an image without a registry part (`grafana/grafana`, `busybox`) comes from. `user` and `token`
+are the names of two variables in the host's `.env`, both `AYE_REGISTRY_` and upper-case letters,
+digits or `_`; the values never go into the manifest. A host gets the top-level entries plus its
+own, and its own wins for the same registry; a [profile](#profiles) may carry `registries` too.
+
+[`aye deploy`](deploy.md#registry-login) logs each host in to the declared registries its
+services pull from, before the pull, and [`aye doctor`](deploy.md#doctor) checks that the login
+still reads an image. The keys go into the rendered `.env.example` of each host that uses them.
+[`aye check`](rules.md) fails a host that pulls from a registry another host declares, without
+a credential of its own for it (rule `registry-credential`), a `user` and `token` of the same
+key, and a compose project that reads a credential key itself (rule `registry-keys`); a
+declaration no host pulls from warns (`registry-used`).
 
 ### Volatile hosts and maintenance windows
 
@@ -217,6 +249,7 @@ their metrics and logs; set `group` on the profile or the host to name the group
 | `host` | required | the host that runs it |
 | `state` | no | `live` (default), `planned` or `disabled`, see [reserved services](#reserved-services) |
 | `criticality` | no | `critical`, `high`, `normal` or `low`: how much a minute of its downtime weighs, 100, 10, 1 and 0.1 on the [`Incidents` dashboard](modules.md#incidents); without it a service with a public [status mark](#status-mark) counts as `high`, any other as `normal` |
+| `cost` | `service-cost` | what its downtime costs in money: `{monthly_revenue: <number>}` or `{value_query: <PromQL>}`; the [incident journal](modules.md#downtime-in-money) prices its downtime with it, see [cost](#cost) |
 | `data` | `data-backup`, `backup-rpo`, `backup-rto`, `backup-placement` | the data the service keeps and what its backups promise: engine, dump job, `rpo`, `rto`, copies, see [data](#data) |
 | `replication` | `replication-primary`, `replication-engine`, `replication-metrics`, `replication-name` | the database this one is a streaming replica of, and how far behind it may fall; generates the lag, broken and two-primaries alerts, see [replication](#replication) |
 | `description` | `service-description` | one sentence on what it does for whom; a [text](#text-in-several-languages) |
@@ -235,6 +268,34 @@ their metrics and logs; set `group` on the profile or the host to name the group
 A service must be
  provided by a module enabled on its host or by one of the host's `compose`
 files, or declared in its host's `units` (`service-provided`).
+
+### Cost
+
+A service whose downtime loses money may say how much; without `cost` its downtime counts in
+`criticality` tiers only. Nothing about money is required, and a rough figure is enough.
+
+```yaml
+services:
+  web:
+    host: central
+    cost: {monthly_revenue: 40000}
+  shop:
+    host: central
+    cost:
+      value_query: sum(rate(shop_paid_amount_total[5m])) * 60
+```
+
+| Key | Meaning |
+|---|---|
+| `monthly_revenue` | what passes through the service in a month, a number above 0; a guess from the finance people is enough. The money it gives is labelled `estimated` |
+| `value_query` | PromQL for the money the service earns per minute, for example the sum of paid orders; the money it gives is labelled `measured` |
+
+A `cost` has one of the two keys, a `monthly_revenue` above 0 and a `value_query` that parses
+(rule `service-cost`). The kit converts no currency: write every `cost` of a manifest in the
+same one, which is the unit the dashboards show as plain numbers. How the
+[incidents](modules.md#downtime-in-money) module turns each into money per incident, and why
+`monthly_revenue` follows the traffic of the service where it is behind the ingress, is
+described there; the idea is in [What downtime costs](autopilot.md#what-downtime-costs).
 
 ### Data
 
@@ -259,7 +320,7 @@ services:
 | Field | Required | Meaning |
 |---|---|---|
 | `engine` | yes | `postgres`, `mysql`, `mariadb`, `mongo`, `sqlite`, `redis` or `files`: what the dump holds |
-| `backup` | yes | the [backups](modules.md#backups) job on the service's `host` that dumps it, one of its own `jobs` or a built-in dump such as `secrets` (rule `data-backup`) |
+| `backup` | yes | the [backups](modules.md#backups) job on the service's `host` that dumps it, one of its own `jobs` (with a `command`, or a [`database`](modules.md#database-jobs) that names a PostgreSQL datasource of Grafana) or a built-in dump such as `secrets` (rule `data-backup`) |
 | `rpo` | no | the most data the service may lose, as minutes, hours or days (`30m`, `26h`, `2d`): the newest restore point is never older than this while the backups are healthy (rule `backup-rpo`) |
 | `rto` | no | how long a restore may take; documentation, except that a [restore drill](modules.md#restore-drill) of its off-site copy must fail when it takes longer (rule `backup-rto`) |
 | `copies` | no | where the dump must exist: `host` (the dump file on the service's host) and `offsite` (the off-site copy of that host), default `[host]` (rule `backup-placement`) |

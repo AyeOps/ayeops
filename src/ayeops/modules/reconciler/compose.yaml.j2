@@ -17,10 +17,17 @@ services:
       AYE_RECONCILER_DRY_RUN: {{ (settings.dry_run | string | lower) | tojson }}
       AYE_RECONCILER_TEXTFILE: "/textfile/ayeops_reconciler.prom"
       AYE_RECONCILER_STATE: "/data/state.json"
+{% if autopilot.executor is defined and autopilot.executor %}
+      AYE_RECONCILER_EXECUTOR_SOCKET: "/executor/executor.sock"
+      AYE_AUTOPILOT_EXECUTOR_SECRET: "${AYE_AUTOPILOT_EXECUTOR_SECRET:?set AYE_AUTOPILOT_EXECUTOR_SECRET}"
+{% endif %}
     volumes:
       - "./reconciler/reconciler.py:/app/reconciler.py:ro"
       - "/var/run/docker.sock:/var/run/docker.sock"
       - "reconciler-data:/data"
+{% if autopilot.executor is defined and autopilot.executor %}
+      - "autopilot-executor:/executor"
+{% endif %}
       - {{ (textfile ~ ":/textfile") | tojson }}
     healthcheck:
       test: ["CMD-SHELL", "find /tmp/reconciler.alive -mmin -5 | grep -q ."]
@@ -30,6 +37,9 @@ services:
       start_period: 60s
 volumes:
   reconciler-data: {}
+{% if autopilot.executor is defined and autopilot.executor %}
+  autopilot-executor: {}
+{% endif %}
 {% if textfile == "node-textfile" %}
   node-textfile: {}
 {% endif %}

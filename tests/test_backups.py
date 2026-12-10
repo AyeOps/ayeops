@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -20,8 +21,11 @@ from ayeops.backups import (
     backups_context,
     backups_problems,
     builtin_jobs,
+    database_problems,
+    dumps_context,
     grace_seconds,
     job_ages,
+    known_databases,
     longest_gap,
     manifest_jobs,
     max_age,
@@ -33,9 +37,18 @@ from ayeops.backups import (
     unit_files,
 )
 from ayeops.deploy import REMOTE_ROOT
-from ayeops.registry import MODULES_DIR, Module
+from ayeops.permissions import credentials
+from ayeops.registry import MODULES_DIR, Module, load_modules
 from ayeops.render import grafana_rules, host_compose, render_tree
-from tests.conftest import WAIT, manifest_from, pinned, rules_hit, tag_of, warnings_hit
+from tests.conftest import (
+    WAIT,
+    manifest_from,
+    pinned,
+    render_once,
+    rules_hit,
+    tag_of,
+    warnings_hit,
+)
 
 RUN = MODULES_DIR / "backups" / "files" / "backup_run.sh"
 JOBS = MODULES_DIR / "backups" / "files" / "backup_jobs.sh"
@@ -187,7 +200,27 @@ def test_jobs_whose_schedule_does_not_resolve_are_left_out_of_the_declaration() 
     context = backups_context({"backups": settings})
     assert context["jobs"] == f"a-db={DAY + 2 * HOUR} b-files={6 * HOUR + 1800}"
     assert context["ages"] == {"a-db": DAY + 2 * HOUR, "b-files": 6 * HOUR + 1800}
+    assert context["rpo"] == ""
     assert backups_context({"node": {}}) == {}
+
+
+def test_an_rpo_shorter_than_the_age_of_a_job_becomes_its_age() -> None:
+    settings = {
+        "jobs": {
+            "a-db": {"schedule": "0 3 * * *"},
+            "b-files": {"schedule": "0 */6 * * *"},
+            "c-logs": {"schedule": "0 1 * * *"},
+        }
+    }
+    rpos = {"a-db": HOUR, "b-files": DAY, "gone": 60}
+    context = backups_context({"backups": settings}, rpos)
+    assert context == {
+        "ages": {"a-db": HOUR, "b-files": 8 * HOUR, "c-logs": DAY + 2 * HOUR},
+        "jobs": f"a-db={HOUR} b-files={8 * HOUR} c-logs={DAY + 2 * HOUR}",
+        "rpo": f"a-db={HOUR} b-files={DAY}",
+    }
+    assert manifest_jobs(settings)[0] == Job("a-db", "0 3 * * *", "UTC")
+    assert {job.timezone for job in manifest_jobs({**settings, "timezone": ""})} == {"UTC"}
 
 
 def test_the_example_declares_its_dump_and_passes_the_rules(data: dict[str, Any]) -> None:
@@ -253,6 +286,17 @@ def test_an_unknown_zone_is_left_to_the_timezone_rule(data: dict[str, Any]) -> N
     assert rules_hit(data) == {"timezone"}
 
 
+def test_a_job_without_a_zone_is_checked_in_the_manifest_zone_unless_it_is_unknown(
+    data: dict[str, Any],
+) -> None:
+    del backups(data)["timezone"]
+    job(data)["schedule"] = "0 4 31 2 *"
+    data["timezone"] = "Mars/Base"
+    assert backups_problems(manifest_from(data)) == []
+    data["timezone"] = "Asia/Tokyo"
+    assert [problem[1] for problem in backups_problems(manifest_from(data))] == ["backup-schedule"]
+
+
 def test_the_jobs_take_the_manifest_zone_without_their_own(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
@@ -265,6 +309,14 @@ def test_the_jobs_take_the_manifest_zone_without_their_own(
 def test_the_dump_jobs_need_the_host_textfile_directory(data: dict[str, Any]) -> None:
     del data["hosts"]["edge"]["modules"]["node"]["textfile_dir"]
     assert rules_hit(data) == {"backup-textfile"}
+    assert backups_problems(manifest_from(data)) == [
+        (
+            "hosts.edge.modules.backups",
+            "backup-textfile",
+            "the dump jobs of the manifest run on the host and write their metrics into the node"
+            " textfile directory: set node.textfile_dir on this host",
+        )
+    ]
     data["hosts"]["edge"]["modules"]["node"] = {}
     assert rules_hit(data) == {"backup-textfile"}
 
@@ -780,6 +832,18 @@ def test_a_job_without_a_command_and_a_host_without_jobs_render_no_unit(
     )
 
 
+def test_a_job_that_renders_no_unit_leaves_the_jobs_after_it_their_units() -> None:
+    jobs = {
+        "a": {"schedule": "0 1 * * *", "command": "c"},
+        "b": {"schedule": "61 1 * * *", "command": "c", "output": "/o"},
+        "c": {"schedule": "0 2 * * *", "command": "c", "output": "/o"},
+    }
+    assert unit_files(backup_units("edge", {"backups": {"jobs": jobs}})) == [
+        "backups/systemd/ayeops-edge-backup-c.service",
+        "backups/systemd/ayeops-edge-backup-c.timer",
+    ]
+
+
 def test_the_timer_takes_the_manifest_zone_when_backups_names_none(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
@@ -865,7 +929,11 @@ def test_a_failing_command_fails_the_unit_and_reports_the_run(
 
 
 def test_the_built_in_dumps_are_declared_with_their_utc_hour(data: dict[str, Any]) -> None:
-    settings = {"secrets": {"backup_hour": 5}, "errors": {"backup_hour": 4}, "node": {}}
+    settings = {
+        "secrets": {"url": "https://secrets.acme.example", "backup_hour": 5},
+        "errors": {"backup_hour": 4},
+        "node": {},
+    }
     found = builtin_jobs(settings)
     assert found == [
         Job("errors", "0 4 * * *", "UTC", "2h", module="errors", service="glitchtip-backup"),
@@ -922,9 +990,15 @@ def test_a_built_in_dump_with_when_exists_only_while_its_setting_is_true() -> No
     assert builtin_jobs({"metrics": {"backup_hour": 3}}) == []
     assert builtin_jobs({"metrics": {"backup": True, "backup_hour": 3}}) == [METRICS_JOB]
     secrets = Job("secrets", "0 5 * * *", "UTC", "2h", module="secrets", service="infisical-backup")
-    later = {"metrics": {"backup": False, "backup_hour": 3}, "secrets": {"backup_hour": 5}}
+    later = {
+        "metrics": {"backup": False, "backup_hour": 3},
+        "secrets": {"url": "https://secrets.acme.example", "backup_hour": 5},
+    }
     assert builtin_jobs(later) == [secrets]
-    both = {"metrics": {"backup": True, "backup_hour": 3}, "secrets": {"backup_hour": 5}}
+    both = {
+        "metrics": {"backup": True, "backup_hour": 3},
+        "secrets": {"url": "https://secrets.acme.example", "backup_hour": 5},
+    }
     assert builtin_jobs(both) == [METRICS_JOB, secrets]
     assert job_ages([METRICS_JOB]) == {"metrics": 26 * HOUR}
 
@@ -1048,3 +1122,576 @@ def test_only_hosts_with_the_metrics_module_are_looked_at(data: dict[str, Any]) 
     assert "backups" in modules
     assert (settings["role"], settings["backup"], settings["backup_hour"]) == ("server", True, 2)
     assert found[1][2]["backup"] is False
+
+
+DUMP = MODULES_DIR / "backups" / "files" / "db_dump.sh"
+ORDERS_SCRIPT = "backups/jobs/acme-orders.sh"
+ORDERS_UNIT = "backups/systemd/ayeops-edge-backup-acme-orders"
+ORDERS_OUTPUT = "/var/backups/acme-orders/acme-orders-$(date -u +%Y%m%dT%H%MZ).dump"
+EXEC = (
+    "docker compose -f /opt/ayeops/edge/compose.yaml exec -T backup-dumps sh /backups/db_dump.sh"
+    ' "$AYE_BACKUP_OUTPUT"'
+)
+SOURCE = {
+    "name": "Acme orders",
+    "uid": "acme-orders",
+    "type": "postgres",
+    "url": "10.8.0.1:5432",
+    "database": "acme",
+    "user": "grafana_ro",
+    "password_env": "AYE_GRAFANA_PG_PASSWORD",
+}
+DATABASES = {"acme-orders": ("central", SOURCE)}
+
+
+ORDERS = {
+    "schedule": "0 3 * * *",
+    "database": "acme-orders",
+    "version": 18,
+    "user": "acme_dump",
+    "password_env": "AYE_ACME_DUMP_PASSWORD",
+}
+
+
+def with_orders(data: dict[str, Any]) -> dict[str, Any]:
+    backups(data)["jobs"]["acme-orders"] = dict(ORDERS)
+    return data
+
+
+def orders(data: dict[str, Any]) -> dict[str, Any]:
+    found: dict[str, Any] = backups(data)["jobs"]["acme-orders"]
+    return found
+
+
+def datasource(data: dict[str, Any]) -> dict[str, Any]:
+    found: dict[str, Any] = data["hosts"]["central"]["modules"]["grafana"]["datasources"][0]
+    return found
+
+
+def edge_tree(data: dict[str, Any], modules: dict[str, Module]) -> dict[str, str]:
+    tree = render_once(manifest_from(data), modules)
+    return {path.removeprefix("edge/"): text for path, text in tree.items()}
+
+
+def dump_job(**fields: Any) -> dict[str, Any]:
+    return {"schedule": "0 3 * * *", "database": "acme-orders", "version": 18, **fields}
+
+
+def test_a_database_job_dumps_its_datasource_in_backup_dumps_through_the_wrapper(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    with_orders(data)
+    tree = edge_tree(data, modules)
+    script = tree[ORDERS_SCRIPT].splitlines()
+    assert script == [
+        "#!/bin/sh",
+        "set -eu",
+        f'AYE_BACKUP_OUTPUT="{ORDERS_OUTPUT}"',
+        "export AYE_BACKUP_OUTPUT",
+        "exec /bin/sh /opt/ayeops/edge/backups/backup_run.sh -d /var/lib/ayeops/textfile"
+        f' -o "$AYE_BACKUP_OUTPUT" acme-orders {EXEC} 10.8.0.1 5432 acme acme_dump'
+        " AYE_ACME_DUMP_PASSWORD prefer 14",
+    ]
+    assert "OnCalendar=*-*-* 03:00:00 Europe/Berlin\n" in tree[f"{ORDERS_UNIT}.timer"]
+    assert (
+        "ExecStart=/bin/sh /opt/ayeops/edge/backups/jobs/acme-orders.sh\n"
+        in tree[f"{ORDERS_UNIT}.service"]
+    )
+    assert tree["backups/db_dump.sh"] == DUMP.read_text(encoding="utf-8")
+    assert "central/backups/db_dump.sh" not in render_once(manifest_from(data), modules)
+    assert "AYE_ACME_DUMP_PASSWORD=replace-me\n" in tree[".env.example"]
+
+
+def test_backup_dumps_waits_with_the_passwords_and_the_dump_directories_mounted(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    with_orders(data)
+    found = services(data, modules)
+    service = found["backup-dumps"]
+    assert tag_of(service["image"]) == pinned("backups", "postgres", r"^18\.")
+    assert service["entrypoint"] == ["sleep", "2147483647"]
+    assert service["init"] is True
+    assert service["read_only"] is True
+    assert service["cap_drop"] == ["ALL"]
+    assert service["security_opt"] == ["no-new-privileges:true"]
+    assert service["mem_limit"] == "256m"
+    assert "ports" not in service
+    assert "network_mode" not in service
+    assert service["environment"] == {
+        "AYE_ACME_DUMP_PASSWORD": "${AYE_ACME_DUMP_PASSWORD:?set AYE_ACME_DUMP_PASSWORD}",
+        "PGAPPNAME": "ayeops-backup",
+        "PGCONNECT_TIMEOUT": "30",
+    }
+    assert service["volumes"] == [
+        "./backups/db_dump.sh:/backups/db_dump.sh:ro",
+        "/var/backups/acme-orders:/var/backups/acme-orders",
+    ]
+    assert service["healthcheck"]["test"] == ["CMD", "pg_dump", "--version"]
+    assert found["backup-jobs"]["environment"]["AYE_BACKUP_JOBS"] == (
+        f"acme-db={26 * HOUR} acme-orders={27 * HOUR}"
+    )
+
+
+@pytest.mark.parametrize("version", [14, 15, 16, 17, 18, 19])
+def test_the_version_picks_the_pg_dump_major(
+    data: dict[str, Any], modules: dict[str, Module], version: int
+) -> None:
+    with_orders(data)
+    orders(data)["version"] = version
+    image = services(data, modules)["backup-dumps"]["image"]
+    assert tag_of(image) == pinned("backups", "postgres", rf"^{version}\.")
+
+
+def test_without_a_database_job_there_is_no_dump_container(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    tree = edge_tree(data, modules)
+    assert "backup-dumps" not in services(data, modules)
+    assert "backups/db_dump.sh" not in tree
+    assert ORDERS_SCRIPT not in tree
+    assert "AYE_ACME_DUMP_PASSWORD" not in tree[".env.example"]
+
+
+def test_a_database_job_is_a_job_with_its_dump_file_as_output() -> None:
+    settings = {
+        "timezone": "UTC",
+        "jobs": {
+            "a": dump_job(grace="1h", user="dump", password_env="AYE_DUMP", keep_days=3),
+            "b": dump_job(directory="/srv/dumps/", version=17),
+            "c": {"schedule": "0 1 * * *", "command": "x", "output": "/o"},
+            "d": dump_job(directory="/srv/X"),
+        },
+    }
+    assert manifest_jobs(settings)[3].output == "/srv/X/d-$(date -u +%Y%m%dT%H%MZ).dump"
+    assert manifest_jobs(settings)[:3] == [
+        Job(
+            "a",
+            "0 3 * * *",
+            "UTC",
+            "1h",
+            output="/var/backups/a/a-$(date -u +%Y%m%dT%H%MZ).dump",
+            database="acme-orders",
+            version=18,
+            user="dump",
+            password_env="AYE_DUMP",
+            keep_days=3,
+        ),
+        Job(
+            "b",
+            "0 3 * * *",
+            "UTC",
+            "2h",
+            output="/srv/dumps/b-$(date -u +%Y%m%dT%H%MZ).dump",
+            database="acme-orders",
+            version=17,
+        ),
+        Job("c", "0 1 * * *", "UTC", "2h", "x", "/o"),
+    ]
+    assert manifest_jobs(settings)[1].keep_days == 14
+
+
+def test_the_dump_logs_in_as_the_job_or_else_as_the_datasource() -> None:
+    def line(job: dict[str, Any], source: dict[str, Any]) -> str:
+        settings = {"node": {}, "backups": {"jobs": {"orders": job}}}
+        units = backup_units("edge", settings, {"acme-orders": ("central", source)})
+        script = units["backups/jobs/orders.sh"].splitlines()
+        output = "/var/backups/orders/orders-$(date -u +%Y%m%dT%H%MZ).dump"
+        assert script[2] == f'AYE_BACKUP_OUTPUT="{output}"'
+        return script[4].split(f"{EXEC} ", 1)[1]
+
+    assert line(dump_job(), SOURCE) == (
+        "10.8.0.1 5432 acme grafana_ro AYE_GRAFANA_PG_PASSWORD prefer 14"
+    )
+    assert line(dump_job(user="dump"), SOURCE) == "10.8.0.1 5432 acme dump '' prefer 14"
+    assert (
+        line(dump_job(user="dump", password_env="AYE_DUMP", keep_days=30), SOURCE)
+        == "10.8.0.1 5432 acme dump AYE_DUMP prefer 30"
+    )
+    bare = {"type": "postgres", "url": "db.internal:6432", "database": "my shop", "tls": True}
+    assert line(dump_job(), bare) == "db.internal 6432 'my shop' '' '' require 14"
+
+
+def test_a_database_job_without_its_datasource_renders_no_unit() -> None:
+    settings = {"node": {}, "backups": {"jobs": {"orders": dump_job()}}}
+    assert backup_units("edge", settings) == {}
+    loki = {"acme-orders": ("central", {**SOURCE, "type": "loki"})}
+    assert backup_units("edge", settings, loki) == {}
+    assert unit_files(backup_units("edge", settings, DATABASES)) == [
+        "backups/systemd/ayeops-edge-backup-orders.service",
+        "backups/systemd/ayeops-edge-backup-orders.timer",
+    ]
+
+
+def test_the_dump_container_takes_the_version_the_passwords_and_the_directories() -> None:
+    other = {**SOURCE, "uid": "shop", "user": "shop_ro", "password_env": "AYE_SHOP"}
+    databases = {**DATABASES, "shop": ("central", other), "logs": ("central", {"type": "loki"})}
+    jobs = manifest_jobs(
+        {
+            "jobs": {
+                "a": dump_job(user="dump", password_env="AYE_DUMP"),
+                "b": dump_job(database="shop", version=17, directory="/srv/b"),
+                "c": dump_job(database="shop", user="nobody"),
+                "d": dump_job(database="logs", directory="/srv/logs"),
+                "e": dump_job(database="gone", directory="/srv/gone"),
+                "f": {"schedule": "0 1 * * *", "command": "x", "output": "/srv/f/f.tar"},
+            }
+        }
+    )
+    assert dumps_context(jobs, databases) == {
+        "version": 18,
+        "env": ["AYE_DUMP", "AYE_SHOP"],
+        "directories": ["/srv/b", "/var/backups/a", "/var/backups/c"],
+    }
+    assert dumps_context(jobs[3:], databases) == {}
+    unversioned = [Job("x", "0 3 * * *", "UTC", output="/d/x.dump", database="acme-orders")]
+    assert dumps_context(unversioned, DATABASES)["version"] == 0
+    settings = {"backups": {"jobs": {"a": dump_job()}}}
+    assert set(backups_context(settings)) == {"ages", "jobs", "rpo"}
+    assert backups_context(settings, None, DATABASES)["dumps"] == {
+        "version": 18,
+        "env": ["AYE_GRAFANA_PG_PASSWORD"],
+        "directories": ["/var/backups/a"],
+    }
+
+
+def test_the_databases_are_the_datasources_of_every_grafana(data: dict[str, Any]) -> None:
+    assert known_databases(manifest_from(data)) == {"acme-orders": ("central", datasource(data))}
+    loki = {"name": "Logs", "uid": "acme-orders", "type": "loki", "url": "http://loki:3100"}
+    data["hosts"]["edge"]["modules"]["grafana"] = {"datasources": [loki]}
+    assert known_databases(manifest_from(data)) == {"acme-orders": ("central", datasource(data))}
+    del data["hosts"]["central"]["modules"]["grafana"]["datasources"]
+    assert known_databases(manifest_from(data)) == {"acme-orders": ("edge", loki)}
+
+
+def database_findings(data: dict[str, Any]) -> list[tuple[str, str, str]]:
+    return [p for p in backups_problems(manifest_from(data)) if p[1] == "backup-database"]
+
+
+WHERE = "hosts.edge.modules.backups.jobs.acme-orders.database"
+
+
+def test_a_database_no_grafana_declares_fails_backup_database(data: dict[str, Any]) -> None:
+    with_orders(data)
+    orders(data)["database"] = "shop"
+    assert rules_hit(data) == {"backup-database"}
+    assert database_findings(data) == [
+        (
+            WHERE,
+            "backup-database",
+            "no datasource with uid 'shop' under modules.grafana.datasources of any host;"
+            " the postgres ones: acme-orders",
+        )
+    ]
+    sources = data["hosts"]["central"]["modules"]["grafana"]["datasources"]
+    sources.append({"name": "Logs", "uid": "logs", "type": "loki", "url": "http://loki:3100"})
+    sources.append({**datasource(data), "name": "Billing", "uid": "billing"})
+    assert database_findings(data)[0][2].endswith("the postgres ones: acme-orders, billing")
+    del data["hosts"]["central"]["modules"]["grafana"]["datasources"]
+    assert database_findings(data)[0][2].endswith("the postgres ones: none")
+
+
+def test_a_datasource_that_is_not_postgres_fails_backup_database(data: dict[str, Any]) -> None:
+    with_orders(data)
+    datasource(data).update(type="loki", url="http://loki:3100")
+    for field in ("database", "user", "password_env"):
+        del datasource(data)[field]
+    assert rules_hit(data) == {"backup-database"}
+    assert database_findings(data) == [
+        (
+            WHERE,
+            "backup-database",
+            "the datasource acme-orders is of type loki; a dump job dumps postgres only",
+        )
+    ]
+
+
+@pytest.mark.parametrize("address", ["localhost", "127.0.0.1", "127.1.2.3"])
+def test_a_loopback_datasource_fails_backup_database(data: dict[str, Any], address: str) -> None:
+    with_orders(data)
+    datasource(data)["url"] = f"{address}:5432"
+    assert database_findings(data) == [
+        (
+            WHERE,
+            "backup-database",
+            f"{address} is the container the dump runs in, not the database: give the"
+            " datasource acme-orders an address the host reaches",
+        )
+    ]
+
+
+def test_a_bare_name_reaches_the_database_only_from_the_grafana_host(
+    data: dict[str, Any],
+) -> None:
+    with_orders(data)
+    datasource(data)["url"] = "orders-db:5432"
+    assert rules_hit(data) == {"backup-database"}
+    assert database_findings(data) == [
+        (
+            WHERE,
+            "backup-database",
+            "orders-db is a name on the compose network of central, where Grafana reads the"
+            " database, and edge cannot resolve it: run the job on central or give the"
+            " datasource acme-orders an address",
+        )
+    ]
+    job = manifest_jobs({"jobs": {"orders": dump_job()}})[0]
+    bare = {"acme-orders": ("central", {**SOURCE, "url": "orders-db:5432"})}
+    assert database_problems("p", "central", job, bare) == []
+    dotted = {"acme-orders": ("central", {**SOURCE, "url": "orders-db.internal:5432"})}
+    assert database_problems("p", "edge", job, dotted) == []
+    plain = manifest_jobs({"jobs": {"x": {"schedule": "0 1 * * *"}}})[0]
+    assert database_problems("p", "edge", plain, {}) == []
+
+
+def test_the_database_jobs_of_a_host_share_one_version(data: dict[str, Any]) -> None:
+    with_orders(data)
+    backups(data)["jobs"]["billing"] = dump_job(version=17)
+    assert rules_hit(data) == {"backup-database"}
+    assert database_findings(data) == [
+        (
+            "hosts.edge.modules.backups.jobs",
+            "backup-database",
+            "the database jobs of a host dump in one backup-dumps container, with one pg_dump:"
+            " give them one version (acme-orders 18, billing 17)",
+        )
+    ]
+    backups(data)["jobs"]["billing"]["version"] = 18
+    assert database_findings(data) == []
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"version": None},
+        {"database": None},
+        {"command": "pg_dump", "output": "/o"},
+        {"version": 13},
+        {"version": 20},
+        {"database": "a b"},
+        {"directory": "var/backups"},
+        {"directory": "/var/$(id)"},
+        {"directory": "/var/a:b"},
+        {"directory": "/"},
+        {"keep_days": 0},
+        {"user": None, "password_env": "AYE_X"},
+        {"password_env": "aye_x"},
+        {"user": "a\nb"},
+    ],
+)
+def test_database_job_settings_outside_the_schema_are_rejected(
+    data: dict[str, Any], fields: dict[str, Any]
+) -> None:
+    with_orders(data)
+    for name, value in fields.items():
+        if value is None:
+            orders(data).pop(name)
+        else:
+            orders(data)[name] = value
+    assert "module-settings" in rules_hit(data)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("version", 18), ("directory", "/srv"), ("keep_days", 3), ("user", "u")]
+)
+def test_the_dump_fields_need_a_database(data: dict[str, Any], field: str, value: Any) -> None:
+    job(data)[field] = value
+    assert rules_hit(data) == {"module-settings"}
+
+
+def test_the_dump_login_and_its_grant_are_in_the_permissions(data: dict[str, Any]) -> None:
+    with_orders(data)
+
+    def dumps(found: list[Any]) -> list[tuple[str, str, tuple[str, ...], tuple[str, ...]]]:
+        return [(c.issuer, c.credential, c.env, c.grants) for c in found]
+
+    grant = (
+        "read every table, sequence and large object of acme for pg_dump: membership in"
+        " pg_read_all_data on PostgreSQL 14 and later; no write, no superuser"
+    )
+    found = credentials(manifest_from(data), load_modules(), "edge", "backups")
+    assert dumps(found) == [
+        (
+            "postgres at 10.8.0.1:5432",
+            "database login acme_dump",
+            ("AYE_ACME_DUMP_PASSWORD",),
+            (grant,),
+        )
+    ]
+    del orders(data)["user"]
+    del orders(data)["password_env"]
+    found = credentials(manifest_from(data), load_modules(), "edge", "backups")
+    assert dumps(found)[0][1:3] == ("database login grafana_ro", ("AYE_GRAFANA_PG_PASSWORD",))
+    orders(data)["user"] = "trusted"
+    assert credentials(manifest_from(data), load_modules(), "edge", "backups") == []
+
+
+def fake_pg_dump(bin_dir: Path) -> None:
+    bin_dir.mkdir(exist_ok=True)
+    path = bin_dir / "pg_dump"
+    path.write_text(
+        "#!/bin/sh\n"
+        'for arg; do case "$arg" in --file=*) file=${arg#--file=} ;; esac; done\n'
+        'printf \'PGDMP|%s|%s|%s|%s|%s|%s|%s\' "$*" "${PGHOST-unset}" "${PGPORT-unset}"'
+        ' "${PGDATABASE-unset}" "${PGUSER-unset}" "${PGSSLMODE-unset}" "${PGPASSWORD-unset}"'
+        ' > "$file"\n'
+        'exit "${FAKE_PG_EXIT:-0}"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    path.chmod(0o755)
+
+
+def dumped(
+    tmp_path: Path, *args: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    fake_pg_dump(tmp_path / "bin")
+    environ = {**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    return subprocess.run(
+        [shell(), DUMP.as_posix(), *args],
+        capture_output=True,
+        text=True,
+        timeout=WAIT,
+        check=False,
+        env={**environ, **(env or {})},
+    )
+
+
+def aged(path: Path, days: int) -> Path:
+    path.write_text("PGDMP-old", encoding="utf-8")
+    moment = time.time() - days * DAY
+    os.utime(path, (moment, moment))
+    return path
+
+
+def test_the_dump_script_runs_pg_dump_into_a_hidden_file_and_renames_it(tmp_path: Path) -> None:
+    out = tmp_path / "acme-orders-20261209T0300Z.dump"
+    args = [out.as_posix(), "10.8.0.1", "5432", "acme", "dump", "AYE_DUMP", "prefer", "14"]
+    result = dumped(tmp_path, *args, env={"AYE_DUMP": "s3cr$t"})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"db_dump.sh: wrote {out.as_posix()}\n"
+    hidden = f"{tmp_path.as_posix()}/.acme-orders-20261209T0300Z.dump.tmp"
+    assert out.read_text(encoding="utf-8") == (
+        f"PGDMP|--format=custom --no-password --file={hidden}|10.8.0.1|5432|acme|dump|prefer|s3cr$t"
+    )
+    assert sorted(path.name for path in tmp_path.iterdir()) == [out.name, "bin"]
+    if os.name != "nt":
+        assert out.stat().st_mode & 0o777 == 0o600
+
+
+def test_without_a_user_or_a_password_the_dump_leaves_libpq_its_defaults(tmp_path: Path) -> None:
+    out = tmp_path / "a-20261209T0300Z.dump"
+    result = dumped(tmp_path, out.as_posix(), "db", "5432", "acme", "", "", "require", "14")
+    assert result.returncode == 0, result.stderr
+    assert out.read_text(encoding="utf-8").endswith("|db|5432|acme|unset|require|unset")
+    args = [out.as_posix(), "db", "5432", "acme", "u", "AYE_EMPTY", "prefer", "1"]
+    result = dumped(tmp_path, *args, env={"AYE_EMPTY": ""})
+    assert result.returncode == 0, result.stderr
+    assert out.read_text(encoding="utf-8").endswith("|db|5432|acme|u|prefer|unset")
+
+
+def test_after_a_dump_the_jobs_dumps_older_than_keep_days_are_deleted(tmp_path: Path) -> None:
+    old = aged(tmp_path / "acme-orders-20261101T0300Z.dump", 20)
+    recent = aged(tmp_path / "acme-orders-20261201T0300Z.dump", 8)
+    other = aged(tmp_path / "acme-orders-2-20261101T0300Z.dump", 20)
+    loose = aged(tmp_path / "acme-orders-manual.dump", 20)
+    out = tmp_path / "acme-orders-20261209T0300Z.dump"
+    result = dumped(tmp_path, out.as_posix(), "db", "5432", "acme", "u", "", "prefer", "14")
+    assert result.returncode == 0, result.stderr
+    assert not old.exists()
+    assert recent.exists() and other.exists() and loose.exists() and out.exists()
+
+
+def test_a_failed_dump_passes_its_code_on_and_keeps_every_older_dump(tmp_path: Path) -> None:
+    old = aged(tmp_path / "acme-orders-20261101T0300Z.dump", 20)
+    out = tmp_path / "acme-orders-20261209T0300Z.dump"
+    args = [out.as_posix(), "db", "5432", "acme", "u", "", "prefer", "14"]
+    result = dumped(tmp_path, *args, env={"FAKE_PG_EXIT": "3"})
+    assert result.returncode == 3
+    assert result.stderr == "db_dump.sh: pg_dump of acme at db:5432 exited 3\n"
+    assert sorted(path.name for path in tmp_path.iterdir()) == [old.name, "bin"]
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["/d/a-1.dump", "db", "5432", "acme"], "usage: db_dump.sh output address port"),
+        (["/d/a-1.dump", "db", "5432", "acme", "u", "lower", "prefer", "1"], "lower is not"),
+        (["/d/a-1.dump", "db", "5432", "acme", "u", "9X", "prefer", "1"], "9X is not"),
+        (["/d/a-1.dump", "db", "5432", "acme", "u", "A;B", "prefer", "1"], "A;B is not"),
+        (["/d/a-1.dump", "db", "5432", "acme", "u", "", "prefer", "1d"], "keep_days 1d"),
+        (["/d/a-1.dump", "db", "5432", "acme", "u", "", "prefer", ""], "keep_days  is"),
+    ],
+)
+def test_the_dump_script_refuses_arguments_it_cannot_use(
+    tmp_path: Path, args: list[str], message: str
+) -> None:
+    result = dumped(tmp_path, *args)
+    assert result.returncode == 64
+    assert message in result.stderr
+
+
+def test_the_rendered_database_job_dumps_and_reports_through_the_wrapper(
+    tmp_path: Path, data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    with_orders(data)
+    textfile = tmp_path / "textfile"
+    textfile.mkdir()
+    data["hosts"]["edge"]["modules"]["node"]["textfile_dir"] = textfile.as_posix()
+    script = edge_tree(data, modules)[ORDERS_SCRIPT]
+    dumps = tmp_path / "dumps"
+    dumps.mkdir()
+    script = script.replace(f"{HOST_ROOT}/edge/backups/backup_run.sh", RUN.as_posix())
+    script = script.replace("/var/backups/acme-orders", dumps.as_posix())
+    path = tmp_path / "acme-orders.sh"
+    path.write_text(script, encoding="utf-8", newline="\n")
+    fake_pg_dump(tmp_path / "bin")
+    docker = tmp_path / "bin" / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        'expected="compose|-f|/opt/ayeops/edge/compose.yaml|exec|-T|backup-dumps|sh'
+        '|/backups/db_dump.sh"\n'
+        '[ "$1|$2|$3|$4|$5|$6|$7|$8" = "$expected" ] || exit 99\n'
+        "shift 8\n"
+        f'exec sh "{DUMP.as_posix()}" "$@"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    docker.chmod(0o755)
+    environ = {
+        **os.environ,
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        "AYE_ACME_DUMP_PASSWORD": "pw",
+    }
+    result = subprocess.run(
+        [shell(), path.as_posix()],
+        capture_output=True,
+        text=True,
+        timeout=WAIT,
+        check=False,
+        env=environ,
+    )
+    assert result.returncode == 0, result.stderr
+    (dump,) = dumps.iterdir()
+    assert re.fullmatch(r"acme-orders-[0-9]{8}T[0-9]{4}Z\.dump", dump.name)
+    assert dump.read_text(encoding="utf-8").endswith("|10.8.0.1|5432|acme|acme_dump|prefer|pw")
+    found = metrics(job_file(tmp_path, "acme-orders"))
+    assert found[key("last_run_success", "acme-orders")] == "1"
+    assert found[key("last_exit_code", "acme-orders")] == "0"
+
+
+def test_a_hostile_database_name_stays_one_shell_word() -> None:
+    hostile = "acme'\"\n`$(id)${HOME} #x"
+    settings = {"node": {}, "backups": {"jobs": {"orders": dump_job()}}}
+    source = {**SOURCE, "database": hostile}
+    units = backup_units("edge", settings, {"acme-orders": ("central", source)})
+    words = shlex.split(units["backups/jobs/orders.sh"])
+    assert words[words.index("/backups/db_dump.sh") + 1 :] == [
+        "$AYE_BACKUP_OUTPUT",
+        "10.8.0.1",
+        "5432",
+        hostile,
+        "grafana_ro",
+        "AYE_GRAFANA_PG_PASSWORD",
+        "prefer",
+        "14",
+    ]

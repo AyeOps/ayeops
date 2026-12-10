@@ -239,6 +239,39 @@ def test_both_smart_health_alerts_link_to_the_smart_health_panel_that_draws_them
         assert (annotations[DASHBOARD_UID], annotations[PANEL_ID]) == ("ayeops-host", "29")
 
 
+def test_the_vulns_and_eol_alerts_link_to_their_rows_on_the_hosts_dashboard(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    rules = rules_of(rendered(data, modules))
+    expected = {
+        "aye-vulns-critical-fixable": "40",
+        "aye-vulns-scan-failed": "40",
+        "aye-vulns-scan-stale": "42",
+        "aye-eol-soon": "44",
+        "aye-eol-cycle-unknown": "44",
+        "aye-eol-passed": "46",
+        "aye-eol-data-stale": "47",
+    }
+    found = {
+        uid: (rules[uid]["annotations"][DASHBOARD_UID], rules[uid]["annotations"][PANEL_ID])
+        for uid in expected
+    }
+    assert found == {uid: ("ayeops-host", panel) for uid, panel in expected.items()}
+
+
+def test_the_vulns_and_eol_rows_of_the_hosts_dashboard_go_with_their_modules(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    del data["hosts"]["edge"]["modules"]["vulns"]
+    tree = rendered(data, modules)
+    host = json.loads(tree["central/grafana/dashboards/host.json"])
+    titles = [panel["title"] for panel in host["panels"] if panel["type"] == "row"]
+    assert "End of support" in titles and "Vulnerabilities" not in titles
+    assert not {40, 41, 42} & {panel["id"] for panel in host["panels"]}
+    rules = rules_of(tree)
+    assert rules["aye-eol-soon"]["annotations"][PANEL_ID] == "44"
+
+
 def test_a_service_alert_links_to_a_dashboard_its_metric_is_drawn_on(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:

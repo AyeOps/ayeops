@@ -36,7 +36,7 @@ settings_schema:
       type: boolean
 services:
   node-exporter:
-    description: Exposes CPU, memory, disk and filesystem metrics of the host and the battery textfile.
+    description: Exposes CPU, memory, disk and filesystem metrics of the host, the battery textfile and the record aye deploy keeps of each deploy.
     memory: 64m
     cpus: 0.25
     metrics: [node_memory_MemAvailable_bytes, node_filesystem_avail_bytes, node_cpu_seconds_total]

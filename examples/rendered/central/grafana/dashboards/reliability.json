@@ -742,6 +742,59 @@
         }
       ],
       "type": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 50
+      },
+      "id": 40,
+      "panels": [],
+      "title": "Downtime cost, 30 days",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "description": "Money the downtime of each service cost in 30 days, from its cost in the manifest: measured from a value_query or estimated from a monthly_revenue. Details per incident are on the Incidents dashboard.",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 51
+      },
+      "id": 41,
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "sort_desc(sum by (service, basis) (increase(ayeops_incident_cost_total[30d])))",
+          "instant": true,
+          "legendFormat": "{{service}} ({{basis}})",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Downtime cost per service",
+      "type": "bargauge"
     }
   ],
   "refresh": "1m",

@@ -69,7 +69,7 @@ The details are in [CONTRIBUTING.md](CONTRIBUTING.md#known-vulnerabilities). On 
 
 | Version | Supported |
 |---|---|
-| `0.4.x` | yes, until 1.0 |
+| `0.5.x` | yes, until 1.0 |
 | `main` | yes, fixes land here first |
 | anything older | no |
 

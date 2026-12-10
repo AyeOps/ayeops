@@ -1,5 +1,5 @@
 version: 1
-ayeops: ">=0.4,<0.5"
+ayeops: ">=0.5,<0.6"
 project: acme
 runbook_base_url: https://runbooks.acme.example
 timezone: Europe/Kyiv
@@ -35,6 +35,14 @@ hosts:
         role: server
         retention: 90d
         expose: [8428]
+        ingest_auth: true
+        budget:
+          disk: 40GB
+          series: 300000
+        drop:
+          - "go_.*"
+          - metric: http_request_duration_seconds_bucket
+            labels: [path]
       logs:
         role: server
         retention: 30d
@@ -53,6 +61,8 @@ hosts:
       grafana:
         root_url: https://grafana.ops.acme.example
         dashboards: dashboards
+        drill:
+          at: "10:00"
         datasources:
           - name: Acme orders
             uid: acme-orders
@@ -202,6 +212,7 @@ services:
     host: central
     description: Public website of acme, served by nginx behind the CDN.
     criticality: critical
+    cost: {monthly_revenue: 40000}
     url: https://acme.example
     depends_on:
       - cdn

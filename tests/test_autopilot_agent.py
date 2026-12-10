@@ -85,6 +85,7 @@ class FakeHttp:
         self.restarted_projects: list[str] = []
         self.reconciler_lines: list[str] = []
         self.fail_reconciler = False
+        self.host_deploys: list[dict[str, Any]] = []
 
     def __call__(
         self, url: str, body: bytes | None, headers: Mapping[str, str], timeout: float
@@ -96,6 +97,8 @@ class FakeHttp:
             return json.dumps(self.model_answer).encode()
         if parsed.path.endswith("/sendMessage"):
             return json.dumps({"ok": True, "result": {"message_id": 7}}).encode()
+        if "ayeops_deploy_timestamp_seconds" in query:
+            return vm(self.host_deploys)
         if "ayeops_reconciler_successes_total" in query or 'compose_service="reconciler"' in query:
             if self.fail_reconciler:
                 raise urllib.error.URLError("victoriametrics is down")
@@ -315,6 +318,18 @@ def test_warnings_never_start_a_run(tmp_path: Path) -> None:
     h.engine.on_webhook(payload(grafana_alert(severity="warning"), grafana_alert(severity="info")))
     assert h.lines() == []
     assert h.model_calls() == []
+
+
+def test_a_drill_never_starts_a_run_even_when_it_pages(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    name = "Alert drill, nothing is broken"
+    critical = grafana_alert(name=name, drill="true")
+    page = grafana_alert("beef", severity="page", name=name, drill="true")
+    h.engine.on_webhook(payload(critical, page))
+    assert h.lines() == []
+    assert h.model_calls() == []
+    h.engine.on_webhook(payload(grafana_alert("cafe", drill="false")))
+    assert len(h.lines()) == 1
 
 
 def test_a_repeat_of_the_same_fingerprint_joins_the_open_run(tmp_path: Path) -> None:
@@ -858,3 +873,72 @@ def test_utc_works_on_a_host_without_a_time_zone_database(
     assert datetime(2026, 11, 6, 12, tzinfo=zone).isoformat() == "2026-11-06T12:00:00+00:00"
     with pytest.raises(autopilot.ZoneInfoNotFoundError):
         autopilot.time_zone("Europe/Kyiv")
+
+
+def host_deploy(at: float, **labels: str) -> dict[str, Any]:
+    return {"metric": {"host": "central", **labels}, "value": [NOON, str(at)]}
+
+
+def test_the_dossier_holds_the_deploys_of_the_alert_s_host_before_it(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.http.host_deploys = [
+        host_deploy(
+            NOON - 1240,
+            commit="0123456789abcdef",
+            result="ok",
+            baseline="yes",
+            changed="web,db",
+            removed="old",
+            by="someone",
+        ),
+        host_deploy(NOON - 100, commit="c2", result="unhealthy", baseline="no", changed="x"),
+        host_deploy(NOON - 40 - autopilot.DAY - 1, commit="old", result="ok"),
+        host_deploy(NOON + 1, commit="later", result="ok"),
+    ]
+    h.engine.on_webhook(payload(grafana_alert()))
+    dossier = json.loads(h.model_calls()[0]["messages"][0]["content"])
+    assert dossier["deploys"] == [
+        {
+            "host": "central",
+            "commit": "c2",
+            "minutes_before_alert": 1.0,
+            "ok": False,
+            "result": "unhealthy",
+            "changed": "unknown",
+            "removed": "unknown",
+        },
+        {
+            "project": "acme",
+            "job": "deploy",
+            "commit": "abcdef123456",
+            "minutes_before_alert": 9.3,
+            "ok": True,
+        },
+        {
+            "host": "central",
+            "commit": "0123456789ab",
+            "minutes_before_alert": 20.0,
+            "ok": True,
+            "result": "ok",
+            "changed": ["web", "db"],
+            "removed": ["old"],
+        },
+    ]
+    (asked,) = [
+        q
+        for url, _, _ in h.http.calls
+        if (q := urllib.parse.parse_qs(urllib.parse.urlparse(url).query))
+        and "ayeops_deploy_timestamp_seconds" in q.get("query", [""])[0]
+    ]
+    window = int(NOON - (NOON - 40 - autopilot.DAY)) + 60
+    assert asked["query"] == [
+        f'last_over_time(ayeops_deploy_timestamp_seconds{{host="central"}}[{window}s])'
+    ]
+    assert asked["time"] == [f"{NOON:.3f}"]
+
+
+def test_an_alert_without_a_host_reads_no_host_deploys(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.http.host_deploys = [host_deploy(NOON - 100, result="ok")]
+    found = h.engine.collector.deploys(NOON - 40, NOON + 30)
+    assert [item.get("host") for item in found] == [None]

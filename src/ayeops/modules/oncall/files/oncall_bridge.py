@@ -198,6 +198,7 @@ class Alert:
     state: str = OPEN
     messages: list[int] = field(default_factory=list)
     fingerprint: str = ""
+    drill: bool = False
 
 
 @dataclass
@@ -231,7 +232,8 @@ def topic_name(mark: str, summary: str) -> str:
 
 
 def alert_from(payload: Mapping[str, Any]) -> Alert:
-    fields = details_fields(str(payload.get("Details") or ""))
+    details = payload.get("Details")
+    fields = details_fields(details) if isinstance(details, str) else {}
     meta = payload.get("Meta") if isinstance(payload.get("Meta"), Mapping) else {}
     assert isinstance(meta, Mapping)
 
@@ -249,6 +251,7 @@ def alert_from(payload: Mapping[str, Any]) -> Alert:
         diagnosis_url=link(pick("diagnosis_url")),
         goalert_url=link(payload.get("GoAlertURL")),
         fingerprint=pick("fingerprint") or f"{fields.get('alertname', '')}|{summary}",
+        drill=pick("drill") == "true",
     )
 
 
@@ -382,7 +385,10 @@ class Engine:
 
     def message(self, alert: Alert, repeat: bool, quiet: bool) -> str:
         head = self.text("page") if alert.severity == PAGE else self.text("alert")
-        lines = [f"🚨 <b>{html.escape(head)}: {html.escape(alert.summary)}</b>"]
+        mark = "🚨"
+        if alert.drill:
+            head, mark = self.text("drill"), "🧪"
+        lines = [f"{mark} <b>{html.escape(head)}: {html.escape(alert.summary)}</b>"]
         if repeat:
             lines.append(html.escape(self.text("repeat", n=alert.sent)))
         if quiet and self.config.quiet is not None:

@@ -156,6 +156,14 @@ class Manifest:
         return dict(self.data.get("externals") or {})
 
     @property
+    def registries(self) -> dict[str, dict[str, str]]:
+        return {name: dict(keys) for name, keys in (self.data.get("registries") or {}).items()}
+
+    def host_registries(self, host: str) -> dict[str, dict[str, str]]:
+        own = self.hosts[host].get("registries") or {}
+        return {**self.registries, **{name: dict(keys) for name, keys in own.items()}}
+
+    @property
     def module_paths(self) -> list[Path]:
         return [self.base_dir / str(path) for path in self.data.get("module_paths") or []]
 

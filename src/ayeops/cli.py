@@ -12,6 +12,7 @@ from ayeops import __version__, dashboard_sync, render_index, status_deploy
 from ayeops import deploy as deploy_command
 from ayeops import diff as diff_command
 from ayeops import doctor as doctor_command
+from ayeops import drill as drill_command
 from ayeops import duties as duties_command
 from ayeops import hostinit as hostinit_command
 from ayeops import inventory as inventory_command
@@ -217,6 +218,7 @@ AyeOps: one manifest describes the hosts and services of a small fleet.
 EXAMPLES = {
     "check": ["aye check", "aye check ops/ayeops.yaml --strict --today 2026-12-01"],
     "duties": ["aye duties", "aye duties ops/ayeops.yaml --today 2027-01-15"],
+    "drill": ["aye drill", "aye drill ops/ayeops.yaml"],
     "render": ["aye render", "aye render ops/ayeops.yaml -o ops/rendered --check"],
     "up": ["aye up examples/quickstart.yaml --start", "aye up --host local"],
     "down": ["aye down examples/quickstart.yaml --stop", "aye down --volumes --stop"],
@@ -249,7 +251,10 @@ EXAMPLES = {
 }
 
 SECRETS_EXAMPLES = {
-    "pull": ["aye secrets pull --identity ~/.config/ayeops/central.env -o .env"],
+    "pull": [
+        "aye secrets pull --identity ~/.config/ayeops/central.env -o .env",
+        "aye secrets pull --provider sops --file /srv/ops/secrets/edge.env -o .env",
+    ],
     "push": ["aye secrets push rendered/central/.env"],
     "set": ["aye secrets set AYE_TELEGRAM_BOT_TOKEN --from-clipboard"],
     "ask": ["aye secrets ask AYE_CLOUDFLARE_DNS_API_TOKEN --hint 'Zone DNS edit'"],
@@ -328,6 +333,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="YYYY-MM-DD",
         help="the day due days are measured against, default today in the manifest timezone",
     )
+    drill_parser = commands.add_parser(
+        "drill",
+        help="show the alert drill schedule and print the command that starts a drill now",
+    )
+    add_manifest(drill_parser)
     render_parser = commands.add_parser("render", help="render compose projects per host")
     add_manifest(render_parser)
     render_parser.add_argument(
@@ -414,6 +424,8 @@ def run_command(arguments: list[str]) -> int:
         return check(args.manifest, args.today, args.strict)
     if args.command == "duties":
         return duties_command.run(args.manifest, args.today)
+    if args.command == "drill":
+        return drill_command.run(args.manifest)
     if args.command in ("up", "down"):
         return up_command.run(args, render)
     if args.command == "dns":

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 import hmac
 import html
 import json
 import os
 import re
+import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -24,6 +27,18 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 PREFIX = "ayeops_autopilot_"
 MODE = "shadow"
+ACT = "act"
+EXECUTABLE = ("restart-container",)
+CONFIRMS = ("always", "degraded", "never")
+RESULTS = ("healthy", "unhealthy", "failed")
+EXECUTOR_FAILURES = ("unreachable", "refused")
+CONFIRM_RESULTS = ("confirmed", "denied", "expired", "cancelled")
+PROBE_JOB = "blackbox-http"
+HEALTH_POLL = 10.0
+EXECUTOR_TIMEOUT = 120.0
+EXECUTOR_REPLY_BYTES = 1_000_000
+CALLBACK = "ap:"
+POLL_SECONDS = 30
 API_URL = "https://api.anthropic.com/v1/messages"
 API_VERSION = "2026-10-21"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -56,11 +71,14 @@ SETTLE = 300.0
 LEAD = 300.0
 LABEL_EVERY = 60.0
 MATCH_SECONDS = 120.0
+DEPLOY_METRIC = "ayeops_deploy_timestamp_seconds"
+DEPLOY_OK = "ok"
 TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
 TRIGGER_SEVERITIES = frozenset({"critical", "page"})
 STATUSES = ("ok", "failed", "skipped")
 CAPS = ("hour", "day", "night")
 MAX_HYPOTHESES = 3
+CONTROL_PATHS = ("/confirm", "/pause", "/resume")
 DAY = 86400.0
 LABEL_HORIZON = 2 * DAY
 HOUR = 3600.0
@@ -184,19 +202,30 @@ TRIVIAL = frozenset(
 )
 PLAIN_ENV = frozenset(
     {
+        "AYE_AUTOPILOT_ACTIONS",
+        "AYE_AUTOPILOT_ACTIONS_PER_DAY",
+        "AYE_AUTOPILOT_ACTIONS_PER_HOUR",
         "AYE_AUTOPILOT_AUTH",
         "AYE_AUTOPILOT_CATALOG",
         "AYE_AUTOPILOT_CHAT_ID",
+        "AYE_AUTOPILOT_CONFIRM_MINUTES",
+        "AYE_AUTOPILOT_CONFIRM_USERS",
         "AYE_AUTOPILOT_CRITICAL_SERVICES",
         "AYE_AUTOPILOT_DAY_USD",
         "AYE_AUTOPILOT_DOSSIER_TOKENS",
         "AYE_AUTOPILOT_ESCALATION_MODEL",
+        "AYE_AUTOPILOT_EXECUTOR",
+        "AYE_AUTOPILOT_HEALTH_WINDOW",
+        "AYE_AUTOPILOT_HIT_RATE_FLOOR",
+        "AYE_AUTOPILOT_HIT_RATE_MIN_RUNS",
+        "AYE_AUTOPILOT_HOST",
         "AYE_AUTOPILOT_INCIDENTS",
         "AYE_AUTOPILOT_LOKI_URL",
         "AYE_AUTOPILOT_LOOKBACK_MINUTES",
         "AYE_AUTOPILOT_MASK",
         "AYE_AUTOPILOT_MASK_ENV",
         "AYE_AUTOPILOT_METRICS_URL",
+        "AYE_AUTOPILOT_MODE",
         "AYE_AUTOPILOT_MODEL",
         "AYE_AUTOPILOT_NIGHT_USD",
         "AYE_AUTOPILOT_POST_VERDICT",
@@ -287,6 +316,13 @@ SYSTEM_PROMPT = (
     "cert-or-dns, or other. "
     "Say low confidence when the dossier is thin. Nothing you propose runs: the autopilot "
     "is in shadow mode and records your verdict next to what the person on call did."
+)
+ACT_PROMPT = SYSTEM_PROMPT.replace(
+    "Nothing you propose runs: the autopilot is in shadow mode and records your verdict next "
+    "to what the person on call did.",
+    "Plain code decides whether the action of your first hypothesis runs, from an allowlist, "
+    "rate limits and the measured hit rate; your confidence does not decide it, so rank "
+    "honestly and say needs-a-person when no listed action tests the cause.",
 )
 
 VERDICT_SCHEMA: dict[str, Any] = {
@@ -1077,7 +1113,48 @@ class Collector:
             found.setdefault(metric.get("name", "?"), {})["memory_mb"] = value
         return [{"name": name, **values} for name, values in sorted(found.items())][:5]
 
-    def deploys(self, alert_at: float, deadline: float) -> list[dict[str, Any]]:
+    def host_deploys(
+        self, host: str, start: float, end: float, deadline: float
+    ) -> list[dict[str, Any]]:
+        window = max(60, int(end - start) + 60)
+        query = f'last_over_time({DEPLOY_METRIC}{{host="{selector_value(host)}"}}[{window}s])'
+        found: list[dict[str, Any]] = []
+        for metric, at in self.instant(query, deadline, end):
+            if not start <= at <= end:
+                continue
+            known = metric.get("baseline") == "yes"
+            found.append(
+                {
+                    "at": at,
+                    "commit": metric.get("commit", ""),
+                    "result": metric.get("result", ""),
+                    "known": known,
+                    "changed": deploy_names(metric.get("changed", "")) if known else [],
+                    "removed": deploy_names(metric.get("removed", "")) if known else [],
+                }
+            )
+        return sorted(found, key=lambda item: item["at"])
+
+    def deploy_fix(
+        self, host: str, alert_at: float, resolved: float, deadline: float
+    ) -> Fix | None:
+        found = [
+            item
+            for item in self.host_deploys(host, alert_at, resolved + MATCH_SECONDS, deadline)
+            if item["result"] == DEPLOY_OK
+            and (item["changed"] or item["removed"] or not item["known"])
+        ]
+        if not found:
+            return None
+        last = found[-1]
+        names = tuple(last["changed"] + last["removed"])
+        evidence = f"aye deploy of {host} at {iso(last['at'])}"
+        if last["commit"]:
+            evidence += f", commit {last['commit']}"
+        evidence += f", changed {', '.join(names)}" if names else ", its changes unknown"
+        return Fix("deploy", "bad-change", names, bool(names), evidence)
+
+    def deploys(self, alert_at: float, deadline: float, host: str = "") -> list[dict[str, Any]]:
         result = self.instant(
             'last_over_time(aye_step_finished_timestamp_seconds{step="deploy"}[1d])', deadline
         )
@@ -1101,6 +1178,19 @@ class Collector:
                     "ok": success.get(key, 1.0) == 1.0,
                 }
             )
+        if host:
+            for item in self.host_deploys(host, alert_at - DAY, self.clock(), deadline):
+                found.append(
+                    {
+                        "host": host,
+                        "commit": item["commit"][:12],
+                        "minutes_before_alert": round((alert_at - item["at"]) / 60.0, 1),
+                        "ok": item["result"] == DEPLOY_OK,
+                        "result": item["result"],
+                        "changed": item["changed"] if item["known"] else "unknown",
+                        "removed": item["removed"] if item["known"] else "unknown",
+                    }
+                )
         return sorted(found, key=lambda d: d["minutes_before_alert"])[:5]
 
     def logs(
@@ -1190,7 +1280,7 @@ class Collector:
                 )
         else:
             errors.append("host: the alert names no host")
-        attempt("deploys", lambda: self.deploys(alert_at, deadline))
+        attempt("deploys", lambda: self.deploys(alert_at, deadline, host))
         dossier["missing"] = errors
         return cap_dossier(self.masker.data(dossier, counts), self.budget)
 
@@ -1466,9 +1556,11 @@ def claude_runner(
     return runner
 
 
-def verdict_text(alert: Alert, verdict: Mapping[str, Any], seconds: float, run_id: str) -> str:
+def verdict_text(
+    alert: Alert, verdict: Mapping[str, Any], seconds: float, run_id: str, mode: str = MODE
+) -> str:
     lines = [
-        f"<b>Autopilot, shadow mode: {html.escape(alert.name)}</b>",
+        f"<b>Autopilot, {html.escape(mode)} mode: {html.escape(alert.name)}</b>",
         html.escape(str(verdict.get("summary") or "")),
     ]
     for item in verdict.get("hypotheses") or []:
@@ -1477,12 +1569,17 @@ def verdict_text(alert: Alert, verdict: Mapping[str, Any], seconds: float, run_i
             f" {html.escape(item['confidence'])};"
             f" test: {html.escape(item['action'])} {html.escape(item['target'])})"
         )
-    lines.append(f"Nothing was run. Answer after {seconds:.0f} s, run {html.escape(run_id)}.")
+    done = "Nothing was run. " if mode == MODE else ""
+    lines.append(f"{done}Answer after {seconds:.0f} s, run {html.escape(run_id)}.")
     return "\n".join(line for line in lines if line)
 
 
 def telegram_sender(
-    token: str, chat_id: str, http: Http, api: str = "https://api.telegram.org"
+    token: str,
+    chat_id: str,
+    http: Http,
+    api: str = "https://api.telegram.org",
+    silent: bool = True,
 ) -> Callable[[str], None]:
     url = f"{api.rstrip('/')}/bot{token}/sendMessage"
 
@@ -1491,7 +1588,7 @@ def telegram_sender(
             "chat_id": chat_id,
             "text": text,
             "parse_mode": "HTML",
-            "disable_notification": True,
+            "disable_notification": silent,
             "disable_web_page_preview": True,
         }
         raw = http(url, json.dumps(body).encode(), {"Content-Type": "application/json"}, 15.0)
@@ -1533,15 +1630,16 @@ class Journal:
                 found.append(record)
         return found
 
-    def keep_dossier(self, run_id: str, dossier: Mapping[str, Any], now: float) -> None:
+    def keep_dossier(self, run_id: str, dossier: Mapping[str, Any], now: float) -> bool:
         if self.directory is None:
-            return
+            return False
         folder = self.directory / "dossiers"
         folder.mkdir(exist_ok=True)
         (folder / f"{run_id}.json").write_text(json.dumps(dossier, ensure_ascii=False), "utf-8")
         for old in folder.glob("*.json"):
             if now - old.stat().st_mtime > KEEP_DOSSIERS:
                 old.unlink(missing_ok=True)
+        return True
 
 
 @dataclass
@@ -1552,6 +1650,7 @@ class Run:
     received_at: float
     repeats: int = 0
     done: bool = False
+    kept: bool = False
 
 
 @dataclass(frozen=True)
@@ -1561,6 +1660,7 @@ class Config:
     escalation_model: str = "claude-opus-5-5"
     critical_services: frozenset[str] = frozenset()
     runner_name: str = "api"
+    mode: str = MODE
 
 
 def iso(stamp: float | None) -> str | None:
@@ -1613,6 +1713,10 @@ def matched_rank(hypotheses: Sequence[Mapping[str, Any]], fix: Fix) -> int:
         if not fix.exact or any(same_target(target, name) for name in fix.targets):
             return rank
     return 0
+
+
+def deploy_names(text: str) -> list[str]:
+    return [name for name in text.split(",") if name]
 
 
 def stamp(value: Any) -> float | None:
@@ -1685,6 +1789,7 @@ class Index:
     resolved: dict[str, float] = field(default_factory=dict)
     labels: dict[str, dict[str, Any]] = field(default_factory=dict)
     verdicts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    actions: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def index_of(records: Iterable[Mapping[str, Any]]) -> Index:
@@ -1694,6 +1799,8 @@ def index_of(records: Iterable[Mapping[str, Any]]) -> Index:
         kind = record.get("kind")
         if kind == "run" and record.get("status") == "ok" and record.get("hypotheses"):
             index.runs[run_id] = dict(record)
+        elif kind == "action" and record.get("status") == "done":
+            index.actions[run_id] = dict(record)
         elif kind == "label":
             index.labels[run_id] = dict(record)
         elif kind == "outcome" and "recorded_at" in record:
@@ -1768,6 +1875,65 @@ def hit_samples(index: Index) -> dict[str, dict[Labels, float]]:
     }
 
 
+@dataclass(frozen=True)
+class Gate:
+    labelled: int = 0
+    hits: int = 0
+    named: int = 0
+    right: int = 0
+
+    @property
+    def hit_rate(self) -> float:
+        return self.hits / self.labelled if self.labelled else 0.0
+
+    @property
+    def precision(self) -> float:
+        return self.right / self.named if self.named else 0.0
+
+
+def gates(index: Index) -> dict[str, Gate]:
+    counts: dict[str, list[int]] = {}
+    for run_id, run in index.runs.items():
+        found = final_label(run_id, run, index)
+        if found is None:
+            continue
+        _, cause, rank = found
+        hypotheses = list(run.get("hypotheses") or [])
+        first = cause_of(hypotheses[0]) if hypotheses else ""
+        hit = 1 if rank == 1 else 0
+        fixed = counts.setdefault(cause, [0, 0, 0, 0])
+        fixed[0] += 1
+        fixed[1] += hit
+        if first:
+            named = counts.setdefault(first, [0, 0, 0, 0])
+            named[2] += 1
+            named[3] += hit
+    return {cause: Gate(*values) for cause, values in sorted(counts.items())}
+
+
+def gate_reason(gate: Gate, floor: float, min_runs: int) -> str | None:
+    if gate.labelled < min_runs or gate.named < min_runs:
+        return "too-few-labelled-runs"
+    if gate.hit_rate < floor:
+        return "hit-rate-below-floor"
+    if gate.precision < floor:
+        return "precision-below-floor"
+    return None
+
+
+def autopilot_fix(action: Mapping[str, Any] | None) -> Fix | None:
+    if action is None or action.get("healthy") is not True:
+        return None
+    service = str(action.get("service") or "")
+    names = (service, *(str(name) for name in action.get("restarted") or []))
+    evidence = (
+        f"the autopilot ran {action.get('action')} on {service}, healthy after"
+        f" {action.get('healthy_after_seconds')} s"
+    )
+    cause = CAUSE_OF_ACTION.get(str(action.get("action") or ""), "other")
+    return Fix("autopilot", cause, names, True, evidence)
+
+
 def acknowledgement(incident: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if incident is None or incident.get("acknowledged") is not True:
         return None
@@ -1813,8 +1979,10 @@ class Engine:
         post: Callable[[str], None] | None = None,
         counters: Counters | None = None,
         incidents: Path | None = None,
+        actor: Actor | None = None,
     ) -> None:
         self.incidents = incidents
+        self.actor = actor
         self.config = config
         self.collector = collector
         self.runner = runner
@@ -1827,7 +1995,7 @@ class Engine:
         self.lock = threading.Lock()
         self.open: dict[str, Run] = {}
         self.last_run: dict[str, float] = {}
-        self.counters.set("mode", 1.0, mode=MODE)
+        self.counters.set("mode", 1.0, mode=config.mode)
         for status in STATUSES:
             self.counters.add("runs_total", 0.0, status=status)
         for cap in CAPS:
@@ -1894,6 +2062,8 @@ class Engine:
             index.labels[run_id] = line
             written += 1
         self.set_hits(index)
+        if self.actor is not None:
+            self.actor.expire(now)
         self.gauges(now)
         return written
 
@@ -1933,10 +2103,12 @@ class Engine:
             None,
         )
         host = self.collector.catalog.host_of(alert)
-        fix = None
-        if host:
-            deadline = self.clock() + 2 * QUERY_TIMEOUT
+        fix = autopilot_fix(index.actions.get(run_id))
+        if host and fix is None:
+            deadline = self.clock() + 3 * QUERY_TIMEOUT
             fix = self.collector.reconciler_fix(host, alert_at - LEAD, resolved, deadline)
+            if fix is None:
+                fix = self.collector.deploy_fix(host, alert_at, resolved, deadline)
             if fix is None:
                 fix = host_outage(run, host, incidents, alert_at, resolved)
         acked = acknowledgement(mine)
@@ -1980,7 +2152,7 @@ class Engine:
         for status, alert in alerts_from(payload):
             if status == "resolved":
                 self.resolve(alert, now)
-            elif alert.severity in TRIGGER_SEVERITIES:
+            elif alert.severity in TRIGGER_SEVERITIES and alert.labels.get("drill") != "true":
                 self.trigger(alert, now)
         self.gauges(now)
 
@@ -2001,6 +2173,8 @@ class Engine:
                 "fixed_by": None,
             }
         )
+        if self.actor is not None:
+            self.actor.resolved(run.run_id)
 
     def trigger(self, alert: Alert, now: float) -> None:
         with self.lock:
@@ -2025,7 +2199,7 @@ class Engine:
         return {
             "kind": "run",
             "run": run.run_id,
-            "mode": MODE,
+            "mode": self.config.mode,
             "status": status,
             "fingerprint": run.alert.fingerprint,
             "alertname": run.alert.name,
@@ -2082,7 +2256,7 @@ class Engine:
                 ModelRequest(
                     model=model,
                     effort=effort,
-                    system=SYSTEM_PROMPT,
+                    system=ACT_PROMPT if self.config.mode == ACT else SYSTEM_PROMPT,
                     prompt=json.dumps(dossier, ensure_ascii=False, separators=(",", ":")),
                     schema=VERDICT_SCHEMA,
                     max_usd=limits.run_usd,
@@ -2122,16 +2296,21 @@ class Engine:
         self.counters.set("last_answer_seconds", answer)
         if self.post is not None:
             try:
-                text = verdict_text(run.alert, result.verdict, answer, run.run_id)
+                text = verdict_text(run.alert, result.verdict, answer, run.run_id, self.config.mode)
                 self.post(self.collector.masker.text(text, counts))
                 record["posted"] = True
             except Exception:
                 self.counters.add("failures_total", stage="post")
         self.finish(run, record, result.cost_usd)
+        if self.actor is not None:
+            try:
+                self.actor.consider(run, record)
+            except Exception:
+                self.counters.add("failures_total", stage="act")
 
     def keep(self, run: Run, dossier: Mapping[str, Any]) -> None:
         try:
-            self.journal.keep_dossier(run.run_id, dossier, self.clock())
+            run.kept = self.journal.keep_dossier(run.run_id, dossier, self.clock())
         except OSError:
             self.counters.add("failures_total", stage="journal")
 
@@ -2179,6 +2358,713 @@ class Engine:
 
 
 @dataclass(frozen=True)
+class Policy:
+    actions: Mapping[str, Mapping[str, str]]
+    host: str
+    per_hour: int = 1
+    per_day: int = 3
+    window: float = 90.0
+    confirm_seconds: float = 600.0
+    floor: float = 0.8
+    min_runs: int = 10
+    users: frozenset[str] = frozenset()
+    chat_id: str = ""
+
+    def confirm_mode(self, cause: str, action: str) -> str | None:
+        return (self.actions.get(cause) or {}).get(action)
+
+
+def parse_actions(text: str) -> dict[str, dict[str, str]]:
+    data = json.loads(text or "{}")
+    if not isinstance(data, Mapping):
+        raise ValueError("AYE_AUTOPILOT_ACTIONS is not a JSON object")
+    found: dict[str, dict[str, str]] = {}
+    for cause, actions in data.items():
+        if cause not in CAUSES:
+            raise ValueError(f"{cause!r} is not a cause class")
+        if not isinstance(actions, Mapping):
+            raise ValueError(f"the actions of {cause} are not an object")
+        for action, confirm in actions.items():
+            if action not in EXECUTABLE:
+                raise ValueError(f"{action!r} cannot run, it stays a proposal")
+            if confirm not in CONFIRMS:
+                raise ValueError(f"confirm {confirm!r} is not one of {', '.join(CONFIRMS)}")
+            found.setdefault(cause, {})[action] = confirm
+    return found
+
+
+def confirm_needed(mode: str, down: bool | None) -> bool:
+    if mode == "never":
+        return False
+    if mode == "degraded":
+        return down is not True
+    return True
+
+
+def rate_reason(times: Iterable[float], now: float, per_hour: int, per_day: int) -> str | None:
+    moments = list(times)
+    if sum(1 for moment in moments if now - moment < HOUR) >= per_hour:
+        return "rate-limit-hour"
+    if sum(1 for moment in moments if now - moment < DAY) >= per_day:
+        return "rate-limit-day"
+    return None
+
+
+def names_service(target: str, name: str, entry: Mapping[str, Any]) -> bool:
+    text = target.strip()
+    if not text:
+        return False
+    if same_target(text, name):
+        return True
+    pattern = str(entry.get("container") or "")
+    return bool(pattern) and re.fullmatch(pattern, text) is not None
+
+
+def resolve_target(
+    target: str, alert_service: str, services: Mapping[str, Mapping[str, Any]], host: str
+) -> tuple[str, str]:
+    exact = [name for name in services if name == target.strip()]
+    matched = exact or sorted(
+        name for name, entry in services.items() if names_service(target, name, entry)
+    )
+    if not matched:
+        return "no-target", ""
+    if len(matched) > 1:
+        return "ambiguous-target", ""
+    name = matched[0]
+    entry = services[name]
+    if alert_service and name != alert_service:
+        return "not-the-alert-service", ""
+    if entry.get("host") != host:
+        return "other-host", ""
+    if not entry.get("compose"):
+        return "not-a-target", ""
+    return "", name
+
+
+def series_match(metric: Mapping[str, str], labels: Mapping[str, str]) -> bool:
+    return all(value == labels[key] for key, value in metric.items() if key in labels)
+
+
+def sign(secret: str, body: str) -> str:
+    return hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()
+
+
+def unix_connect(path: str, timeout: float) -> Any:
+    if sys.platform == "win32":
+        raise OSError("the executor socket needs a unix host")
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    connection.settimeout(timeout)
+    try:
+        connection.connect(path)
+    except OSError:
+        connection.close()
+        raise
+    return connection
+
+
+Execute = Callable[[Mapping[str, Any]], Mapping[str, Any]]
+
+
+def executor_client(
+    path: str,
+    secret: str,
+    connect: Callable[[str, float], Any] = unix_connect,
+    timeout: float = EXECUTOR_TIMEOUT,
+) -> Execute:
+    def call(request: Mapping[str, Any]) -> Mapping[str, Any]:
+        body = json.dumps(request, sort_keys=True, separators=(",", ":"))
+        line = json.dumps({"body": body, "signature": sign(secret, body)}) + "\n"
+        connection = connect(path, timeout)
+        data = b""
+        try:
+            connection.sendall(line.encode())
+            while b"\n" not in data and len(data) < EXECUTOR_REPLY_BYTES:
+                chunk = connection.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            connection.close()
+        answer = json.loads(data.split(b"\n", 1)[0])
+        if not isinstance(answer, Mapping):
+            raise ValueError("the executor's answer is not an object")
+        return answer
+
+    return call
+
+
+@dataclass
+class Plan:
+    run_id: str
+    alert: Alert
+    cause: str
+    action: str
+    target: str
+    cause_text: str
+    service: str
+    project: str
+    compose_service: str
+    confirm: str
+    down: bool | None = None
+    confirmed_by: str = ""
+
+
+@dataclass
+class Pending:
+    token: str
+    plan: Plan
+    expires: float
+
+
+def state_word(down: bool | None) -> str:
+    if down is None:
+        return "not probed from outside, so treated as degraded"
+    return "down (its external probe fails)" if down else "degraded (its external probe answers)"
+
+
+def confirm_command(run_id: str) -> str:
+    return f"docker compose exec autopilot python -I /app/autopilot.py confirm {run_id}"
+
+
+def ask_text(plan: Plan, minutes: float, button: bool) -> str:
+    how = "Tap Confirm, or run" if button else "Run on the host"
+    return "\n".join(
+        [
+            f"<b>Autopilot asks: {html.escape(plan.action)} on {html.escape(plan.service)}?</b>",
+            f"Alert {html.escape(plan.alert.name)}, run {html.escape(plan.run_id)}.",
+            f"First hypothesis ({html.escape(plan.cause)}): {html.escape(plan.cause_text)}",
+            f"The service is {state_word(plan.down)}.",
+            f"{how} within {minutes:.0f} min: <code>{html.escape(confirm_command(plan.run_id))}"
+            "</code>",
+        ]
+    )
+
+
+def result_text(plan: Plan, record: Mapping[str, Any]) -> str:
+    head = (
+        f"Autopilot ran {html.escape(plan.action)} on {html.escape(plan.service)}"
+        f" (run {html.escape(plan.run_id)})"
+    )
+    if record.get("status") == "failed":
+        return f"{head}: it failed, {html.escape(str(record.get('reason')))}. A person is needed."
+    if record.get("healthy"):
+        return f"{head}: healthy after {record.get('healthy_after_seconds')} s."
+    return (
+        f"{head}: not healthy after {record.get('window_seconds'):.0f} s. The autopilot stops"
+        " here and tries nothing else: a person is needed."
+    )
+
+
+class Actor:
+    def __init__(
+        self,
+        policy: Policy,
+        collector: Collector,
+        journal: Journal,
+        counters: Counters,
+        clock: Clock,
+        spawn: Spawn,
+        execute: Execute,
+        sleep: Callable[[float], None],
+        report: Callable[[str], None] | None = None,
+        ask: Callable[[str, str], None] | None = None,
+    ) -> None:
+        self.policy = policy
+        self.collector = collector
+        self.journal = journal
+        self.counters = counters
+        self.clock = clock
+        self.spawn = spawn
+        self.execute = execute
+        self.sleep = sleep
+        self.report = report
+        self.ask = ask
+        self.lock = threading.Lock()
+        self.pending: dict[str, Pending] = {}
+        self.busy: set[str] = set()
+        self.history: dict[str, list[float]] = {}
+        self.resolved_runs: set[str] = set()
+        self.paused = False
+        for cause, actions in sorted(policy.actions.items()):
+            for action in actions:
+                for result in RESULTS:
+                    counters.add("actions_total", 0.0, cause=cause, action=action, result=result)
+        for reason in EXECUTOR_FAILURES:
+            counters.add("executor_failures_total", 0.0, reason=reason)
+        for result in CONFIRM_RESULTS:
+            counters.add("confirmations_total", 0.0, result=result)
+        self.restore()
+
+    def restore(self) -> None:
+        waiting: dict[str, str] = {}
+        for record in self.journal.records():
+            kind = record.get("kind")
+            if kind == "control":
+                self.paused = record.get("paused") is True
+                continue
+            if kind != "action":
+                continue
+            run_id = str(record.get("run") or "")
+            if record.get("sent") is True and record.get("service"):
+                moment = float(record.get("sent_epoch") or 0.0)
+                self.history.setdefault(str(record["service"]), []).append(moment)
+            status = record.get("status")
+            if status == "pending":
+                waiting[run_id] = str(record.get("service") or "")
+            elif status in ("confirmed", "expired", "cancelled"):
+                waiting.pop(run_id, None)
+        now = iso(self.clock())
+        for run_id in sorted(waiting):
+            self.journal.append(
+                {
+                    "kind": "action",
+                    "run": run_id,
+                    "status": "expired",
+                    "reason": "the agent restarted",
+                    "at": now,
+                }
+            )
+        self.gauges()
+
+    def gauges(self) -> None:
+        with self.lock:
+            pending = len(self.pending)
+        self.counters.set("confirmations_pending", float(pending))
+        self.counters.set("paused", 1.0 if self.paused else 0.0)
+
+    def check(
+        self, run: Run, cause: str, action: str, target: str, cause_text: str
+    ) -> tuple[str, Plan | None]:
+        if not action:
+            return "no-hypothesis", None
+        if action == NEEDS_PERSON:
+            return NEEDS_PERSON, None
+        if action not in EXECUTABLE:
+            return "proposal-only", None
+        mode = self.policy.confirm_mode(cause, action)
+        if mode is None:
+            return "not-allowed", None
+        if self.paused:
+            return "paused", None
+        catalog = self.collector.catalog
+        reason, name = resolve_target(
+            target, catalog.service_of(run.alert), catalog.services, self.policy.host
+        )
+        if reason:
+            return reason, None
+        with self.lock:
+            if name in self.busy:
+                return "busy", None
+            times = list(self.history.get(name, []))
+        limited = rate_reason(times, self.clock(), self.policy.per_hour, self.policy.per_day)
+        if limited:
+            return limited, None
+        gate = gates(index_of(self.journal.records())).get(cause, Gate())
+        held = gate_reason(gate, self.policy.floor, self.policy.min_runs)
+        if held:
+            return held, None
+        compose = catalog.services[name]["compose"]
+        plan = Plan(
+            run.run_id,
+            run.alert,
+            cause,
+            action,
+            target,
+            cause_text,
+            name,
+            str(compose["project"]),
+            str(compose["service"]),
+            mode,
+        )
+        return "", plan
+
+    def consider(self, run: Run, record: Mapping[str, Any]) -> Plan | None:
+        hypotheses = list(record.get("hypotheses") or [])
+        first: Mapping[str, Any] = hypotheses[0] if hypotheses else {}
+        cause = cause_of(first) if first else "other"
+        action = str(first.get("action") or "")
+        target = str(first.get("target") or "")
+        text = self.collector.masker.text(str(first.get("cause") or ""), {})
+        reason, plan = self.check(run, cause, action, target, text)
+        if plan is not None and not run.kept:
+            reason, plan = "no-evidence", None
+        if plan is None:
+            self.refuse(run.run_id, cause, action, target, reason)
+            return None
+        with self.lock:
+            taken = plan.service in self.busy
+            self.busy.add(plan.service)
+        if taken:
+            self.refuse(run.run_id, cause, action, target, "busy")
+            return None
+        plan.down = self.down(plan.service)
+        if confirm_needed(plan.confirm, plan.down):
+            self.ask_person(plan)
+        else:
+            plan.confirmed_by = "not needed: " + (
+                "confirm never" if plan.confirm == "never" else "down"
+            )
+            self.spawn(lambda: self.act(plan))
+        return plan
+
+    def refuse(self, run_id: str, cause: str, action: str, target: str, reason: str) -> None:
+        self.journal.append(
+            {
+                "kind": "action",
+                "run": run_id,
+                "status": "refused",
+                "cause_class": cause,
+                "action": action or None,
+                "target": target,
+                "reason": reason,
+                "at": iso(self.clock()),
+            }
+        )
+        self.counters.add("actions_refused_total", cause=cause, reason=reason)
+
+    def probe_values(self, service: str) -> list[float]:
+        entry = self.collector.catalog.services.get(service) or {}
+        deadline = self.clock() + 2 * QUERY_TIMEOUT
+        values: list[float] = []
+        for url in entry.get("probes") or []:
+            query = f'max(probe_success{{job="{PROBE_JOB}",instance="{selector_value(str(url))}"}})'
+            try:
+                values += [value for _, value in self.collector.instant(query, deadline)]
+            except Exception:
+                continue
+        return values
+
+    def down(self, service: str) -> bool | None:
+        values = self.probe_values(service)
+        if not values:
+            return None
+        return all(value == 0 for value in values)
+
+    def probe_ok(self, service: str) -> bool | None:
+        values = self.probe_values(service)
+        if not values:
+            return None
+        return all(value == 1 for value in values)
+
+    def rule_clear(self, alert: Alert) -> bool | None:
+        expr = str(self.collector.catalog.rule(alert).get("expr") or "")
+        if not expr:
+            return None
+        try:
+            found = self.collector.instant(expr, self.clock() + QUERY_TIMEOUT)
+        except Exception:
+            return None
+        values = [value for metric, value in found if series_match(metric, alert.labels)]
+        if not values:
+            return None
+        return all(value == 0 for value in values)
+
+    def healthy(self, plan: Plan) -> bool:
+        if plan.run_id in self.resolved_runs:
+            return True
+        known = [
+            signal
+            for signal in (self.probe_ok(plan.service), self.rule_clear(plan.alert))
+            if signal is not None
+        ]
+        return bool(known) and all(known)
+
+    def watch(self, plan: Plan, started: float) -> float | None:
+        end = started + self.policy.window
+        while True:
+            if self.healthy(plan):
+                return round(self.clock() - started, 1)
+            left = end - self.clock()
+            if left <= 0:
+                return None
+            self.sleep(min(HEALTH_POLL, left))
+
+    def ask_person(self, plan: Plan) -> None:
+        token = secrets.token_hex(12)
+        expires = self.clock() + self.policy.confirm_seconds
+        with self.lock:
+            self.pending[token] = Pending(token, plan, expires)
+        self.journal.append(
+            {
+                "kind": "action",
+                "run": plan.run_id,
+                "status": "pending",
+                "cause_class": plan.cause,
+                "action": plan.action,
+                "target": plan.target,
+                "service": plan.service,
+                "down": plan.down,
+                "confirm": plan.confirm,
+                "expires_at": iso(expires),
+                "via": "telegram" if self.ask is not None else "cli",
+            }
+        )
+        self.gauges()
+        text = ask_text(plan, self.policy.confirm_seconds / 60.0, self.ask is not None)
+        try:
+            if self.ask is not None:
+                self.ask(text, token)
+            elif self.report is not None:
+                self.report(text)
+        except Exception:
+            self.counters.add("failures_total", stage="post")
+
+    def confirm(
+        self,
+        token: str = "",
+        run: str = "",
+        action: str = "",
+        user: str = "",
+        chat: str = "",
+        via: str = "cli",
+    ) -> tuple[bool, str]:
+        now = self.clock()
+        with self.lock:
+            pending = self.pending.get(token) if token else None
+            if not token and run:
+                pending = next((p for p in self.pending.values() if p.plan.run_id == run), None)
+            if pending is None:
+                result, message = "denied", "nothing to confirm"
+            elif now >= pending.expires:
+                del self.pending[pending.token]
+                self.busy.discard(pending.plan.service)
+                result, message = "expired", "the confirmation expired"
+            elif action and action != pending.plan.action:
+                result, message = "denied", f"the pending action is {pending.plan.action}"
+            elif via == "telegram" and not (
+                chat == self.policy.chat_id and user in self.policy.users
+            ):
+                result, message = "denied", "you may not confirm this"
+            elif self.paused:
+                result, message = "denied", "the autopilot is paused"
+            else:
+                del self.pending[pending.token]
+                result, message = "confirmed", f"confirmed: {pending.plan.action} on"
+                message += f" {pending.plan.service}"
+        self.counters.add("confirmations_total", result=result)
+        if pending is not None and result in ("expired", "confirmed"):
+            by = f"{via}:{user}" if user else via
+            line = {"kind": "action", "run": pending.plan.run_id, "status": result, "at": iso(now)}
+            self.journal.append({**line, "by": by} if result == "confirmed" else line)
+        if pending is not None and result == "confirmed":
+            plan = pending.plan
+            plan.confirmed_by = f"{via}:{user}" if user else via
+            self.spawn(lambda: self.act(plan))
+        self.gauges()
+        return result == "confirmed", message
+
+    def expire(self, now: float) -> int:
+        with self.lock:
+            gone = [p for p in self.pending.values() if now >= p.expires]
+            for pending in gone:
+                del self.pending[pending.token]
+                self.busy.discard(pending.plan.service)
+        for pending in gone:
+            self.counters.add("confirmations_total", result="expired")
+            self.journal.append(
+                {"kind": "action", "run": pending.plan.run_id, "status": "expired", "at": iso(now)}
+            )
+        self.gauges()
+        return len(gone)
+
+    def resolved(self, run_id: str) -> None:
+        with self.lock:
+            self.resolved_runs.add(run_id)
+            gone = [p for p in self.pending.values() if p.plan.run_id == run_id]
+            for pending in gone:
+                del self.pending[pending.token]
+                self.busy.discard(pending.plan.service)
+        for _ in gone:
+            self.counters.add("confirmations_total", result="cancelled")
+            self.journal.append(
+                {
+                    "kind": "action",
+                    "run": run_id,
+                    "status": "cancelled",
+                    "reason": "the alert resolved",
+                    "at": iso(self.clock()),
+                }
+            )
+        self.gauges()
+
+    def pause(self, paused: bool, reason: str, by: str) -> None:
+        self.paused = paused
+        self.journal.append(
+            {
+                "kind": "control",
+                "paused": paused,
+                "reason": reason[:300],
+                "by": by[:80],
+                "at": iso(self.clock()),
+            }
+        )
+        self.gauges()
+
+    def act(self, plan: Plan) -> None:
+        started = self.clock()
+        request = {
+            "id": f"{plan.run_id}-{secrets.token_hex(4)}",
+            "action": plan.action,
+            "project": plan.project,
+            "service": plan.compose_service,
+            "run": plan.run_id,
+            "at": started,
+        }
+        record: dict[str, Any] = {
+            "kind": "action",
+            "run": plan.run_id,
+            "cause_class": plan.cause,
+            "action": plan.action,
+            "target": plan.target,
+            "service": plan.service,
+            "project": plan.project,
+            "compose_service": plan.compose_service,
+            "down": plan.down,
+            "confirmed_by": plan.confirmed_by,
+            "evidence": f"dossiers/{plan.run_id}.json",
+            "sent": True,
+            "sent_at": iso(started),
+            "sent_epoch": started,
+        }
+        with self.lock:
+            self.history.setdefault(plan.service, []).append(started)
+        try:
+            reply = dict(self.execute(request))
+        except Exception as error:
+            reply = {"ok": False, "reason": f"unreachable: {type(error).__name__}"}
+            failure = "unreachable"
+        else:
+            failure = "" if reply.get("ok") is True else "refused"
+        for key in ("before", "after", "restarted", "errors"):
+            if key in reply:
+                record[key] = reply[key]
+        if failure:
+            record.update({"status": "failed", "reason": f"executor {reply.get('reason')}"})
+            self.counters.add("executor_failures_total", reason=failure)
+            result = "failed"
+        else:
+            after = self.watch(plan, self.clock())
+            record.update(
+                {
+                    "status": "done",
+                    "executor_seconds": reply.get("seconds"),
+                    "healthy": after is not None,
+                    "healthy_after_seconds": after,
+                    "window_seconds": self.policy.window,
+                }
+            )
+            result = "healthy" if after is not None else "unhealthy"
+        record["finished_at"] = iso(self.clock())
+        self.counters.add("actions_total", cause=plan.cause, action=plan.action, result=result)
+        self.journal.append(record)
+        with self.lock:
+            self.busy.discard(plan.service)
+        if self.report is not None:
+            try:
+                self.report(result_text(plan, record))
+            except Exception:
+                self.counters.add("failures_total", stage="post")
+
+
+def telegram_call(
+    token: str, http: Http, api: str = "https://api.telegram.org"
+) -> Callable[[str, Mapping[str, Any]], Mapping[str, Any]]:
+    base = f"{api.rstrip('/')}/bot{token}/"
+
+    def call(method: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        raw = http(
+            base + method,
+            json.dumps(payload).encode(),
+            {"Content-Type": "application/json"},
+            POLL_SECONDS + 10.0,
+        )
+        answer = json.loads(raw)
+        if not isinstance(answer, Mapping) or not answer.get("ok"):
+            raise RuntimeError(f"telegram {method} failed")
+        return answer
+
+    return call
+
+
+def telegram_asker(
+    call: Callable[[str, Mapping[str, Any]], Mapping[str, Any]], chat_id: str
+) -> Callable[[str, str], None]:
+    def ask(text: str, token: str) -> None:
+        button = {"text": "Confirm", "callback_data": CALLBACK + token}
+        call(
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+                "reply_markup": {"inline_keyboard": [[button]]},
+            },
+        )
+
+    return ask
+
+
+def handle_callback(
+    actor: Actor,
+    call: Callable[[str, Mapping[str, Any]], Mapping[str, Any]],
+    update: Mapping[str, Any],
+) -> None:
+    callback = update.get("callback_query")
+    if not isinstance(callback, Mapping):
+        return
+    data = str(callback.get("data") or "")
+    user = str((callback.get("from") or {}).get("id", ""))
+    message = callback.get("message") or {}
+    chat = str((message.get("chat") or {}).get("id", ""))
+    text = "this button is not the autopilot's"
+    if data.startswith(CALLBACK):
+        token = data[len(CALLBACK) :]
+        done, text = actor.confirm(token=token, user=user, chat=chat, via="telegram")
+        if done and message.get("message_id"):
+            call(
+                "editMessageReplyMarkup",
+                {
+                    "chat_id": chat,
+                    "message_id": message["message_id"],
+                    "reply_markup": {"inline_keyboard": []},
+                },
+            )
+    call("answerCallbackQuery", {"callback_query_id": callback.get("id"), "text": text[:200]})
+
+
+def poll_updates(
+    actor: Actor, call: Callable[[str, Mapping[str, Any]], Mapping[str, Any]], offset: int
+) -> int:
+    answer = call(
+        "getUpdates",
+        {"offset": offset, "timeout": POLL_SECONDS, "allowed_updates": ["callback_query"]},
+    )
+    for update in answer.get("result") or []:
+        offset = max(offset, int(update.get("update_id", 0)) + 1)
+        try:
+            handle_callback(actor, call, update)
+        except Exception:
+            actor.counters.add("failures_total", stage="telegram")
+    return offset
+
+
+def poll_loop(
+    actor: Actor,
+    call: Callable[[str, Mapping[str, Any]], Mapping[str, Any]],
+    sleep: Callable[[float], None],
+) -> None:
+    offset = 0
+    while True:
+        try:
+            offset = poll_updates(actor, call, offset)
+        except Exception:
+            actor.counters.add("failures_total", stage="telegram")
+            sleep(5.0)
+
+
+@dataclass(frozen=True)
 class Settings:
     secret: str
     listen: int
@@ -2197,6 +3083,9 @@ class Settings:
     incidents: Path | None = None
     mask: tuple[str, ...] = ()
     mask_env: tuple[str, ...] = ()
+    policy: Policy | None = None
+    executor: str = ""
+    control_secret: str = ""
 
 
 def flag(text: str | None) -> bool:
@@ -2234,6 +3123,10 @@ def settings_from(environ: Mapping[str, str]) -> Settings:
     mask = tuple(str(text) for text in json.loads(environ.get("AYE_AUTOPILOT_MASK") or "[]"))
     compiled_masks(mask)
     critical = json.loads(environ.get("AYE_AUTOPILOT_CRITICAL_SERVICES") or "[]")
+    mode = environ.get("AYE_AUTOPILOT_MODE") or MODE
+    if mode not in (MODE, ACT):
+        raise ValueError(f"AYE_AUTOPILOT_MODE {mode!r} is neither shadow nor act")
+    policy = policy_from(environ) if mode == ACT else None
     return Settings(
         secret=environ["AYE_AUTOPILOT_WEBHOOK_SECRET"],
         listen=int(environ.get("AYE_AUTOPILOT_LISTEN", "8080")),
@@ -2249,6 +3142,7 @@ def settings_from(environ: Mapping[str, str]) -> Settings:
             escalation_model=environ.get("AYE_AUTOPILOT_ESCALATION_MODEL", "claude-opus-5-5"),
             critical_services=frozenset(str(s) for s in critical),
             runner_name=runner,
+            mode=mode,
         ),
         runner=runner,
         auth=environ.get("AYE_AUTOPILOT_AUTH", "api_key"),
@@ -2262,6 +3156,28 @@ def settings_from(environ: Mapping[str, str]) -> Settings:
         mask_env=tuple(
             str(name) for name in json.loads(environ.get("AYE_AUTOPILOT_MASK_ENV") or "[]")
         ),
+        policy=policy,
+        executor=environ.get("AYE_AUTOPILOT_EXECUTOR", "/executor/executor.sock"),
+        control_secret=environ["AYE_AUTOPILOT_EXECUTOR_SECRET"] if policy else "",
+    )
+
+
+def policy_from(environ: Mapping[str, str]) -> Policy:
+    actions = parse_actions(environ.get("AYE_AUTOPILOT_ACTIONS") or "{}")
+    if not actions:
+        raise ValueError("act mode needs at least one allowed action")
+    users = json.loads(environ.get("AYE_AUTOPILOT_CONFIRM_USERS") or "[]")
+    return Policy(
+        actions=actions,
+        host=environ["AYE_AUTOPILOT_HOST"],
+        per_hour=int(environ.get("AYE_AUTOPILOT_ACTIONS_PER_HOUR", "1")),
+        per_day=int(environ.get("AYE_AUTOPILOT_ACTIONS_PER_DAY", "3")),
+        window=float(environ.get("AYE_AUTOPILOT_HEALTH_WINDOW", "90")),
+        confirm_seconds=60.0 * float(environ.get("AYE_AUTOPILOT_CONFIRM_MINUTES", "10")),
+        floor=float(environ.get("AYE_AUTOPILOT_HIT_RATE_FLOOR", "0.8")),
+        min_runs=int(environ.get("AYE_AUTOPILOT_HIT_RATE_MIN_RUNS", "10")),
+        users=frozenset(str(user) for user in users),
+        chat_id=environ.get("AYE_AUTOPILOT_CHAT_ID", ""),
     )
 
 
@@ -2311,10 +3227,12 @@ def make_handler(settings: Settings, engine: Engine) -> type[BaseHTTPRequestHand
         def do_POST(self) -> None:
             length = min(int(self.headers.get("Content-Length") or 0), 2_000_000)
             body = self.rfile.read(length)
-            if self.path not in ("/grafana", "/outcome"):
+            paths = ("/grafana", "/outcome", *(CONTROL_PATHS if engine.actor else ()))
+            if self.path not in paths:
                 self.reply(404)
                 return
-            if not authorized(self.headers.get("Authorization") or "", settings.secret):
+            secret = settings.control_secret if self.path in CONTROL_PATHS else settings.secret
+            if not secret or not authorized(self.headers.get("Authorization") or "", secret):
                 self.reply(401)
                 return
             try:
@@ -2328,6 +3246,10 @@ def make_handler(settings: Settings, engine: Engine) -> type[BaseHTTPRequestHand
             if self.path == "/outcome":
                 self.reply(200 if engine.outcome(payload) else 400)
                 return
+            if engine.actor is not None and self.path in CONTROL_PATHS:
+                code, answer = control(engine.actor, self.path, payload)
+                self.reply(code, json.dumps(answer), "application/json")
+                return
             try:
                 engine.on_webhook(payload)
             except Exception:
@@ -2339,8 +3261,52 @@ def make_handler(settings: Settings, engine: Engine) -> type[BaseHTTPRequestHand
     return Handler
 
 
+def control(actor: Actor, path: str, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+    if path == "/confirm":
+        done, message = actor.confirm(
+            run=str(payload.get("run") or ""),
+            action=str(payload.get("action") or ""),
+            via="cli",
+        )
+        return (200 if done else 409), {"confirmed": done, "message": message}
+    paused = path == "/pause"
+    actor.pause(paused, str(payload.get("reason") or ""), str(payload.get("by") or "cli"))
+    return 200, {"paused": paused}
+
+
 def background(work: Callable[[], None]) -> None:
     threading.Thread(target=work, daemon=True).start()
+
+
+def actor_from(
+    settings: Settings,
+    environ: Mapping[str, str],
+    http: Http,
+    collector: Collector,
+    journal: Journal,
+    counters: Counters,
+) -> Actor | None:
+    if settings.policy is None:
+        return None
+    report = telegram_sender(
+        environ["AYE_ONCALL_TELEGRAM_TOKEN"], settings.chat_id, http, silent=False
+    )
+    ask = None
+    if environ.get("AYE_AUTOPILOT_TELEGRAM_TOKEN"):
+        call = telegram_call(environ["AYE_AUTOPILOT_TELEGRAM_TOKEN"], http)
+        ask = telegram_asker(call, settings.chat_id)
+    return Actor(
+        settings.policy,
+        collector,
+        journal,
+        counters,
+        time.time,
+        background,
+        executor_client(settings.executor, environ["AYE_AUTOPILOT_EXECUTOR_SECRET"]),
+        time.sleep,
+        report,
+        ask,
+    )
 
 
 def engine_from(settings: Settings, environ: Mapping[str, str], http: Http = http_call) -> Engine:
@@ -2359,15 +3325,19 @@ def engine_from(settings: Settings, environ: Mapping[str, str], http: Http = htt
     post = None
     if settings.post_verdict:
         post = telegram_sender(environ["AYE_ONCALL_TELEGRAM_TOKEN"], settings.chat_id, http)
+    journal = Journal(settings.state_dir)
+    counters = Counters()
     return Engine(
         settings.config,
         collector,
         runner_from(settings, environ, http),
-        Journal(settings.state_dir),
+        journal,
         time.time,
         background,
         post,
+        counters,
         incidents=settings.incidents,
+        actor=actor_from(settings, environ, http, collector, journal, counters),
     )
 
 
@@ -2456,16 +3426,53 @@ def record_outcome(environ: Mapping[str, str], argv: Sequence[str], http: Http =
     return 0
 
 
+def send_control(
+    environ: Mapping[str, str], path: str, payload: Mapping[str, Any], http: Http = http_call
+) -> int:
+    port = environ.get("AYE_AUTOPILOT_LISTEN", "8080")
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + environ["AYE_AUTOPILOT_EXECUTOR_SECRET"],
+    }
+    try:
+        raw = http(f"http://127.0.0.1:{port}{path}", json.dumps(payload).encode(), headers, 10.0)
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", "replace") if error.code == 409 else ""
+        print(f"{path[1:]} refused: {error.code} {detail}".strip(), file=sys.stderr)
+        return 1
+    print(raw.decode("utf-8", "replace"), flush=True)
+    return 0
+
+
+def run_control(environ: Mapping[str, str], argv: Sequence[str], http: Http = http_call) -> int:
+    command, rest = argv[0], list(argv[1:])
+    if command == "confirm":
+        if not rest:
+            print("usage: autopilot.py confirm <run> [action]", file=sys.stderr)
+            return 2
+        payload = {"run": rest[0], "action": rest[1] if len(rest) > 1 else ""}
+        return send_control(environ, "/confirm", payload, http)
+    payload = {"reason": " ".join(rest), "by": "cli"}
+    return send_control(environ, f"/{command}", payload, http)
+
+
 def main(environ: Mapping[str, str] = os.environ, argv: Sequence[str] = sys.argv[1:]) -> int:
     if argv and argv[0] == "outcome":
         return record_outcome(environ, argv[1:])
     if argv and argv[0] == "runs":
         return list_runs(environ, argv[1:])
+    if argv and argv[0] in ("confirm", "pause", "resume"):
+        return run_control(environ, argv)
     settings = settings_from(environ)
     engine = engine_from(settings, environ)
     background(lambda: label_loop(engine, time.sleep))
+    actor = engine.actor
+    if actor is not None and environ.get("AYE_AUTOPILOT_TELEGRAM_TOKEN"):
+        call = telegram_call(environ["AYE_AUTOPILOT_TELEGRAM_TOKEN"], http_call)
+        background(lambda: poll_loop(actor, call, time.sleep))
     server = ThreadingHTTPServer(("0.0.0.0", settings.listen), make_handler(settings, engine))
-    print(json.dumps({"event": "autopilot-start", "mode": MODE, "runner": settings.runner}))
+    mode = settings.config.mode
+    print(json.dumps({"event": "autopilot-start", "mode": mode, "runner": settings.runner}))
     server.serve_forever()
     return 0
 

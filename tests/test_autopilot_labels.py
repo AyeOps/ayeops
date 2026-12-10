@@ -707,3 +707,103 @@ def test_the_runs_command_lists_the_last_runs_with_their_label(
     assert autopilot.main(environ, ["runs", "0"]) == 0
     assert capsys.readouterr().out == ""
     assert autopilot.main(environ, ["runs", "many"]) == 2
+
+
+def deployed(at: float, **labels: str) -> dict[str, Any]:
+    return {"metric": {"host": "central", **labels}, "value": [RESOLVED, str(at)]}
+
+
+def deploy_label(h: Harness) -> dict[str, Any]:
+    resolved_run(h)
+    h.clock.now = SETTLED
+    h.engine.label(h.clock.now)
+    (label,) = h.lines("label")
+    return label
+
+
+def test_a_deploy_during_the_incident_labels_the_run_bad_change(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.http.host_deploys = [
+        deployed(NOON + 60, result="ok", baseline="yes", changed="db", commit="a1"),
+        deployed(
+            RESOLVED - 30, result="ok", baseline="yes", changed="web", removed="old", commit="b2"
+        ),
+        deployed(RESOLVED + 10, result="failed", baseline="yes", changed="web"),
+        deployed(RESOLVED + 20, result="ok", baseline="yes", changed="", removed=""),
+    ]
+    label = deploy_label(h)
+    assert label["source"] == "deploy"
+    assert label["matched_rank"] == 1
+    assert label["fix"] == {
+        "cause_class": "bad-change",
+        "targets": ["web", "old"],
+        "exact": True,
+        "evidence": f"aye deploy of central at {autopilot.iso(RESOLVED - 30)}, commit b2,"
+        " changed web, old",
+    }
+    (asked,) = [q for q in queries(h, "/api/v1/query") if "ayeops_deploy" in q["query"]][1:]
+    end = RESOLVED + autopilot.MATCH_SECONDS
+    window = int(end - (NOON - 40)) + 60
+    assert asked["query"] == (
+        f'last_over_time(ayeops_deploy_timestamp_seconds{{host="central"}}[{window}s])'
+    )
+    assert float(asked["time"]) == end
+    text = metrics(h)
+    assert (
+        'ayeops_autopilot_labelled_runs{alertname="Website down",cause="bad-change",'
+        'matched="1",source="deploy"} 1'
+    ) in text
+
+
+def test_a_deploy_without_a_previous_record_matches_by_class(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.http.model_answer = api_answer(
+        [
+            hypothesis("container-down", "restart-container", "web"),
+            hypothesis("bad-change", "redeploy-previous-render", "postgres"),
+        ]
+    )
+    h.http.host_deploys = [deployed(NOON, result="ok", baseline="no", changed="ignored")]
+    label = deploy_label(h)
+    assert label["fix"] == {
+        "cause_class": "bad-change",
+        "targets": [],
+        "exact": False,
+        "evidence": f"aye deploy of central at {autopilot.iso(NOON)}, its changes unknown",
+    }
+    assert label["matched_rank"] == 2
+
+
+@pytest.mark.parametrize(
+    ("at", "counts"),
+    [
+        (NOON - 40, True),
+        (NOON - 41, False),
+        (RESOLVED + autopilot.MATCH_SECONDS, True),
+        (RESOLVED + autopilot.MATCH_SECONDS + 1, False),
+    ],
+)
+def test_only_a_deploy_between_the_alert_and_the_recovery_counts(
+    tmp_path: Path, at: float, counts: bool
+) -> None:
+    h = Harness(tmp_path)
+    h.http.host_deploys = [deployed(at, result="ok", baseline="yes", changed="web")]
+    assert (deploy_label(h)["source"] == "deploy") is counts
+
+
+def test_the_reconciler_wins_over_a_deploy_and_a_deploy_over_a_host_outage(
+    tmp_path: Path,
+) -> None:
+    journal = write_incidents(
+        tmp_path / "incidents.jsonl",
+        incident("Host down", NOON - 120, RESOLVED - 30, {"host": "central"}, "central", ["node"]),
+    )
+    first = Harness(tmp_path, incidents=journal)
+    first.http.host_deploys = [deployed(NOON, result="ok", baseline="yes", changed="web")]
+    first.http.reconciler_lines = [attempt_line(["acme-apps-web-1"])]
+    assert deploy_label(first)["source"] == "reconciler"
+    second = tmp_path / "second"
+    second.mkdir()
+    other = Harness(second, incidents=journal)
+    other.http.host_deploys = [deployed(NOON, result="ok", baseline="yes", changed="web")]
+    assert deploy_label(other)["source"] == "deploy"

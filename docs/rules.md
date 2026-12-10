@@ -16,7 +16,8 @@ error [service-alerts] services.web: service has no alert
 A warning is printed the same way, with `warning` in front, and does not fail `aye check`,
 `aye render` or `aye deploy`; `aye check --strict` fails on warnings too, for a pipeline that
 wants a clean manifest. Warnings are for what breaks nothing at run time: leftovers, waivers
-about to end and data nothing backs up yet.
+about to end, data nothing backs up yet, and the actions an autopilot in act mode may run on
+its own (`autopilot-act`, see [modules](modules.md#act-mode)).
 
 ## Unused entries
 
@@ -27,7 +28,9 @@ or an external kept while its last client moves, is work in progress, not a brok
 |---|---|
 | `profile-used` | an entry of `profiles` is the `profile` of no host |
 | `external-used` | an entry of `externals` is named as `external:<name>` by no end of a flow, no `depends_on` and no `clients` entry |
+| `registry-used` | an entry of the top-level `registries` is a registry no host pulls from with it (every host that pulls from it declares its own), or a host's own `registries` entry is a registry none of its services pulls from, see [registries](manifest.md#registries) |
 | `module-used`, `runbook-used` | a local module is enabled on no host, or a page in its `runbooks/` is the runbook of none of its alerts and linked from none, see [modules](modules.md#write-your-own-module) |
+| `secrets-sops-unused` | a key of a host's `secrets/<host>.env` is referenced by no rendered file of that host (`COMPOSE_*` keys and the [registry credential](manifest.md#registries) keys of the host excepted), as [`aye diff`](deploy.md#env-drift) calls a key of the live `.env` unused, see [SOPS with age](modules.md#sops-with-age) |
 
 ## Service rules
 
@@ -43,16 +46,18 @@ or an external kept while its last client moves, is work in progress, not a brok
 | `cloud-limit` | each cloud dependency has `limit` and `on_exceed` | free tiers and quotas end in throttling or bills; both should be known before they happen |
 | `service-provided` | a module, a compose file or a declared unit on the service's host provides it | dead entries make the catalog lie |
 | `alert-dashboard` | an alert's `dashboard` names a dashboard uid, and a panel id, that a module or project dashboard has | a link to a dashboard that does not exist sends whoever is paged to an empty page |
-| `alert-unique` | alert names are unique across modules and services, and none is `duty-overdue` while the manifest has [duties](manifest.md#duties) | the name is the rule uid |
+| `alert-unique` | alert names are unique across modules and services, and none is `duty-overdue` while the manifest has [duties](manifest.md#duties), nor `alert-drill` while grafana has a [drill](modules.md#alert-drill) | the name is the rule uid |
 | `baseline-skip`, `baseline-quiet`, `baseline-empty` | a [baseline alert](modules.md#flow-baselines) skips only on labels of its series (`by`, with `host` also `project` and `group`), has no quiet window that starts where it ends, and counts empty answers only on a counter; a skip is a [waiver](#waivers-end) | an opt-out on a label the rule never groups by, or an empty window, matches nothing and looks like it works |
 | `alert-filter-nodata` | an alert whose no data counts as firing (every service alert, and a module alert with `no_data: alerting`) does not filter at the top level: `> 120` must be `> bool 120`, unless an `or` branch always returns a series | a filtering comparison returns no series while healthy, so with no data as firing the alert fires exactly when everything is fine; `bool` yields 0 or 1 and keeps the series |
+| `service-cost` | a [`cost`](manifest.md#cost) has one of `monthly_revenue` and `value_query`, not both; a `monthly_revenue` above 0; a `value_query` that parses as PromQL; its shape (an object, a number, a non-empty string) is checked by the `schema` | two prices for one minute, a price of 0 or less, or a query VictoriaMetrics refuses would put money on the dashboards that nobody can trust, or none at all, without a word |
 | `status-component` | a public component has an id (a slug of its title, or an explicit `id`), and one id carries one title | the [status page](status.md) shows ids and titles only, so they must be stable and unambiguous |
 
 The built-in modules are held to the same rules: every service a module can run has a catalog
 entry with a description, metrics, alerts, a log source and a status mark, and every built-in
 alert has a page under [runbooks](runbooks/). Tests enforce both, and the other direction too:
 every page under runbooks is named after an alert of a built-in module (or the sentinel's
-`sentinel-central-down`, or `duty-overdue` of the [duties](manifest.md#duties)), or is one of the few operating pages of a module (`glitchtip`,
+`sentinel-central-down`, `duty-overdue` of the [duties](manifest.md#duties), or `alert-drill` of the
+[alert drill](modules.md#alert-drill)), or is one of the few operating pages of a module (`glitchtip`,
 `infisical`, `oauth2-proxy`, `offsite`, `offsite-append-only`, `flow-baseline`), listed in
 `tests/test_unused.py` and linked from [modules](modules.md). Tests also read every built-in
 alert expression: each metric must be produced by a captured exporter, a module script or a
@@ -112,15 +117,19 @@ once, at the anchor. The same loader reads:
 | `module-path`, `module-spec`, `module-clash`, `module-files`, `image-pinned`, `alert-known` | local modules are well formed, see [modules](modules.md#write-your-own-module) |
 | `module-settings` | module settings match the module's schema |
 | `timezone` | the top-level `timezone` and every `timezone` in module settings is a known IANA zone |
-| `module-requires` | required modules run on the same host (`grafana` needs `metrics` as server; exporters need `metrics`; `auth` needs `ingress`) |
+| `module-requires` | required modules run on the same host (`grafana` needs `metrics` as server; exporters need `metrics`; `auth` needs `ingress`; `secrets` with Infisical needs `metrics`, `node` and `backups`, with `provider: sops` nothing) |
+| `secrets-provider` | a `secrets` with `provider: sops` sets none of the Infisical settings (`url`, `google_login`, `backup_hour`, `backup_keep_days`, `expose`); Infisical needs its `url` (rule `module-settings`) |
+| `secrets-sops-file` | a host with `secrets: {provider: sops}` has `secrets/<host>.env` next to the manifest, UTF-8, every line `KEY=value` (or a `#` comment), `sops_mac` and `sops_version` present and every value that is not `sops_*` metadata encrypted as `ENC[...]`, so no plaintext is committed, see [SOPS with age](modules.md#sops-with-age) |
+| `secrets-sops-keys` | that file holds every variable the host's compose project requires (`${KEY:?...}` or `${KEY?...}`), which `docker compose up` refuses to start without, and the user and token keys of each [registry](manifest.md#registries) the host logs in to, which `aye deploy` reads for its login; read from the key names, which SOPS leaves in plaintext, so the check needs neither `sops` nor a key |
 | `grafana-single` | grafana runs on at most one host |
 | `delivery-single` | delivery runs on at most one host, so its recording rules are written once |
 | `grafana-dashboards` | the grafana `dashboards` directory holds `*.json` files, each valid JSON with a `uid` |
 | `grafana-dashboard-uid` | a project dashboard uid is used once, and not by a module dashboard |
 | `grafana-datasource` | every datasource a project dashboard names is declared in `datasources`, is `victoriametrics`, a Grafana built-in or a `${variable}` |
 | `grafana-datasource-unique` | datasource uids and names are unique and leave `victoriametrics` / `VictoriaMetrics` to the module |
+| `alert-drill` | a grafana [`drill`](modules.md#alert-drill) has a contact point to deliver to: `alerting.contact` is not `none` |
 | `grafana-reader-mount` | a service whose catalog entry says `grafana_reader: true` runs on the grafana host, mounts `grafana-reader:/run/grafana-reader:ro`, sets `AYE_GRAFANA_READER_TOKEN_FILE=/run/grafana-reader/token`, adds group `10470` and waits for `grafana-reader` to be healthy; no other service mounts that volume, see [grafana-reader](modules.md#grafana-reader) |
-| `remote-write-target` | an agent has `remote_write`; a target host exists, runs a metrics server, exposes `8428` and has an `address` |
+| `remote-write-target` | an agent has `remote_write`; a target host of `remote_write` or `mirror` exists, runs a metrics server, exposes `8428` and has an `address`; a `mirror` is not the host itself and does not repeat `remote_write` ([two targets](modules.md#two-targets)) |
 | `logs-push-target` | a logs agent has `push`; a target host exists, runs a logs server, exposes `3100` and has an `address` |
 | `offsite-target` | an offsite `target: {host}` is another host that runs the objectstore, exposes its port (`3900` for Garage, `8000` for rest-server) and has an `address`, in another `zone` when both hosts name one; `quota` and `region` then come from that objectstore; a client of a rest-server is not named `metrics`, the user reserved for its metrics |
 | `objectstore-provider` | the objectstore sets no setting of the other provider (`bucket`, `region`, `meta_dir` are Garage's, `prune_schedule` is rest-server's) and exposes only its own port |
@@ -134,7 +143,11 @@ once, at the anchor. The same loader reads:
 | `backup-schedule` | a `backups` job's `schedule` is five cron fields within their ranges that fire at least twice in four years, so the longest gap between two runs, plus `grace`, is the age after which the job counts as missing |
 | `backup-textfile` | a host whose `backups` declares `jobs` runs `node` with a `textfile_dir`: those dump jobs run on the host and write their metrics there |
 | `backup-name` | a `backups` job is not named like a built-in dump of a module on the same host (`secrets`, `errors`, `metrics` with `backup: true`), whose metrics carry the same `backup` label |
+| `backup-database` | a `backups` job's `database` is the `uid` of a datasource under `grafana.datasources` of some host, of type `postgres`, whose `url` the job's host reaches as written: not `localhost` or `127.x` (the dump container itself), and a bare name without a dot (a service on the compose network of the Grafana host) only for a job on the Grafana host; and the database jobs of one host share one `version`, since they dump in one `backup-dumps` container ([database jobs](modules.md#database-jobs)) |
 | `metrics-backup` | a `metrics` with `backup: true` has `role: server` and `backups` on its host, which declares the job `metrics` and alerts on it; it also **warns**, without failing, for a `role: server` without `backup: true` on a host that runs `backups`: its dumps are backed up and the store's history is not ([backup of the store](modules.md#backup-of-the-store)) |
+| `metrics-ingest-auth` | `ingest_auth` is set on `role: server` only; it also **warns**, without failing, for a `role: server` that exposes `8428` on a `public_bind` that is not a loopback address without `ingest_auth`, where anyone on that network may write, delete and snapshot the store, unless it states `without_auth: <why>` ([a waiver](#waivers-end), [authenticated ingest](modules.md#authenticated-ingest)) |
+| `metrics-budget` | a `metrics` `budget` is set on `role: server` only: an agent keeps no store to measure ([store budget](modules.md#store-budget-and-drop-list)) |
+| `metrics-drop` | every `metrics` `drop` entry is a regular expression that RE2, the engine of VictoriaMetrics and vmagent, reads the same way (no lookaround, atomic group or backreference), and drops nothing that is read: a pattern matches, in full, no metric name of a rendered alert (of a module or a service), of a panel of a rendered Grafana dashboard (module or project, Prometheus queries only) or of a portal query; a `labels` entry names no label such a query reads (by, without, on, ignoring, a matcher, a quoted argument such as that of `label_replace`, or `.Labels.<name>` in an alert summary) among the metrics its `metric` matches, or among all of them without one ([drop list](modules.md#store-budget-and-drop-list)) |
 | `offsite-source` | the directory of an offsite `source` is a real directory below `/`, without wildcards |
 | `offsite-retention` | an offsite policy keeps at least one snapshot |
 | `offsite-drill` | a `restore_drill` has a `target: {host}` running a rest-server objectstore with `node`, a `verify: pg_dump` source, read-only checks with unique names, the same `version` as the other drills on that store, and a window from `schedule` for `max_minutes` that does not hold the store's `prune_schedule` |
@@ -150,6 +163,8 @@ once, at the anchor. The same loader reads:
 | `expose-bind` | a host that exposes ports declares `public_bind`; nothing is published on all interfaces by default |
 | `memory-budget` | the `mem_limit` of all services plus the host's `reserved` memory fits into `memory_budget_pct` (default 85 %) of the host `memory` |
 | `compose-file` | listed compose files exist |
+| `registry-credential` | a host that pulls an image from a registry the manifest declares in [`registries`](manifest.md#registries), for another host, has a credential for it too: a declared registry is private, and the host's pull would fail or fall back to a login made by hand |
+| `registry-keys` | a registry's `user` and `token` are two different keys, and no compose project of a host reads the credential keys of a registry it logs in to (`${AYE_REGISTRY_...}`): the pull-only token is for `docker login` on the host, not for a container |
 | `ingress-host` | a host with ingress has an IPv4 `address` (its A records point there) and `public_bind` (443 binds there) |
 | `ingress-route` | every route targets a service a module renders on the same host, on a port that service listens on |
 | `ingress-probe` | `probes.http` on the same host probes at least one route over HTTPS, so `tls-expiring` watches the certificate |
@@ -234,8 +249,8 @@ error [replication-metrics] services.orders.metrics: the replication alerts of o
 ## Waivers end
 
 Some rules accept a written reason instead of the real thing: `metrics: {none: <reason>}`,
-`status: {internal: <reason>}`, the `reason` of a baseline `skip` and the ingress
-`without_auth: <reason>`. A reason written once stays forever, long after the exporter was
+`status: {internal: <reason>}`, the `reason` of a baseline `skip`, the ingress
+`without_auth: <reason>` and the metrics `without_auth: <reason>`. A reason written once stays forever, long after the exporter was
 promised or the last client of a retired tool moved. So each of them also takes an end:
 
 ```yaml

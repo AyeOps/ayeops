@@ -4,10 +4,12 @@ services:
     command:
       - "--path.rootfs=/host"
       - "--collector.textfile.directory=/textfile"
+      - "--collector.textfile.directory=/deploys"
     pid: host
     volumes:
       - "/:/host:ro{{ ',rslave' if settings.rslave else '' }}"
       - {{ (textfile ~ ":/textfile:ro") | tojson }}
+      - "./.aye-deploys:/deploys:ro"
     ports: [9100]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/"]

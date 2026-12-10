@@ -16,7 +16,7 @@ import pytest
 
 from ayeops.eol import BASES, IMAGES, Component, image_components, split_reference, tracked
 from ayeops.registry import Module
-from ayeops.render import EOL_AGENT, host_compose, scanned_images
+from ayeops.render import EOL_AGENT, EOL_VULNS, host_compose, scanned_images
 from tests.conftest import ROOT, manifest_from, pinned, rules_hit, tag_of
 
 MODULE = ROOT / "src" / "ayeops" / "modules" / "eol"
@@ -543,6 +543,7 @@ def test_settings_come_from_the_environment() -> None:
             "AYE_EOL_OS_RELEASE": "",
             "AYE_EOL_COMPONENTS": '[{"name": "a:1", "product": "redis", "cycle": "7.4"}]',
             "AYE_EOL_UNMAPPED": '["b:2"]',
+            "AYE_EOL_VULNS": "/t/ayeops_vulns.prom",
         }
     )
     assert parsed == agent.Settings(
@@ -553,9 +554,12 @@ def test_settings_come_from_the_environment() -> None:
         None,
         (agent.Component("a:1", "redis", "7.4"),),
         ("b:2",),
+        Path("/t/ayeops_vulns.prom"),
     )
     assert parsed.state == Path("/c/state.json")
     assert agent.settings_from({}) == agent.Settings()
+    assert agent.Settings().vulns is None
+    assert agent.settings_from({"AYE_EOL_VULNS": ""}).vulns is None
 
 
 @pytest.mark.parametrize(
@@ -589,6 +593,127 @@ def test_tracked_adds_the_host_os_or_lists_it_as_unmapped(tmp_path: Path) -> Non
     path.write_text("ID=gentoo\n", encoding="utf-8")
     assert agent.tracked(target)[1] == ["b:1", "os", "z:1"]
     assert agent.tracked(settings(tmp_path)) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("version", "parts", "expected"),
+    [
+        ("3.20.3", 2, "3.20"),
+        ("12.7", 1, "12"),
+        (" 24.04 ", 2, "24.04"),
+        ("2 (Karoo)", 1, "2"),
+        ("2023.6.20241010", 1, "2023"),
+        ("15.6", 2, "15.6"),
+        ("3", 2, None),
+        ("3.21_alpha20240807", 2, None),
+        ("12.", 1, None),
+        ("trixie/sid", 1, None),
+        ("", 1, None),
+    ],
+)
+def test_leading_cycle_takes_the_parts_of_a_version_that_stands_alone(
+    version: str, parts: int, expected: str | None
+) -> None:
+    assert agent.leading_cycle(version, parts) == expected
+
+
+def test_every_image_system_maps_to_an_endoflife_date_product() -> None:
+    names = set(json.loads((FIXTURES / "product-names.json").read_text(encoding="utf-8"))["names"])
+    assert sorted({product for product, _ in agent.IMAGE_SYSTEMS.values()} - names) == []
+
+
+VULNS_TEXT = (
+    'ayeops_vulns_image_scan_success{image="redis:7@sha256:ab"} 1\n'
+    'ayeops_vulns_image_os{family="debian",image="redis:7@sha256:ab",version="12.7"} 1\n'
+    'ayeops_vulns_image_os{family="alpine",image="a\\"b:1",version="3.20.3"} 1\n'
+    'ayeops_vulns_image_os{family="ubuntu",image="zero:1",version="24.04"} 0\n'
+    'ayeops_vulns_image_os{family="ubuntu",image="",version="24.04"} 1\n'
+    'ayeops_vulns_image_os{family="ubuntu",image="nover:1"} 1\n'
+    'ayeops_vulns_image_os{image="nofamily:1",version="24.04"} 1\n'
+    'x_ayeops_vulns_image_os{family="debian",image="other:1",version="12"} 1\n'
+    'ayeops_vulns_image_os{family="debian",image="spaced:1",version="13.1"}   1  \n'
+)
+
+
+def test_image_systems_read_the_os_lines_vulns_writes_without_the_digest() -> None:
+    assert agent.image_systems(VULNS_TEXT) == {
+        "redis:7": ("debian", "12.7"),
+        'a"b:1': ("alpine", "3.20.3"),
+        "spaced:1": ("debian", "13.1"),
+    }
+    assert agent.image_systems("") == {}
+
+
+def test_read_systems_is_empty_without_a_readable_file(tmp_path: Path) -> None:
+    path = tmp_path / "ayeops_vulns.prom"
+    assert agent.read_systems(None) == {}
+    assert agent.read_systems(path) == {}
+    path.write_bytes(b"\xff\xfe")
+    assert agent.read_systems(path) == {}
+    path.write_text(VULNS_TEXT, encoding="utf-8")
+    assert agent.read_systems(path)["redis:7"] == ("debian", "12.7")
+    path.write_text(VULNS_TEXT, encoding="utf-8", newline="\r\n")
+    assert agent.read_systems(path) == agent.image_systems(VULNS_TEXT)
+
+
+@pytest.mark.parametrize(
+    ("family", "version", "expected"),
+    [
+        ("debian", "12.7", ("debian", "12")),
+        ("Alpine", "3.20.3", ("alpine-linux", "3.20")),
+        ("ubuntu", "24.04", ("ubuntu", "24.04")),
+        ("amazon", "2 (Karoo)", ("amazon-linux", "2")),
+        ("opensuse.leap", "15.6", ("opensuse", "15.6")),
+        ("redhat", "9.4", ("rhel", "9")),
+        ("wolfi", "20230201", None),
+        ("alpine", "3", None),
+    ],
+)
+def test_system_component_maps_trivys_os_to_a_product_and_cycle(
+    family: str, version: str, expected: tuple[str, str] | None
+) -> None:
+    found = agent.system_component("img:1", family, version)
+    assert found == (None if expected is None else agent.Component("img:1", *expected))
+
+
+def test_with_systems_adds_the_base_of_known_images_once_and_maps_what_was_unmapped() -> None:
+    components = [
+        agent.Component("python:3.13-alpine3.23", "python", "3.13"),
+        agent.Component("python:3.13-alpine3.23", "alpine-linux", "3.23"),
+        agent.Component("postgres:16.4", "postgresql", "16"),
+        agent.Component("app", "django", "5.2"),
+    ]
+    unmapped = ["redis:7", "ghcr.io/acme/web:1.2", "cgr.dev/x:1"]
+    systems = {
+        "redis:7": ("debian", "12.7"),
+        "python:3.13-alpine3.23": ("alpine", "3.23.2"),
+        "postgres:16.4": ("debian", "12.7"),
+        "nginx:1.29": ("debian", "12.7"),
+        "cgr.dev/x:1": ("wolfi", "20230201"),
+        "ghcr.io/acme/web:1.2": ("ubuntu", "24.04"),
+    }
+    found, left = agent.with_systems(components, unmapped, systems)
+    assert found == [
+        *components,
+        agent.Component("ghcr.io/acme/web:1.2", "ubuntu", "24.04"),
+        agent.Component("postgres:16.4", "debian", "12"),
+        agent.Component("redis:7", "debian", "12"),
+    ]
+    assert left == ["cgr.dev/x:1"]
+    assert len(components) == 4 and len(unmapped) == 3
+    assert agent.with_systems(components, unmapped, {}) == (components, unmapped)
+
+
+def test_tracked_adds_the_base_vulns_found_inside_an_image(tmp_path: Path) -> None:
+    vulns = tmp_path / "ayeops_vulns.prom"
+    vulns.write_text(VULNS_TEXT, encoding="utf-8")
+    target = settings(tmp_path, ("a:1", "redis", "7.4"), unmapped=("redis:7", "z:1"), vulns=vulns)
+    assert agent.tracked(target) == (
+        [agent.Component("a:1", "redis", "7.4"), agent.Component("redis:7", "debian", "12")],
+        ["z:1"],
+    )
+    vulns.unlink()
+    assert agent.tracked(target) == ([agent.Component("a:1", "redis", "7.4")], ["redis:7", "z:1"])
 
 
 def test_products_are_fetched_once_each() -> None:
@@ -671,6 +796,29 @@ def test_serve_fetches_writes_metrics_and_waits_for_the_schedule(tmp_path: Path)
     assert clock.slept == [agent.NAP]
 
 
+def test_serve_after_a_successful_fetch_waits_for_the_schedule_not_the_retry(
+    tmp_path: Path,
+) -> None:
+    target = settings(tmp_path, ("postgres:14", "postgresql", "14"))
+    start = at(12, 0)
+    state = agent.prepare(target, start)
+    clock = Clock(start)
+    lines: list[dict[str, Any]] = []
+    opener = Opener(Response(raw("postgresql")), Response(raw("postgresql")))
+    agent.serve(
+        target,
+        state,
+        clock.wall,
+        clock.sleep,
+        lambda: clock.now < start + 2 * agent.RETRY + agent.NAP,
+        tmp_path / "alive",
+        opener,
+        lines.append,
+    )
+    assert [line["success"] for line in lines] == [True]
+    assert len(opener.requests) == 1
+
+
 def test_serve_retries_a_failed_fetch_after_an_hour_and_keeps_the_old_success(
     tmp_path: Path,
 ) -> None:
@@ -731,6 +879,57 @@ def test_serve_rewrites_the_days_left_every_hour_from_the_cache(
     assert written == [start, start + agent.REWRITE]
     text = target.textfile.read_text(encoding="utf-8")
     assert 'date="2026-11-12",product="postgresql"} 6\n' in text
+
+
+def test_serve_fetches_a_product_a_vulns_scan_adds_at_the_next_hourly_rewrite(
+    tmp_path: Path,
+) -> None:
+    start = datetime(2026, 11, 5, 23, 30, tzinfo=UTC).timestamp()
+    earlier = time.localtime(start - 60)
+    vulns = tmp_path / "ayeops_vulns.prom"
+    target = settings(
+        tmp_path,
+        ("postgres:14", "postgresql", "14"),
+        schedule=(earlier.tm_hour, earlier.tm_min),
+        unmapped=("redis:7",),
+        vulns=vulns,
+    )
+    state = agent.prepare(target, 5.0)
+    path = agent.cache_file(target.cache, "postgresql")
+    agent.write_cached(path, agent.Cached(start - 60, fixture("postgresql")))
+    debian = json.dumps(body(release("12", eolFrom="2028-06-10"))).encode()
+    opener = Opener(Response(debian), Response(raw("postgresql")))
+    clock = Clock(start)
+    lines: list[dict[str, Any]] = []
+
+    def keep_going() -> bool:
+        if clock.now >= start + 60 and not vulns.exists():
+            vulns.write_text(
+                'ayeops_vulns_image_os{family="debian",image="redis:7@sha256:ab",'
+                'version="12.7"} 1\n',
+                encoding="utf-8",
+            )
+        return bool(clock.now < start + agent.REWRITE + agent.NAP)
+
+    agent.serve(
+        target, state, clock.wall, clock.sleep, keep_going, tmp_path / "alive", opener, lines.append
+    )
+    assert [request.full_url.rsplit("/", 1)[1] for request in opener.requests] == [
+        "debian",
+        "postgresql",
+    ]
+    assert [line["success"] for line in lines] == [True]
+    assert agent.read_state(target.state) == agent.State(
+        start + agent.REWRITE + 1,
+        start + agent.REWRITE + 1,
+        {"debian": True, "postgresql": True},
+    )
+    text = target.textfile.read_text(encoding="utf-8")
+    assert (
+        'ayeops_eol_security_days_left{component="redis:7",cycle="12",date="2028-06-10",'
+        'product="debian"} 582\n'
+    ) in text
+    assert "ayeops_eol_unmapped_components 0\n" in text
 
 
 def test_main_once_fetches_from_a_file_api_and_writes_the_textfile(tmp_path: Path) -> None:
@@ -826,6 +1025,19 @@ def test_the_agent_reads_the_host_os_release_read_only_unless_turned_off(
     agent_service = eol_services(data, modules)[EOL_AGENT]
     assert all("os-release" not in volume for volume in agent_service["volumes"])
     assert agent_service["environment"]["AYE_EOL_OS_RELEASE"] == ""
+
+
+def test_the_agent_reads_the_vulns_textfile_only_where_vulns_runs_beside_it(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    services = eol_services(data, modules)
+    environment = services[EOL_AGENT]["environment"]
+    assert environment[EOL_VULNS] == "/textfile/ayeops_vulns.prom"
+    assert environment[EOL_VULNS] == services["vulns-agent"]["environment"]["AYE_VULNS_TEXTFILE"]
+    assert "/var/lib/ayeops/textfile:/textfile" in services["vulns-agent"]["volumes"]
+    assert "/var/lib/ayeops/textfile:/textfile" in services[EOL_AGENT]["volumes"]
+    del data["hosts"]["edge"]["modules"]["vulns"]
+    assert EOL_VULNS not in eol_services(data, modules)[EOL_AGENT]["environment"]
 
 
 def test_the_agent_is_locked_down_and_keeps_its_cache_in_a_volume(

@@ -1,8 +1,10 @@
 # vmagent drops metrics
 
-vmagent on `host` threw away metric data in the last hour. Those samples are not in
-VictoriaMetrics and do not come back; dashboards and reports show a gap for that host. There are
-two causes, one counter each:
+vmagent on `host` threw away metric data in the last hour. Those samples are not in the store
+of that target and do not come back; dashboards and reports show a gap for that host. The label
+`url` names the target: `1:secret-url` is `remote_write` (or the local store of a server),
+`2:secret-url` the [`mirror`](../modules.md#two-targets); the other target has its own queue and
+may hold the samples. There are two causes, one counter each:
 
 - `vm_persistentqueue_blocks_dropped_total`: the queue reached its maximum, `queue_max` of the
   [metrics](../modules.md#metrics) module or the free disk under it, and vmagent dropped its
@@ -18,8 +20,9 @@ a long outage it fires once the host reports again, since the counters travel wi
 ## What to do
 
 1. Which counter grew? In Grafana Explore:
-   `increase(vm_persistentqueue_blocks_dropped_total{host="<host>"}[1h])` and
-   `increase(vmagent_remotewrite_packets_dropped_total{host="<host>"}[1h])`.
+   `increase(vm_persistentqueue_blocks_dropped_total{host="<host>", name="<url>"}[1h])` (the
+   queue calls its target `name`) and
+   `increase(vmagent_remotewrite_packets_dropped_total{host="<host>", url="<url>"}[1h])`.
 2. Queue full: restore the path to storage as in
    [metrics-shipping-backlog](metrics-shipping-backlog.md), then check `df -h` on the host for
    the volume `vmagent-data`. To bridge a longer outage next time, raise `queue_max`: the queue

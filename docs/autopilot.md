@@ -3,7 +3,8 @@
 Design of the autopilot from the [roadmap](roadmap.md#autopilot-levels-0-to-3). Level 1 comes
 first: the autopilot reads and explains, it changes nothing. It ships in shadow mode as the
 [`autopilot`](modules.md#autopilot) module; where it differs from this design, the next section
-says so.
+says so. The first slice of level 2, restarting a container, ships behind `mode: act`; see
+[Level 2, first slice](#level-2-first-slice-restart-a-container).
 
 ## What ships: level 1 in shadow mode
 
@@ -15,10 +16,12 @@ hypotheses earns it.
 | Design | Shipped |
 |---|---|
 | Trigger: a critical alert from Grafana, or the first step of the on-call escalation policy | Grafana's webhook only: a contact point and the first child route for `critical` and `page` with `group_wait: 0s`, so no grouping delay eats into the minute |
-| Each runbook carries the metrics, log queries and containers of its alert | No runbook carries a machine-readable part yet. The dossier comes from the rule's own expression, the alert's host (node-exporter), the service's containers (cAdvisor, read from metrics, no Docker socket), deploys pushed by `aye report`, and Loki lines grouped by signature; no 20 lines around the first occurrence |
+| Each runbook carries the metrics, log queries and containers of its alert | No runbook carries a machine-readable part yet. The dossier comes from the rule's own expression, the alert's host (node-exporter), the service's containers (cAdvisor, read from metrics, no Docker socket), deploys pushed by `aye report` and the [deploy record](deploy.md#deploy-record) of the alert's host with the services each deploy changed, and Loki lines grouped by signature; no 20 lines around the first occurrence |
 | Bounded agent loop with the autopilot's read-only MCP server | One model call with the dossier and no tools at all; the MCP tools come with the agent loop |
 | Verdict: likely cause, confidence, an action | Up to three hypotheses, most likely first, each with evidence, a confidence, a `cause_class` and a target that code can compare, and the action id that would test it (`restart-container`, `redeploy-previous-render`, `prune-build-cache`) or `needs-a-person`; code drops unknown actions |
-| Action after a confirmation in Telegram; the verdict goes to the alert and the on-call message | No action. The verdict goes to the journal; with `post_verdict: true` also as a silent message to the on-call chat |
+| Action after a confirmation in Telegram; the verdict goes to the alert and the on-call message | Shadow mode: no action. The verdict goes to the journal; with `post_verdict: true` also as a silent message to the on-call chat. `mode: act`: `restart-container` of the first hypothesis, through the reconciler of the same host, as [below](#level-2-first-slice-restart-a-container) |
+| Test the hypotheses one after another while the service is down | The first hypothesis only; after one action that does not help, the autopilot stops and says a person is needed |
+| Actions: the allowlist of each runbook and the reversible envelope | `restart-container` only; `redeploy-previous-render`, `prune-build-cache` and the envelope stay proposals in the journal |
 | Escalation to Opus also on a low-confidence Sonnet verdict | Only for `critical_services` and for the same alert again within 24 hours, decided before the call; a second call per run would double the time to first answer |
 | Claude Code only | Two runners behind one interface: the Messages API over HTTPS (the default) and `claude -p` |
 | `--allowedTools "mcp__autopilot__*"` | No MCP server is configured, so `--strict-mcp-config` leaves none and no tool is allowed; `--system-prompt` replaces Claude Code's own, and `HOME` is an empty directory too |
@@ -27,7 +30,149 @@ hypotheses earns it.
 | One message to the operator when a cap is reached | The `autopilot-cap-reached` alert, a warning in the ops channel |
 | `auth: subscription_then_api_key`, runs per auth path, the subscription token's expiry alert | Not yet: `api_key`, or `subscription` with the `claude-code` runner |
 | The incident journal per incident with downtime and cost | A run journal: one line per run with the timeline, model, tokens, cost and hypotheses, then outcome lines for the resolve and a person's verdict, and a label line saying which hypothesis matched what fixed it; downtime stays in the journal of the [incidents](modules.md#incidents) module |
-| Who fixed it: the reconciler, the autopilot or a person | The reconciler (its metrics, and its log lines when Loki is there), a host outage in the incident journal, or a person's verdict through the existing `/outcome` endpoint; an acknowledgement in GoAlert, from the incident journal, marks a run that no signal explains as `acknowledged` instead of `no-signal`; deploys during the incident are not read yet |
+| Who fixed it: the reconciler, the autopilot or a person | The autopilot's own action when its service was healthy within the health window, the reconciler (its metrics, and its log lines when Loki is there), a host outage in the incident journal, or a person's verdict through the existing `/outcome` endpoint; an `aye deploy` of the host that ended the incident (`bad-change` on the services it changed); an acknowledgement in GoAlert, from the incident journal, marks a run that no signal explains as `acknowledged` instead of `no-signal` |
+
+## Level 2, first slice: restart a container
+
+`mode: act` lets plain code run one action, `restart-container`, on the container the first
+hypothesis names, for the incident classes the manifest allows. The model still only names an
+action; it never sends one, and nothing it writes reaches the executor except the service name
+that code has already matched against the catalog.
+
+```yaml
+autopilot:
+  mode: act
+  actions:
+    container-down:
+      restart-container: {confirm: degraded}
+  confirm_bot: true
+  confirm_users: [123456789]
+```
+
+**One run in act mode.** After the verdict is journaled, plain code:
+
+1. Takes the first hypothesis only. A second or third hypothesis never runs.
+2. Refuses, with the reason in the journal, when any of these holds:
+   - the hypothesis says `needs-a-person`;
+   - its action is a proposal (anything but `restart-container`);
+   - its class and action are not in `actions`;
+   - the autopilot is paused;
+   - its target is not one service of the catalog, is not the alert's service, or runs on
+     another host or outside a compose project the reconciler declares;
+   - an action on the service is still open;
+   - `actions_per_hour` or `actions_per_day` is used up;
+   - the class has not earned it: fewer than `hit_rate_min_runs` labelled runs, or a rank-1 hit
+     rate or precision below `hit_rate_floor`;
+   - the dossier of the run was not saved.
+3. Asks a person when the confirm mode requires it:
+
+   | `confirm` | Asks a person |
+   |---|---|
+   | `always` (default) | always |
+   | `degraded` | unless every external probe of the service fails; a service with no probe counts as degraded |
+   | `never` | never; `aye check` warns, because a degraded service can be broken further |
+
+4. Sends one signed request to the executor, journals what it sent, and watches the health of
+   the service for `health_window_seconds` (90 by default), every 10 seconds. The service is
+   healthy when the alert resolves, or when every signal that answers agrees: each external
+   probe of the service succeeds and the alert's own rule no longer fires. With neither signal
+   readable it is not healthy.
+5. Reports the result to the on-call chat and journals it. When the service is not healthy in
+   time, or the executor refused or did not answer, the autopilot stops: no second hypothesis
+   and no retry. The message says a person is needed, and `autopilot-action-unhealthy` or
+   `autopilot-executor-failing` fires.
+
+The evidence comes first: the dossier is written to the volume before the model is asked, and
+a run whose dossier could not be written does not act. A restart keeps the container, so its
+logs and `docker inspect` stay for the person; the executor journals the state of the
+containers before and after.
+
+**The hit-rate gate.** The gate is the same journal the hit rate comes from, recomputed for
+every decision. It needs two numbers per class, each over at least `hit_rate_min_runs` labelled
+runs:
+
+- the rank-1 hit rate of the runs that class fixed;
+- the precision of the runs whose first hypothesis named that class.
+
+Precision is what stops a model that says `container-down` every time: it would score a perfect
+hit rate on the class without being right about it. A run the autopilot fixed is labelled
+`autopilot`, so the gate keeps measuring after the switch; a restart that did not help is
+labelled by whatever fixed the incident after it.
+
+**Confirmation.** The question goes to the on-call chat with the run, the hypothesis, the state
+of the service and the command for the fallback. With `confirm_bot: true` it carries a Confirm
+button: a second Telegram bot, `AYE_AUTOPILOT_TELEGRAM_TOKEN`, that only the autopilot polls,
+because the oncall bridge already polls its own bot and Telegram allows one poller per token. A
+press counts only from a user id in `confirm_users` in the on-call chat. Without the bot, or
+when Telegram is down, a person on the host runs:
+
+```sh
+docker compose exec autopilot python -I /app/autopilot.py confirm <run> [restart-container]
+```
+
+A confirmation is single-use and bound to its run and action. It expires after
+`confirm_minutes` (10 by default), when the alert resolves, and when the agent restarts.
+
+**Kill switch.** Pause stops every action, and every waiting confirmation, until resume; the
+state is a line in the journal in the agent's volume, so it survives a restart:
+
+```sh
+docker compose exec autopilot python -I /app/autopilot.py pause night of the migration
+docker compose exec autopilot python -I /app/autopilot.py resume
+```
+
+Both commands, and `confirm`, post to the agent's own endpoints (`/pause`, `/resume`,
+`/confirm`) with the executor secret, not the webhook secret, which Grafana holds too. Those
+endpoints exist in act mode only.
+
+### Trust model
+
+The model's output can now lead to a change on a host, so each part holds only what it needs:
+
+| Part | Holds | Can |
+|---|---|---|
+| model | the dossier | name a class, a target and an action id in its verdict |
+| autopilot agent | no Docker socket, no new capability; uid 65534, read-only root, `cap_drop: ALL`; the executor's socket mounted read-only; the executor secret | send a signed request to restart one service it already matched |
+| executor in the reconciler | the Docker socket it already had; its own allowlist, rendered from the manifest | restart a container of a declared service of its own host |
+| person | the confirm button, or a shell on the host | confirm one action, pause, resume |
+
+The executor is a thread of the reconciler, which already holds the Docker socket and starts
+declared containers. It listens on a Unix socket in a volume shared with the autopilot only,
+not on the network, and checks every request on its own:
+
+- an HMAC-SHA256 signature with `AYE_AUTOPILOT_EXECUTOR_SECRET`, generated by `aye secrets`;
+- a timestamp within 60 seconds and a request id it has not seen;
+- an action in its own list;
+- a service declared in the compose project it names, and listed among its targets: the
+  services of the manifest on that host, outside the autopilot and the reconciler;
+- its own hourly and daily rate limits per service, kept in its volume.
+
+It refuses anything else and logs why; it never reads a command, an image or a path from the
+request, and it does not start with a secret shorter than 32 characters. So a forged or replayed request does nothing, and a model that names another service,
+another host or a module of the kit gets a refusal from the agent first and from the executor
+second.
+
+**Same host only.** The reconciler has no network, and a socket-holding service reachable over
+the private network would be a far bigger target than the restart is worth. The autopilot runs
+next to Grafana, so it acts only on the services of its own host; `aye check` lists the
+services of other hosts, which stay proposals.
+
+### From shadow to act
+
+1. Run shadow mode and grade the runs (`autopilot.py runs`, `/outcome`) until
+   `ayeops_autopilot_hit_rate` of the class you want shows enough labelled runs.
+2. Enable the reconciler on the autopilot's host without `dry_run`, and `oncall`.
+3. Set `mode: act` with one class at `confirm: always`, create the second bot and add it to the
+   on-call chat, and run `aye secrets` for the executor secret. `aye check` warns what you
+   enabled and what stays a proposal.
+4. Watch `AyeOps / Incidents`, the Autopilot actions row: actions by result, refusals by reason,
+   waiting confirmations, the pause switch.
+5. Move the class to `confirm: degraded` when the confirmed restarts keep coming back healthy.
+   `never` is there for a service whose restart is known to be harmless.
+
+Not in this slice: any other action, more than one hypothesis per run, actions on another host,
+the snapshot and restore of the reversible envelope, and the harmful-actions metric (a service
+that fails again within 24 hours of an action).
 
 ## What leaves your host
 
@@ -45,7 +190,7 @@ metrics stay in the agent's volume and in VictoriaMetrics.
 | `alert` | the alert's name, labels, `summary` annotation, firing values, the rule's PromQL | yes: labels and the summary are text that rule authors and exporters wrote |
 | `series` | up to 5 series of the rule's expression: labels and 12 numbers | rarely, in a label value |
 | `host`, `containers` | numbers, mount points, container names | no |
-| `deploys` | project, job, the first 12 characters of the commit, minutes before the alert | no |
+| `deploys` | project, job, the first 12 characters of the commit, minutes before the alert; for a deploy of the alert's host its result and the names of the services it changed and removed, not who ran it | no |
 | `logs` | the Loki query, then at most 8 signatures of up to 500 error lines, each with a count, its sources and 2 samples of at most 200 characters | yes, the likeliest place: apps log URLs, headers, DSNs and tokens |
 | `service` | host, `depends_on`, description from the manifest | no |
 | `missing` | the names of the sources that failed | no |
@@ -185,7 +330,9 @@ not.
 **Measured money** works the same way on `value_query`: what the service earned during the
 incident against the same minutes of the past four weeks, minus the surplus over that baseline
 in the two hours after recovery, because some customers come back and pay later. What is left is
-the loss that did not come back.
+the loss that did not come back. Both ship in the [incidents](modules.md#downtime-in-money)
+module; a service outside the ingress, whose traffic the kit does not count, spreads its
+`monthly_revenue` evenly over the minutes of the month.
 
 After every incident, and per service per month, the [journal](#the-incident-journal) and the
 `Incidents` dashboard show the downtime in minutes, the lost requests and the money when there
@@ -320,9 +467,9 @@ the choices behind them:
   fixed the incident, not the alert, because one alert (`Website down`) has many causes and one
   cause many alerts; `alertname` stays a label for the cut by alert.
 - **Signals the kit already has.** The reconciler restarting a container during the incident
-  (its metric on every host, its own log lines when Loki is there for the container names), a
-  host outage in the incident journal that ended right before the alert resolved, and a
-  person's verdict. Each source is read-only, and the labeller waits 5 minutes after the
+  (its metric on every host, its own log lines when Loki is there for the container names), an
+  `aye deploy` of the host during the incident, a host outage in the incident journal that
+  ended right before the alert resolved, and a person's verdict. Each source is read-only, and the labeller waits 5 minutes after the
   resolve, so the last scrapes and log lines are in. A run no source explains is
   `unexplained`, not a miss: a hit rate over guesses would flatter or punish the model for
   what nobody measured.
@@ -346,9 +493,23 @@ the choices behind them:
   unexplained with reason `acknowledged` instead of `no-signal`. Those are the runs where a
   person's verdict through `/outcome` is missing and would count.
 
-Not read yet: deploys during the incident from `aye report` (a fix by redeploy, the
-`bad-change` class, is labelled only by a person), and actions a person took on the host by
-hand.
+- **A deploy that ended it is a `bad-change` fix.** The usual causes above pair a bad deploy
+  or config change with going back to the previous render, so a deploy that fixed an incident
+  says the change before it was bad, whether it rolled back or rolled forward. The labeller
+  reads the [deploy record](deploy.md#deploy-record) of the run's host: the last deploy with
+  result `ok` that ended between the alert and 2 minutes after the resolve (the record is
+  written after `ps`, a moment after the new containers run) and changed or removed a service.
+  Its services are the targets, so a hypothesis on `web` matches a deploy that changed `web`;
+  when the host had no record before, the changes are unknown and the class alone matches. A
+  deploy that changed no service fixed nothing and is passed over. The reconciler comes first,
+  being exact about what it started; a host outage comes after, since no deploy runs on a host
+  that is down. A deploy shortly before the incident is evidence for a hypothesis, not a fix:
+  it is in the dossier with the services it changed, and the model may rank `bad-change` on
+  it, but only what ended the incident labels the run.
+
+Not read yet: deploys pushed by `aye report` from a pipeline that deploys by other means (they
+carry no host and no services, so they stay in the dossier only), and actions a person took on
+the host by hand.
 
 ## One run
 

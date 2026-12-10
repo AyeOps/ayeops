@@ -164,6 +164,16 @@ def test_scans_read_each_report_and_fail_what_has_none(tmp_path: Path) -> None:
     assert found[0].counts == Counter()
 
 
+def test_scans_read_a_results_file_with_crlf_line_ends(tmp_path: Path) -> None:
+    results = "000 0 debian:10\r\n001 1 broken:1\r\n"
+    folder = write_scans(tmp_path, results, {"000": fixture(DEBIAN)})
+    found = agent.scans(folder, ["debian:10", "broken:1"])
+    assert [(s.image, s.ok, s.exit_code) for s in found] == [
+        ("broken:1", False, 1),
+        ("debian:10", True, 0),
+    ]
+
+
 def test_scans_without_a_results_file_fail_every_image(tmp_path: Path) -> None:
     assert [s.ok for s in agent.scans(tmp_path / "reports", ["a:1", "b:2"])] == [False, False]
 
@@ -213,6 +223,70 @@ def test_render_metrics_write_every_severity_with_and_without_a_fix() -> None:
         'ayeops_vulns_vulnerabilities{fixed="false",image="a:1",severity="unknown"} 0',
         'ayeops_vulns_image_scan_success{image="b:1"} 0',
     ]
+
+
+def test_os_of_reads_the_family_and_version_trivy_found_in_the_image() -> None:
+    assert agent.os_of(fixture(DEBIAN)) == ("debian", "10.1")
+    assert agent.os_of(fixture(ALPINE)) == ("alpine", "3.9.4")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        {"Metadata": []},
+        {"Metadata": {}},
+        {"Metadata": {"OS": "debian"}},
+        {"Metadata": {"OS": {"Family": "debian"}}},
+        {"Metadata": {"OS": {"Name": "12.7"}}},
+        {"Metadata": {"OS": {"Family": "", "Name": "12.7"}}},
+        {"Metadata": {"OS": {"Family": "debian", "Name": ""}}},
+        {"Metadata": {"OS": {"Family": "debian", "Name": 12}}},
+        {"Metadata": {"OS": {"Family": 1, "Name": "12.7"}}},
+    ],
+)
+def test_os_of_is_nothing_without_a_family_and_a_version(data: dict[str, Any]) -> None:
+    assert agent.os_of(data) is None
+
+
+def test_scans_keep_the_os_of_each_scanned_image(tmp_path: Path) -> None:
+    folder = write_scans(
+        tmp_path, "000 0 debian:10\n001 1 broken:1\n", {"000": fixture(DEBIAN), "001": {}}
+    )
+    found = agent.scans(folder, ["debian:10", "broken:1"])
+    assert [(s.image, s.os) for s in found] == [
+        ("broken:1", None),
+        ("debian:10", ("debian", "10.1")),
+    ]
+
+
+def test_render_metrics_name_the_os_of_each_scanned_image_that_has_one() -> None:
+    debian = agent.Scan("d:1@sha256:ab", True, 0, Counter(), ("debian", "12.7"))
+    failed = agent.Scan("f:1", False, 1, Counter(), ("alpine", "3.20.3"))
+    lines = agent.render_metrics(
+        agent.Run(1.0, 2.0, 0), [debian, failed, scan("n:1")], 2.0, None
+    ).splitlines()
+    assert [line for line in lines if "image_os" in line] == [
+        'ayeops_vulns_image_os{family="debian",image="d:1@sha256:ab",version="12.7"} 1'
+    ]
+    position = lines.index('ayeops_vulns_image_scan_success{image="d:1@sha256:ab"} 1')
+    assert lines[position + 1].startswith("ayeops_vulns_image_os{")
+    assert lines[position + 2].startswith("ayeops_vulns_vulnerabilities{")
+
+
+def test_render_metrics_count_each_result_and_go_on_past_a_failed_image() -> None:
+    found = [scan("a:1", ok=False), scan("b:1", high_fixed=4), scan("c:1", low_unfixed=1)]
+    lines = agent.render_metrics(agent.Run(1.0, 2.0, 0), found, 2.0, None).splitlines()
+    assert 'ayeops_vulns_images{result="ok"} 2' in lines
+    assert 'ayeops_vulns_images{result="failed"} 1' in lines
+    assert [line for line in lines if "image_scan_success" in line] == [
+        'ayeops_vulns_image_scan_success{image="a:1"} 0',
+        'ayeops_vulns_image_scan_success{image="b:1"} 1',
+        'ayeops_vulns_image_scan_success{image="c:1"} 1',
+    ]
+    assert 'ayeops_vulns_vulnerabilities{fixed="true",image="b:1",severity="high"} 4' in lines
+    assert 'ayeops_vulns_vulnerabilities{fixed="false",image="c:1",severity="low"} 1' in lines
+    assert not [line for line in lines if 'image="a:1",severity' in line]
 
 
 def test_render_metrics_without_a_database_date_and_with_a_failed_download() -> None:

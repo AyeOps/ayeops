@@ -68,6 +68,8 @@ class FleetSsh:
             step = "up"
         if "docker compose ps" in command:
             step = "ps"
+        if "\nR=$D/.aye-deploys\n" in command or command.endswith(" record"):
+            step = "record"
         with self.lock:
             if not any(seen == host for seen, _ in self.calls):
                 self.events.append(("start", host))
@@ -92,6 +94,8 @@ class FleetSsh:
     def answer(self, host: str, step: str) -> Result:
         if step == "pull":
             return Result(0, "staged\n")
+        if step == "record":
+            return Result(0, "recorded 1767225600\nbaseline no\n")
         if step != "ps":
             return Result(0)
         rows = [
@@ -305,7 +309,10 @@ def test_a_single_host_deploys_as_before_without_header_or_summary(
     assert lines[0] == "edge:/opt/ayeops/edge: 0 file(s) changed, 0 removed"
     assert lines[1].startswith("edge: 1 backup timer(s), ")
     assert lines[2].split() == ["SERVICE", "STATE", "HEALTH", "CONFIG", "CHANGED"]
-    assert len(lines) == 3 + len(runner.services["edge"])
+    assert len(lines) == 4 + len(runner.services["edge"])
+    assert lines[-1] == (
+        "edge: deploy recorded, the first on this host: the services it changed are not known"
+    )
     assert not any(line.startswith("== ") or line.startswith("HOST") for line in lines)
 
 

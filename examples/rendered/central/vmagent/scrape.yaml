@@ -78,9 +78,34 @@ scrape_configs:
   - targets:
     - vmagent:8429
 - job_name: victoriametrics
+  metric_relabel_configs:
+  - regex: vm_app_version
+    replacement: ayeops_metrics_store_info
+    source_labels:
+    - __name__
+    target_label: __name__
+  - regex: ayeops_metrics_store_info
+    replacement: '40000000000'
+    source_labels:
+    - __name__
+    target_label: budget_disk_bytes
+  - regex: ayeops_metrics_store_info
+    replacement: '300000'
+    source_labels:
+    - __name__
+    target_label: budget_series
+  - regex: ayeops_metrics_store_info
+    replacement: '7776000'
+    source_labels:
+    - __name__
+    target_label: retention_seconds
   static_configs:
   - targets:
     - victoriametrics:8428
+- job_name: vmauth
+  static_configs:
+  - targets:
+    - vmauth:8426
 - job_name: node
   static_configs:
   - targets:

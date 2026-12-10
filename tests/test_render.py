@@ -82,7 +82,8 @@ def test_ports_bind_to_localhost_unless_exposed(
     ports = {
         name: service.get("ports", []) for name, service in all_services(data, modules).items()
     }
-    assert ports["central/victoriametrics"] == ["10.8.0.1:8428:8428"]
+    assert ports["central/victoriametrics"] == []
+    assert ports["central/vmauth"] == ["10.8.0.1:8428:8428"]
     assert ports["central/loki"] == ["10.8.0.1:3100:3100"]
     assert ports["central/traefik"] == ["10.8.0.1:443:443", "10.8.0.1:80:80"]
     assert ports["central/grafana"] == ["127.0.0.1:3000:3000"]
@@ -91,8 +92,7 @@ def test_ports_bind_to_localhost_unless_exposed(
         p
         for name, ps in ports.items()
         for p in ps
-        if name
-        not in {"central/victoriametrics", "central/loki", "central/traefik", "central/garage"}
+        if name not in {"central/vmauth", "central/loki", "central/traefik", "central/garage"}
     ]
     assert others
     assert all(p.startswith("127.0.0.1:") for p in others)
@@ -290,6 +290,7 @@ def test_scrape_config_lists_the_enabled_exporters(modules: dict[str, Module]) -
     assert jobs["central"] == {
         "vmagent",
         "victoriametrics",
+        "vmauth",
         "alloy",
         "loki",
         "node",
@@ -333,6 +334,8 @@ def test_service_alerts_link_the_project_runbooks_and_module_alerts_link_the_kit
     assert urls["Website down"][1] == "https://runbooks.acme.example/web-down"
     duty = urls.pop(DUTY_TITLE)[1]
     assert duty == DUTY_RUNBOOK_LINK.replace("$", "$$")
+    drill = urls.pop("Alert drill, nothing is broken")[1]
+    assert drill == f"{MODULE_RUNBOOK_BASE}alert-drill.md"
     for labels, url in urls.values():
         if "module" in labels:
             assert url.startswith(MODULE_RUNBOOK_BASE) and url.endswith(".md")

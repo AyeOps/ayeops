@@ -16,6 +16,7 @@ services:
       AYE_INCIDENTS_HOST_ALERTS: {{ incidents.host_alerts | tojson | tojson }}
       AYE_INCIDENTS_VICTORIAMETRICS: "http://victoriametrics:8428"
       AYE_INCIDENTS_ROUTES: {{ incidents.routes | tojson | tojson }}
+      AYE_INCIDENTS_COSTS: {{ incidents.costs | tojson | tojson }}
       AYE_INCIDENTS_NIGHT_START: {{ incidents.night.start | tojson }}
       AYE_INCIDENTS_NIGHT_END: {{ incidents.night.end | tojson }}
       AYE_INCIDENTS_TIMEZONE: {{ incidents.night.timezone | tojson }}
