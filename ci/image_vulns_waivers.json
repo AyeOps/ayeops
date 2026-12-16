@@ -31,6 +31,12 @@
       "expires": "2027-01-15"
     },
     {
+      "id": "CVE-2026-132092",
+      "image": "glitchtip/glitchtip",
+      "reason": "Django 6.1.1; the advisory (2026-12-02, fixed in 6.1.4) is SQL injection through the range and in lookups over an alias or key transform that contains a percent sign; GlitchTip 7.0.1 (2026-12-07), the newest release, still locks 6.1.1, and its master moved to 6.1.4 on 2026-12-09, so the fix comes with the release after 7.0.1; until then the web UI and API stay behind the auth sign-in and GlitchTip's own login, with sign-ups off",
+      "expires": "2027-01-15"
+    },
+    {
       "id": "CVE-2026-111497",
       "image": "nginxinc/nginx-unprivileged",
       "reason": "brotli-libs 1.2.0-r1, the decoder libcurl and freetype link, not nginx; Alpine 3.24 built the fixed 1.2.1-r0 on 2026-10-22, three days after the newest image, 1.31.7-alpine3.24 (2026-10-19), which still has 1.2.0-r1; waits for the next build",
@@ -41,6 +47,12 @@
       "image": "postgres",
       "reason": "Go stdlib crypto/tls in gosu 1.19 (go1.24.6), which only drops root and execs postgres at start and makes no TLS connection; gosu does not rebuild for Go CVEs in code it never calls (its SECURITY.md), and every postgres alpine build up to 19.0 of 2026-11-23 ships it",
       "expires": "2027-03-01"
+    },
+    {
+      "id": "CVE-2026-137827",
+      "image": "restic/rest-server",
+      "reason": "apache2-utils 2.4.71-r0, installed for htpasswd alone; the advisory (2026-12-10, fixed in 2.4.72) is heap corruption in mod_http2 of the httpd server, and the image has no httpd, only the utilities; 0.15.0 (2026-11-23) is the newest release and was built before Alpine 3.24 had 2.4.72-r0; waits for the next build",
+      "expires": "2027-02-15"
     }
   ]
 }

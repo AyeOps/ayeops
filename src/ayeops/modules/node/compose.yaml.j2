@@ -18,7 +18,7 @@ services:
       retries: 3
 {% if settings.battery %}
   battery:
-    image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+    image: busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
     command: ["sh", "/battery.sh"]
     environment:
       AYE_POWER_SUPPLY_DIR: /host/sys/class/power_supply
@@ -36,7 +36,7 @@ services:
 {% endif %}
 {% if settings.reboot %}
   reboot:
-    image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+    image: busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
     command: ["sh", "/reboot.sh"]
     environment:
       AYE_HOST_ROOT: /host

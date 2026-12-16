@@ -13,6 +13,15 @@ tagged.
 
 ## [Unreleased]
 
+### Security
+
+- `busybox:1.38.0`, `busybox:1.38.0-musl` and `postgres:19.0-alpine3.24` are pinned to the
+  digests their tags point to after the official-images rebuilds of 2026-12-14 (busybox) and
+  2026-12-16 (postgres).
+- `ci/image_vulns_waivers.json`: CVE-2026-132092 in the Django of GlitchTip (6.1.1; no release
+  carries 6.1.4 yet) and CVE-2026-137827 in the `apache2-utils` of `restic/rest-server`
+  (`mod_http2` of a server the image does not have).
+
 ## [0.5.0] - 2026-12-10
 
 ### Added
