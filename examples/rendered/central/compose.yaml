@@ -349,7 +349,7 @@ services:
       - /garage
       - health
       timeout: 10s
-    image: dxflrs/garage:v2.5.0@sha256:677e5b758e4425a325b811c425c026bf35a4bf42f7ddbaa773de3f4fd779a5a5
+    image: dxflrs/garage:v2.6.0@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013
     labels:
       io.ayeops.config-hash: fba9742118e2c8d8
       io.ayeops.module: objectstore
@@ -860,7 +860,7 @@ services:
       - /dev/null
       - http://127.0.0.1:9090/healthz
       timeout: 5s
-    image: grafana/mcp-grafana:2.3.0@sha256:c27248b5919d09d64ea273ca1b128b32902c6796f6e2dfcd11849d4f1363f9ed
+    image: grafana/mcp-grafana:2.5.0@sha256:fcdba8b0cbab05b26699f4d22747d44616da3e5258fb4d8a47342d73fdd95ebd
     labels:
       io.ayeops.module: mcp
       io.ayeops.service: mcp-grafana
