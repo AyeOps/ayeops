@@ -2,7 +2,7 @@
 {% set site = settings.url.split("://")[1] %}
 services:
   glitchtip:
-    image: glitchtip/glitchtip:7.0.0@sha256:c245745b4179667da3aebd73fb8d4f1fd918f7d68ba07d1fd73ea688933b6e01
+    image: glitchtip/glitchtip:7.0.1@sha256:21e73ff06844268d9410c5bf3585fe125452608d1ff88f98d9a0405b9d9d2876
 {% set auth = modules.get("auth") %}
 {% set google = auth and auth.provider == "google" %}
     command: ["sh", "-c", "python manage.py init_database{{ ' && python manage.py shell --no-imports < /code/google_app.py' if google }} && exec ./bin/start.sh"]
@@ -74,7 +74,7 @@ services:
       retries: 6
       start_period: 30s
   glitchtip-cache:
-    image: valkey/valkey:9.2.0-alpine3.24@sha256:c8e2d17498838af5d91e12eb7c11220b3434a7b7131a333e3af52ad5e0b80882
+    image: valkey/valkey:9.2.1-alpine3.24@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
     command: ["sh", "-c", "exec valkey-server --requirepass \"$$VALKEYCLI_AUTH\" --maxmemory 48mb --maxmemory-policy noeviction --save '' --appendonly no"]
     environment:
       VALKEYCLI_AUTH: "${AYE_ERRORS_CACHE_PASSWORD:?set AYE_ERRORS_CACHE_PASSWORD}"
