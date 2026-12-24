@@ -1727,8 +1727,8 @@
         "uid": "victoriametrics"
       },
       "description": {
-        "en": "Known vulnerabilities of each image the host runs, from the last Trivy scan of the vulns module: critical, high, and how many of those a newer package or image already fixes. An image whose scan failed shows only a failed scan.",
-        "uk": "Відомі вразливості кожного образу, який працює на хості, з останнього сканування Trivy модуля vulns: критичні, високі й скільки з них уже виправляє новіший пакет чи образ. Образ, сканування якого не вдалося, показує лише невдале сканування."
+        "en": "Known vulnerabilities of each image the host runs, from the last Trivy scan of the vulns module: critical, high, and how many of those a newer package or image already fixes. Kernel headers are not counted. An image whose scan failed shows only a failed scan.",
+        "uk": "Відомі вразливості кожного образу, який працює на хості, з останнього сканування Trivy модуля vulns: критичні, високі й скільки з них уже виправляє новіший пакет чи образ. Заголовки ядра не враховано. Образ, сканування якого не вдалося, показує лише невдале сканування."
       },
       "fieldConfig": {
         "defaults": {

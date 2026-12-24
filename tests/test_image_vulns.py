@@ -18,6 +18,7 @@ from tests.conftest import ROOT
 SCRIPT = ROOT / "ci" / "image_vulns.py"
 WAIVERS = ROOT / "ci" / "image_vulns_waivers.json"
 WORKFLOW = ROOT / ".github" / "workflows" / "vulns.yml"
+AGENT = ROOT / "src" / "ayeops" / "modules" / "vulns" / "files" / "vulns_agent.py"
 FIXTURES = ROOT / "tests" / "fixtures" / "vulns"
 ALPINE = json.loads((FIXTURES / "trivy-alpine-39.json").read_text(encoding="utf-8"))
 DEBIAN = json.loads((FIXTURES / "trivy-debian-buster.json").read_text(encoding="utf-8"))
@@ -146,6 +147,27 @@ def test_a_high_finding_with_a_fix_is_reported_but_does_not_fail() -> None:
     verdict = vulns.judge(VALKEY, (high,), [])
     assert verdict.failing == ()
     assert (verdict.count("HIGH"), verdict.count("CRITICAL"), verdict.fixable) == (1, 0, 1)
+
+
+def test_kernel_headers_do_not_fail_and_use_no_waiver() -> None:
+    headers = tuple(
+        vulns.Finding("CVE-2026-0001", package, "6.8.0-151", "6.8.0-163", "CRITICAL")
+        for package in ("linux-libc-dev", "kernel-headers", "kernel6.12-headers")
+    )
+    image = vulns.Finding("CVE-2026-0002", "linux-image-6.8.0", "151", "163", "CRITICAL")
+    entry = vulns.Waiver("CVE-2026-0001", "valkey/valkey", REASON, date(2027, 1, 31))
+    verdict = vulns.judge(VALKEY, (*headers, image), [entry])
+    assert (verdict.failing, verdict.waived, verdict.headers) == ((image,), (), headers)
+    assert (verdict.count("CRITICAL"), verdict.fixable) == (4, 4)
+    assert vulns.unused([verdict], [entry]) == [entry]
+
+
+def test_the_image_scan_and_the_vulns_module_leave_out_the_same_packages() -> None:
+    named = [
+        re.findall(r"^KERNEL_HEADERS = .+$", path.read_text(encoding="utf-8"), re.M)
+        for path in (SCRIPT, AGENT)
+    ]
+    assert named[0] == named[1] and len(named[0]) == 1
 
 
 def test_a_valid_waiver_file_loads() -> None:
@@ -293,6 +315,32 @@ def test_main_fails_on_a_fixable_critical_and_names_it(
         "- `valkey/valkey:9.1.3-alpine3.24`: CRITICAL CVE-2019-18224 in libidn2-0 2.0.5-1 "
         "(fixed in 2.0.5-1+deb10u1)"
     ) in out
+
+
+def test_main_passes_on_kernel_headers_and_counts_them_per_image(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    waivers = tmp_path / "waivers.json"
+    waivers.write_text(waiver_file(), encoding="utf-8")
+    entries = [
+        {
+            "VulnerabilityID": f"CVE-2026-000{number}",
+            "PkgName": "linux-libc-dev",
+            "InstalledVersion": "6.8.0-151.151",
+            "FixedVersion": fixed,
+            "Severity": "CRITICAL",
+        }
+        for number, fixed in enumerate(["6.8.0-163.163", "6.8.0-163.163", ""])
+    ]
+    docker = Docker({VALKEY: {"Results": [{"Vulnerabilities": entries}]}, QUAY: {}})
+    argv = ["--trivy", TRIVY, "--waivers", str(waivers), "--cache", "/c", VALKEY, QUAY]
+    assert vulns.main(argv, docker, no_sleep) == 0
+    out = capsys.readouterr().out
+    assert "| `valkey/valkey:9.1.3-alpine3.24` | 3 | 0 | 2 | 0 |" in out
+    title = "#### Critical findings with a fix in kernel headers, which do not fail"
+    line = "- `valkey/valkey:9.1.3-alpine3.24`: 2 in linux-libc-dev 6.8.0-151.151"
+    assert out.endswith(f"{title}\n\n{line}\n\n")
+    assert "#### Failing" not in out
 
 
 def test_main_fails_on_an_expired_waiver_even_when_nothing_is_found(

@@ -22,6 +22,12 @@ tagged.
   a trusted proxy, no longer from `X-Real-IP` or the headers of a CDN
   ([runbook](docs/runbooks/glitchtip.md#from-700-to-701)). Django stays at 6.1.1, so the waiver of
   CVE-2026-132092 remains.
+- `vulns`: findings in the kernel headers of an image, `linux-libc-dev` on Debian and Ubuntu and
+  `kernel-headers` or `kernel6.12-headers` on RPM distributions, are no longer counted, so they
+  no longer fire `vulns-critical-fixable`: the packages hold no code that runs, and a container
+  runs on the kernel of its host ([docs](docs/modules.md#vulns)). The numbers of such an image on
+  `AyeOps / Hosts` drop with the first scan after the update. The scan of the pinned images in CI
+  no longer fails on them either.
 - Images: Alloy v1.22.0 -> v1.22.1, blackbox-exporter v0.29.1 -> v0.30.0, mcp-grafana 2.5.0 ->
   2.7.0 and nvidia_gpu_exporter 2.0.0 -> 2.2.0, each pinned by the digest of its multi-arch index.
   A URL of `probes.http` or of an `http` check with escapes such as `%2F`, `%26`, `%25` or `+` is

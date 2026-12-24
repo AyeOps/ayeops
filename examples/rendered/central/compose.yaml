@@ -597,7 +597,7 @@ services:
       timeout: 5s
     image: grafana/grafana:13.2.9@sha256:94711c873c74528fde082ed745937deb3fbea9f281d4b5793368b259cd7c0e18
     labels:
-      io.ayeops.config-hash: a5ea1b444bf49fc2
+      io.ayeops.config-hash: 385bb880bbf7d933
       io.ayeops.module: grafana
       io.ayeops.service: grafana
     logging:
@@ -840,7 +840,7 @@ services:
       timeout: 5s
     image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
-      io.ayeops.config-hash: 579dd2190e128657
+      io.ayeops.config-hash: 2791c13f723c5996
       io.ayeops.module: mcp
       io.ayeops.service: mcp-catalog
     logging:

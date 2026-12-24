@@ -7,7 +7,9 @@ remove it.
 
 The alert fires once per image. Critical says how bad the flaw is in general, not whether this
 container can be reached through it: a vulnerable library the service never loads, or a tool in
-the image nobody calls, is still counted.
+the image nobody calls, is still counted. Only kernel headers, such as `linux-libc-dev` and
+`kernel-headers`, are [left out](../modules.md#vulns): the report in step 2 lists them, but they
+never fire this alert.
 
 ## What to do
 

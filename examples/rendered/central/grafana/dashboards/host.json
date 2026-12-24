@@ -1459,7 +1459,7 @@
         "type": "prometheus",
         "uid": "victoriametrics"
       },
-      "description": "Known vulnerabilities of each image the host runs, from the last Trivy scan of the vulns module: critical, high, and how many of those a newer package or image already fixes. An image whose scan failed shows only a failed scan.",
+      "description": "Known vulnerabilities of each image the host runs, from the last Trivy scan of the vulns module: critical, high, and how many of those a newer package or image already fixes. Kernel headers are not counted. An image whose scan failed shows only a failed scan.",
       "fieldConfig": {
         "defaults": {
           "noValue": "No vulns scan from this host"
