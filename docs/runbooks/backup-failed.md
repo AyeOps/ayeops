@@ -36,15 +36,21 @@ or by your own cron) or a built-in dump: `secrets` (the `infisical-backup` servi
    with a pipe is the one of its last failed stage: `141` is a stage whose reader stopped early
    (`| head`), `127` a tool that is missing, `bash` included when `/bin/sh` has no `pipefail`
    ([pipelines](../modules.md#pipelines)).
-4. Only for a job whose output is a directory: the failed run may have left half a dump there, or
-   nothing at all, as after a refused login. Compare the time of the newest file with the start of
-   the run, `date -d @<seconds>` of `ayeops_backup_last_start_timestamp_seconds` in the file of
-   step 1. An **older** file is the previous good dump: keep it, and go on with step 5. Only a file
-   that is not older than the start comes from the failed run: delete it before the next copy takes
-   it, unless the dump itself was fine (step 2). Then see what went off-site: `last_file` in
-   `docker compose exec offsite cat /state/state.json`, or the newest [snapshot](offsite.md). When
-   it is the file you deleted, today's copy is worthless: until the next daily copy, restore from
-   the snapshot before it.
+4. Only for a job whose output is a directory: each failed run may have left half a dump there, or
+   nothing at all, as after a refused login, and several runs may have failed in a row. Compare
+   every file, not only the newest, with the end of the last good run:
+   `ayeops_backup_last_success_timestamp_seconds` in the file of step 1, which a failed run leaves
+   as it is. `stat -c '%Y %n' <output>/*` prints the times of the files in the same seconds.
+   - A file **newer** than the last success comes from a failed run: delete every such file before
+     the next copy takes it, unless its dump was fine (step 2).
+   - Of the rest, the newest is the dump of the last good run, unless a failed run has written over
+     that one: keep it. An older one may still be the half of an earlier failure.
+   - Without that metric no run is known to have succeeded, so no file there is known to be good.
+
+   Then see what went off-site: `last_file` in `docker compose exec offsite cat /state/state.json`,
+   or the newest [snapshot](offsite.md). When it is one of the files you deleted, today's copy is
+   worthless, and the snapshots before it may hold another of them: until the next daily copy,
+   restore from the newest snapshot whose file is not newer than the last success.
 5. Run the job once: `systemctl start ayeops-<host>-backup-<backup>.service` for a job with a
    timer, the same line as the cron otherwise. Do not run the cron line by hand while the scheduled
    run is still active: two runs that overlap and write the same file spoil it, and when one of them

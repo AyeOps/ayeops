@@ -296,8 +296,11 @@ about five minutes plus its `for` after the samples stop. So:
 4. Silence these rules in Grafana for the time of the rollout, with one matcher on `alertname`, the
    title of the rule: `alertname` =~
    `Host down|Backup job missed its schedule|No off-site backup within 26 hours or the rpo|Object store down|Append-only backup store down`.
-   Add the titles of the alerts of your own `services` that only such agents feed; an alert without
-   a `title` has its `name` as title. Drop the titles whose series the server reports too. A
+   Add the titles of the alerts of your own `services` that only such agents feed. Copy them from
+   the alert rules in Grafana, not from the manifest: the alert of a check without a `title` is
+   called `Check <id> failing`, and a [flow baseline](#flow-baselines) becomes several rules with a
+   suffix each, such as `<title>: stopped`, which is critical even where the alert is a warning and
+   fires later, once its window is empty. Drop the titles whose series the server reports too. A
    `maintenance` window in the manifest does not help: it reaches Grafana only with the deploy of
    the central host, the last step.
 5. Roll out, the agents and then the server. A higher `--parallel` makes the gap shorter.
