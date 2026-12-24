@@ -254,7 +254,16 @@ release, not by us; failing on every one of them would keep the job red and teac
 ignore it. A critical one with a fix is different: a patched version exists, so the pin should
 move to a release that carries it, or the project should hear about it.
 
-When it cannot move yet, the finding gets a waiver in `ci/image_vulns_waivers.json`:
+Kernel headers are the one exception, here and in the module: a finding in `linux-libc-dev`
+(Debian, Ubuntu) or `kernel-headers` (RPM distributions, versioned names such as
+`kernel6.12-headers` included) never fails. These packages hold the C header files programs are
+compiled against, no code that runs, and a container runs on the kernel of its host, so a
+kernel flaw is fixed by updating the host, not the image. Without the exception each Ubuntu
+kernel update that fixes a critical flaw would turn the job red until the image is built again.
+The summary still counts such findings per image. Grype, another scanner, leaves out
+`linux-libc-dev` and `kernel-headers` by default too.
+
+When a pin cannot move yet, the finding gets a waiver in `ci/image_vulns_waivers.json`:
 
 ```json
 {

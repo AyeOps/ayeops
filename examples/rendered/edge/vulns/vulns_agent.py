@@ -16,6 +16,7 @@ SCHEDULE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 PREFIX = "ayeops_vulns_"
 LAST_SUCCESS = re.compile(rf"^{PREFIX}last_success_timestamp_seconds\s+(\S+)\s*$", re.MULTILINE)
 SEVERITIES = ("critical", "high", "medium", "low", "unknown")
+KERNEL_HEADERS = re.compile(r"linux-libc-dev|kernel(\d+\.\d+)?-headers")
 NAP = 30
 HEARTBEAT = Path("/tmp/vulns.alive")
 
@@ -63,6 +64,8 @@ def findings(report: Mapping[str, Any]) -> set[tuple[str, str, str, str, bool]]:
             continue
         for finding in result.get("Vulnerabilities") or []:
             if not isinstance(finding, Mapping) or not finding.get("VulnerabilityID"):
+                continue
+            if KERNEL_HEADERS.fullmatch(str(finding.get("PkgName"))):
                 continue
             found.add(
                 (

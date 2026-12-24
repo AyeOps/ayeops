@@ -74,9 +74,32 @@ def test_a_finding_listed_twice_counts_once_and_paths_keep_copies_apart() -> Non
     assert agent.counts(report([same, same], [same, copied])) == Counter({("high", True): 2})
 
 
-def test_findings_fall_back_to_the_package_name() -> None:
-    entry = {"VulnerabilityID": "CVE-9", "PkgName": "zlib", "Severity": "LOW"}
-    assert agent.findings(report([entry])) == {("CVE-9", "zlib", "", "low", False)}
+@pytest.mark.parametrize("package", ["linux-libc-dev", "kernel-headers", "kernel6.12-headers"])
+def test_kernel_headers_are_not_counted_and_the_findings_after_them_are(package: str) -> None:
+    headers = finding("CVE-1", f"{package}@6.8.0-151", "CRITICAL", "6.8.0-163", PkgName=package)
+    other = finding("CVE-2", "cross-spawn@7.0.6", "CRITICAL", "7.1.0", PkgName="cross-spawn")
+    assert agent.counts(report([headers, other])) == Counter({("critical", True): 1})
+
+
+def test_kernel_packages_other_than_the_headers_to_compile_against_are_counted() -> None:
+    names = ("linux-image-6.8.0-151-generic", "linux-headers-6.8.0-151", "kernel6.12")
+    entries = [finding("CVE-1", f"{name}@6.8.0", PkgName=name) for name in names]
+    assert agent.counts(report(entries)) == Counter({("high", True): 3})
+
+
+@pytest.mark.parametrize(
+    ("names", "package"),
+    [
+        ({"PkgID": "zlib@1.3", "PkgName": "zlib"}, "zlib@1.3"),
+        ({"PkgName": "zlib"}, "zlib"),
+        ({}, ""),
+    ],
+)
+def test_findings_name_a_package_by_its_id_and_fall_back_to_its_name(
+    names: dict[str, str], package: str
+) -> None:
+    entry = {"VulnerabilityID": "CVE-9", "Severity": "LOW", **names}
+    assert agent.findings(report([entry])) == {("CVE-9", package, "", "low", False)}
 
 
 @pytest.mark.parametrize(

@@ -1535,6 +1535,15 @@ image at a time; raise it with `resources` for very large images. The database i
 about every 6 hours on `mirror.gcr.io` and `ghcr.io`; one download a day stays far below their
 limits.
 
+Kernel headers are not counted: a finding in `linux-libc-dev` (Debian, Ubuntu) or
+`kernel-headers` (RPM distributions, on Amazon Linux 2023 also `kernel6.12-headers` and the
+like) is in none of the metrics and fires no alert. These packages hold the C header files
+programs are compiled against, no code that runs, and a container runs on the kernel of its
+host: a kernel flaw is fixed by updating the host, not the image, and `reboot` of
+[node](#node) tells when a host still runs its old kernel. An image with a compiler would
+otherwise carry hundreds of findings nobody can act on. The reports in `/state/reports` still
+list them.
+
 Run it now with
 `docker compose exec -e AYE_VULNS_ONCE=1 vulns-agent python -I /app/vulns_agent.py`; the loop
 picks the request up within 15 seconds. Each finished run logs one JSON line from `vulns-agent`
@@ -1545,7 +1554,7 @@ Metrics, in `ayeops_vulns.prom` in the [node](#node) textfile directory:
 
 | Metric | Meaning |
 |---|---|
-| `ayeops_vulns_vulnerabilities{image,severity,fixed}` | findings of the last scan of the image by `critical`, `high`, `medium`, `low`, `unknown` and `fixed` `true` or `false`; every combination is written, 0 included; absent for an image whose scan failed |
+| `ayeops_vulns_vulnerabilities{image,severity,fixed}` | findings of the last scan of the image by `critical`, `high`, `medium`, `low`, `unknown` and `fixed` `true` or `false`; every combination is written, 0 included; without kernel headers; absent for an image whose scan failed |
 | `ayeops_vulns_image_scan_success{image}` | 1 when the last run wrote a report for the image, 0 when it did not |
 | `ayeops_vulns_image_os{image,family,version}` | 1 per scanned image whose report names the system inside it (Trivy's `Metadata.OS`: `debian` `12.7`, `alpine` `3.20.3`); [eol](#eol) on the same host reads it |
 | `ayeops_vulns_images{result}` | images of the last run by `ok` and `failed` |

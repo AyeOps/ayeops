@@ -51,9 +51,10 @@ advisories) in what it ships:
   `pip-audit` over every package of `uv.lock`, `npm audit` over the status Worker's
   `package-lock.json`, and Trivy over every image a built-in module pins. A Python package with a
   known vulnerability, an npm one of high or critical severity, or a critical finding with a fix
-  in a pinned image fails the run; high findings in images are listed in its summary. A critical
-  finding we cannot fix yet, because the upstream image has no release with the fix, is waived
-  in `ci/image_vulns_waivers.json` with a reason and for at most 90 days;
+  in a pinned image fails the run, except in kernel headers, since a container runs on the kernel
+  of its host; high findings in images are listed in its summary. A critical finding we cannot
+  fix yet, because the upstream image has no release with the fix, is waived in
+  `ci/image_vulns_waivers.json` with a reason and for at most 90 days;
 - CodeQL scans the Python, the TypeScript and the workflows on every pull request, on `main` and
   weekly, all but the tests and the rendered example, a generated copy of the module files it
   already scans; a dependency review fails a pull request that adds a dependency with a high or

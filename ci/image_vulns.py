@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -16,6 +17,7 @@ from typing import Any
 
 SEVERITIES = ("CRITICAL", "HIGH")
 BLOCKING = "CRITICAL"
+KERNEL_HEADERS = re.compile(r"linux-libc-dev|kernel(\d+\.\d+)?-headers")
 LONGEST_WAIVER_DAYS = 90
 ENTRY_KEYS = frozenset({"id", "image", "reason", "expires"})
 VULNERABILITY_ID = re.compile(r"^[A-Z][A-Z0-9]*-[A-Za-z0-9][A-Za-z0-9:._-]*$")
@@ -61,6 +63,7 @@ class Verdict:
     findings: tuple[Finding, ...]
     failing: tuple[Finding, ...]
     waived: tuple[tuple[Finding, Waiver], ...]
+    headers: tuple[Finding, ...] = ()
 
     def count(self, severity: str) -> int:
         return sum(1 for finding in self.findings if finding.severity == severity)
@@ -175,14 +178,17 @@ def judge(image: str, findings: tuple[Finding, ...], waivers: Iterable[Waiver]) 
     by_id = {waiver.id: waiver for waiver in waivers if waiver.image == image_name(image)}
     failing: list[Finding] = []
     waived: list[tuple[Finding, Waiver]] = []
+    headers: list[Finding] = []
     for finding in findings:
         if finding.severity != BLOCKING or not finding.fixable:
             continue
-        if finding.id in by_id:
+        if KERNEL_HEADERS.fullmatch(finding.package):
+            headers.append(finding)
+        elif finding.id in by_id:
             waived.append((finding, by_id[finding.id]))
         else:
             failing.append(finding)
-    return Verdict(image, findings, tuple(failing), tuple(waived))
+    return Verdict(image, findings, tuple(failing), tuple(waived), tuple(headers))
 
 
 def unused(verdicts: Sequence[Verdict], waivers: Iterable[Waiver]) -> list[Waiver]:
@@ -325,6 +331,20 @@ def summary(
     ]
     if waived:
         lines += ["#### Waived", "", *waived, ""]
+    headers = [
+        f"- `{image_tagged(v.image)}`: {count} in {package} {installed}"
+        for v in verdicts
+        for (package, installed), count in sorted(
+            Counter((f.package, f.installed) for f in v.headers).items()
+        )
+    ]
+    if headers:
+        lines += [
+            "#### Critical findings with a fix in kernel headers, which do not fail",
+            "",
+            *headers,
+            "",
+        ]
     if left:
         lines += [
             "#### Waivers that match no finding any more (remove them)",
@@ -370,7 +390,7 @@ def arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Scan pinned images with Trivy, print a table of high and critical findings, fail on "
-            "a critical one with a fix that no waiver covers"
+            "a critical one with a fix that no waiver covers, kernel headers aside"
         )
     )
     parser.add_argument("images", nargs="+", help="every pinned image, name:tag@sha256:digest")

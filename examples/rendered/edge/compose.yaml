@@ -1019,7 +1019,7 @@ services:
     image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     init: true
     labels:
-      io.ayeops.config-hash: e43b4f96434ff9ed
+      io.ayeops.config-hash: f1c3aa5455c3881a
       io.ayeops.module: vulns
       io.ayeops.service: vulns-agent
     logging:
