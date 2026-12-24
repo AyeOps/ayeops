@@ -43,6 +43,11 @@ tagged.
   the same. For a Docker Hub image with more than 1000 tags Renovate now knows the push date of
   the newest ones, so `minimumReleaseAge` holds their updates back where they came at once before
   with `timestamp-optional`, and lets them through later where they waited for ever without it.
+  Renovate now runs `./mvnw` of a repository only when its global `allowedUnsafeExecutions` names
+  `mavenWrapper`, which the module does not set: an update of the Maven Wrapper itself still raises
+  the version, but no longer regenerates `mvnw`, `mvnw.cmd`, the wrapper JAR and the checksums, so
+  do that by hand on its branch ([docs](docs/modules.md#post-upgrade-commands)). An update of Maven
+  alone works as before.
 
 ## [0.6.0] - 2026-12-24
 

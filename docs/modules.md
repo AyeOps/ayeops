@@ -1349,9 +1349,10 @@ volume:
 What a run does is up to each repository's own `renovate.json`: managers, grouping,
 `minimumReleaseAge`, schedule, automerge. A `minimumReleaseAge` over container images needs two
 exceptions, or updates stay out without a pull request or an alert: GHCR and Quay give no push
-date, and an update without one waits for ever unless `minimumReleaseAgeBehaviour` is
-`timestamp-optional`; Docker Hub dates a tag by its last push, so the wait of an official image
-(`postgres`, `python`) starts again with every rebuild. AyeOps' own `renovate.json` has both. A repository without one gets Renovate's onboarding
+date, nor does Docker Hub past the newest 1000 tags of an image, and an update without one waits
+for ever unless `minimumReleaseAgeBehaviour` is `timestamp-optional`; Docker Hub dates a tag by
+its last push, so the wait of an official image (`postgres`, `python`) starts again with every
+rebuild. AyeOps' own `renovate.json` has both. A repository without one gets Renovate's onboarding
 pull request first, which since Renovate 45 proposes a config that extends `config:recommended`.
 The schedule in a repository's config is read in its `timezone`; set the
 module's `schedule` inside that window, or the daily run only refreshes the metrics and the
@@ -1421,6 +1422,12 @@ unless the admin config lists the command in `allowedCommands`, which `allowed_c
 Each entry is a regular expression that must match the whole command, so the module refuses one
 without `^` at the start and `$` at the end; write out the exact command with its dots escaped
 rather than a prefix like `^uv run`. A `$` in a pattern is escaped for compose by the render.
+
+Nor does Renovate run `./gradlew` or `./mvnw` of a repository on its own: it would only when the
+admin config named them in `allowedUnsafeExecutions`, which the module does not set. An update of
+the Gradle or Maven Wrapper therefore raises the version and leaves the scripts, the JAR and the
+checksums of the wrapper as they are, and an update of a Gradle dependency leaves the lock files
+and the verification metadata; regenerate them by hand on the branch.
 
 An allowed command runs the repository's own code inside the `updates` container, as the
 Renovate user, with the network, the clones of every repository in `repositories` and
