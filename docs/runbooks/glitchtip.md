@@ -93,3 +93,18 @@ changes and what to do:
 6. The process reports more memory than before, since GlitchTip 7 no longer restarts it when
    it grows; `container-restarting` with `OOMKilled` true means the 1280 MiB limit is too low
    for the load, raise it in `resources`.
+
+### From 7.0.0 to 7.0.1
+
+No migration, so the pin can go back to 7.0.0 without a restore. What to expect:
+
+1. Ignored issues no longer send alerts, and an alert on one event within a minute, the default,
+   no longer misses events.
+2. An organization invite link stops working once it is accepted.
+3. Source maps of a build with files of the same name in different directories stay paired wrongly
+   until that build is uploaded again.
+4. A service or proxy that passes the client address to GlitchTip has to send `X-Forwarded-For`;
+   `X-Real-IP` is no longer read.
+5. Mail gives up on an SMTP server after 10 seconds.
+   `docker compose exec glitchtip python manage.py send_test_email you@example.com` checks the
+   mail settings.
