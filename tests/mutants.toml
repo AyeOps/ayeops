@@ -1,10 +1,10 @@
 [modules."src/ayeops/backups.py"]
 tests = ["tests/test_backups.py"]
-score = 93.1
+score = 97.4
 
 [modules."src/ayeops/baseline.py"]
 tests = ["tests/test_baseline.py"]
-score = 97.9
+score = 98.0
 
 [modules."src/ayeops/checks_sql.py"]
 tests = ["tests/test_sql_checks.py"]
@@ -12,6 +12,7 @@ score = 100.0
 
 [modules."src/ayeops/dashboard_sync.py"]
 tests = ["tests/test_dashboard_sync.py"]
+score = 100.0
 
 [modules."src/ayeops/dashboards.py"]
 tests = ["tests/test_dashboards.py"]
@@ -19,7 +20,7 @@ score = 98.9
 
 [modules."src/ayeops/datastores.py"]
 tests = ["tests/test_datastores.py"]
-score = 95.7
+score = 99.0
 
 [modules."src/ayeops/defaults.py"]
 tests = ["tests/test_defaults.py"]
@@ -27,7 +28,7 @@ score = 97.4
 
 [modules."src/ayeops/deploy.py"]
 tests = ["tests/test_deploy.py"]
-score = 78.6
+score = 99.2
 
 [modules."src/ayeops/downtime.py"]
 tests = ["tests/test_downtime.py"]
@@ -35,9 +36,11 @@ score = 100.0
 
 [modules."src/ayeops/drill.py"]
 tests = ["tests/test_alert_drill.py"]
+score = 100.0
 
 [modules."src/ayeops/duties.py"]
 tests = ["tests/test_duties.py"]
+score = 100.0
 
 [modules."src/ayeops/eol.py"]
 tests = ["tests/test_eol.py"]
@@ -57,45 +60,47 @@ score = 100.0
 
 [modules."src/ayeops/logins.py"]
 tests = ["tests/test_logins.py"]
+score = 100.0
 
 [modules."src/ayeops/metricstore.py"]
 tests = ["tests/test_metrics_store.py"]
+score = 100.0
 
 [modules."src/ayeops/modules/eol/files/eol_agent.py"]
 tests = ["tests/test_eol.py"]
-score = 93.1
+score = 98.3
 
 [modules."src/ayeops/modules/hygiene/files/hygiene_runner.py"]
 tests = ["tests/test_hygiene.py"]
-score = 96.9
+score = 97.6
 
 [modules."src/ayeops/modules/mcp/files/catalog_server.py"]
 tests = ["tests/test_mcp_catalog_server.py"]
-score = 82.0
+score = 86.0
 
 [modules."src/ayeops/modules/objectstore/files/reststore_admin.py"]
 tests = ["tests/test_reststore.py", "tests/test_reststore_admin.py"]
-score = 87.9
+score = 99.4
 
 [modules."src/ayeops/modules/oncall/files/oncall_bridge.py"]
 tests = ["tests/test_oncall_bridge.py", "tests/test_oncall_topics.py"]
-score = 78.0
+score = 84.3
 
 [modules."src/ayeops/modules/reconciler/files/reconciler.py"]
 tests = ["tests/test_reconciler.py"]
-score = 81.7
+score = 87.7
 
 [modules."src/ayeops/modules/sentinel/files/sentinel.py"]
 tests = ["tests/test_sentinel.py"]
-score = 88.7
+score = 99.8
 
 [modules."src/ayeops/modules/updates/files/updates_agent.py"]
 tests = ["tests/test_updates.py"]
-score = 85.8
+score = 86.0
 
 [modules."src/ayeops/modules/vulns/files/vulns_agent.py"]
 tests = ["tests/test_vulns.py"]
-score = 92.3
+score = 93.5
 
 [modules."src/ayeops/mounts.py"]
 tests = ["tests/test_deploy.py"]
@@ -103,7 +108,7 @@ score = 100.0
 
 [modules."src/ayeops/portal/disks.py"]
 tests = ["tests/test_portal_i18n.py"]
-score = 99.5
+score = 100.0
 
 [modules."src/ayeops/promql.py"]
 tests = ["tests/test_promql.py", "tests/test_sql_checks.py"]
@@ -119,14 +124,15 @@ score = 100.0
 
 [modules."src/ayeops/sentinel.py"]
 tests = ["tests/test_sentinel_module.py"]
-score = 97.3
+score = 99.4
 
 [modules."src/ayeops/sopsfile.py"]
 tests = ["tests/test_sops.py"]
+score = 100.0
 
 [modules."src/ayeops/status_deploy.py"]
 tests = ["tests/test_status_deploy.py"]
-score = 74.3
+score = 83.6
 
 [modules."src/ayeops/strict.py"]
 tests = ["tests/test_injection.py", "tests/test_strict.py"]
