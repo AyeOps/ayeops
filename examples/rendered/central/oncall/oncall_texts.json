@@ -20,7 +20,8 @@
     "resolved_after": "Resolved after {duration}",
     "hours": "{h} h {m} min",
     "minutes": "{m} min",
-    "now": "Now: {summary}"
+    "now": "Now: {summary}",
+    "bundle": "{n} alerts at once and their list could not be read: open GoAlert"
   },
   "uk": {
     "alert": "Алерт",
@@ -43,6 +44,7 @@
     "resolved_after": "Вирішено за {duration}",
     "hours": "{h} год {m} хв",
     "minutes": "{m} хв",
-    "now": "Зараз: {summary}"
+    "now": "Зараз: {summary}",
+    "bundle": "Алертів одночасно: {n}, а їхній список не прочитався: відкрий GoAlert"
   }
 }

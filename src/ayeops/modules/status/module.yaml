@@ -25,11 +25,13 @@ services:
       - ayeops_status_last_push_timestamp_seconds
       - ayeops_status_push_failures_total
       - ayeops_status_query_success
+      - ayeops_status_notices_ok
       - ayeops_status_component
     alerts:
       - target-down
       - status-push-failing
       - status-query-failing
+      - status-notices-failing
     logs: docker
     grafana_reader: true
     status:
@@ -50,6 +52,13 @@ alerts:
     severity: warning
     summary: "The status reporter on {{ .Labels.host }} cannot read the alerts from Grafana, so it pushes no data for every component"
     runbook: status-query-failing
+  - name: status-notices-failing
+    title: Status page cannot send Telegram notices
+    expr: ayeops_status_notices_ok == bool 0
+    for: 15m
+    severity: warning
+    summary: "Telegram refuses the status page Worker, or the Worker has not reached Telegram for 3 hours, so an outage of the whole fleet would be announced to nobody"
+    runbook: status-notices-failing
 files:
   - src: files/status_reporter.py
     dest: status/status_reporter.py

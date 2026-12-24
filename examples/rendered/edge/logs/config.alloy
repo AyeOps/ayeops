@@ -81,6 +81,8 @@ loki.source.journal "system" {
 loki.write "central" {
   endpoint {
     url = "http://10.8.0.1:3100/loki/api/v1/push"
+
+    bearer_token = sys.env("AYE_LOGS_WRITE_TOKEN")
   }
 
   external_labels = {host = "edge", project = "acme"}

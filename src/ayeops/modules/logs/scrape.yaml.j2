@@ -5,4 +5,9 @@
 - job_name: loki
   static_configs:
     - targets: ["loki:3100"]
+{% if settings.ingest_auth %}
+- job_name: loki-auth
+  static_configs:
+    - targets: ["loki-auth:8426"]
+{% endif %}
 {% endif %}

@@ -8,6 +8,8 @@ defaults:
   push: null
   projects: null
   journald: false
+  ingest_auth: false
+  without_auth: null
   expose: []
   resources: {}
 settings_schema:
@@ -35,6 +37,9 @@ settings_schema:
             url:
               type: string
               pattern: "^https?://"
+            token_env:
+              type: string
+              pattern: "^[A-Z][A-Z0-9_]*$"
     projects:
       oneOf:
         - type: "null"
@@ -45,6 +50,20 @@ settings_schema:
             pattern: "^[a-z0-9][a-z0-9_-]*$"
     journald:
       type: boolean
+    ingest_auth:
+      type: boolean
+    without_auth:
+      oneOf:
+        - type: ["string", "null"]
+          minLength: 1
+        - type: object
+          additionalProperties: false
+          required: [reason]
+          properties:
+            reason:
+              type: string
+              minLength: 1
+            until: true
     expose:
       type: array
       items:
@@ -59,6 +78,15 @@ services:
     logs: docker
     status:
       internal: storage behind log dashboards, not a user-facing component
+  loki-auth:
+    description: With ingest_auth on, answers port 3100 on the network in front of Loki; pushes need the ingest token, queries the query token, only the readiness check passes without one, and no delete, shutdown or admin call passes at all.
+    memory: 128m
+    cpus: 0.5
+    metrics: [vmauth_user_requests_total, vmauth_unauthorized_user_requests_total, vmauth_http_request_errors_total]
+    alerts: [target-down, logs-shipping-failing]
+    logs: docker
+    status:
+      internal: the network door of the log store; a failure stops the agents' shipping and surfaces as target-down and logs-shipping-failing
   alloy:
     description: Tails the containers of the declared compose projects of its host and pushes their lines to Loki.
     memory: 256m
@@ -84,7 +112,19 @@ alerts:
     summary: "Alloy on {{ .Labels.host }} dropped log lines it could not push to Loki"
     runbook: logs-shipping-failing
 dashboards: []
+generated:
+  - env: [AYE_LOGS_INGEST_TOKEN, AYE_LOGS_QUERY_TOKEN]
+    when: "settings.ingest_auth and settings.role == 'server'"
+    format: hex
+    bytes: 32
+  - env: [AYE_LOGS_WRITE_TOKEN]
+    when: "settings.push.host != host and settings.push.host in manifest.hosts and manifest.host_modules(settings.push.host).logs.ingest_auth"
+    format: copy
+    from: "AYE_LOGS_INGEST_TOKEN on {{ settings.push.host }}"
 files:
+  - src: files/loki-auth.yaml
+    dest: logs/loki-auth.yaml
+    when: ingest_auth
   - src: files/loki.yaml.j2
     dest: logs/loki.yaml
     template: true

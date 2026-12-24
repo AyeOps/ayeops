@@ -16,6 +16,9 @@ days.
 3. An error such as `403` or `permission denied` on `/var/run/docker.sock` means the socket is
    not reachable as root inside the container, for example a rootless docker with its socket
    elsewhere.
-4. `ayeops_hygiene_last_run_timestamp_seconds` newer than the last success means it runs and
+4. `ayeops_hygiene_volume_prune_refused 1`, or `volumes not pruned` in `error`: the module has
+   `volumes: true` on a Docker Engine older than 23, whose volume prune deletes named volumes
+   too. The rest was pruned. Upgrade the engine or set `volumes: false`.
+5. `ayeops_hygiene_last_run_timestamp_seconds` newer than the last success means it runs and
    fails; older means the container is down or the textfile directory is not the one
    node-exporter reads.

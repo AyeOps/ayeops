@@ -207,6 +207,9 @@ fi
 for tool in sha256sum base64; do
   command -v "$tool" >/dev/null 2>&1 || say "warning: $tool is not installed; aye diff needs it"
 done
+for tool in setsid flock; do
+  command -v "$tool" >/dev/null 2>&1 || say "warning: $tool is not installed; aye deploy needs it"
+done
 if ! command -v systemctl >/dev/null 2>&1; then
   say "warning: systemctl is not installed; backup jobs with a command need systemd timers"
 fi
@@ -272,6 +275,8 @@ fi
         'install_file "$LIB/pull.sh" "$LIB/pull.sh.aye-new" 0:0 0644',
         heredoc('"$LIB/swap.sh.aye-new"', hostside("swap.sh")).rstrip(),
         'install_file "$LIB/swap.sh" "$LIB/swap.sh.aye-new" 0:0 0644',
+        heredoc('"$LIB/up.sh.aye-new"', hostside("up.sh")).rstrip(),
+        'install_file "$LIB/up.sh" "$LIB/up.sh.aye-new" 0:0 0644',
         heredoc('"$LIB/diff.sh.aye-new"', hostside("diff.sh")).rstrip(),
         'install_file "$LIB/diff.sh" "$LIB/diff.sh.aye-new" 0:0 0644',
         heredoc('"$LIB/timers.sh.aye-new"', hostside("timers.sh")).rstrip(),

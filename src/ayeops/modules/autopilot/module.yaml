@@ -231,6 +231,10 @@ permissions:
     grants:
       - "a new bot from BotFather for the Confirm buttons of the autopilot; the oncall bridge already polls its own bot and Telegram allows one poller per token. Add it to the oncall chat, or press Start on it when that chat is a private one"
 generated:
+  - env: [AYE_LOGS_READ_TOKEN]
+    when: "logs_token_server"
+    format: copy
+    from: "AYE_LOGS_QUERY_TOKEN on {{ logs_token_server }}"
   - env: [AYE_AUTOPILOT_WEBHOOK_SECRET]
     format: hex
     bytes: 32

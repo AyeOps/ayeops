@@ -153,8 +153,8 @@ services:
     description: Writes the manifest into GoAlert at start, then takes critical alerts from Grafana into GoAlert and GoAlert's notifications to Telegram, with an acknowledge button, repeats and quiet hours, and with topics one forum topic per incident in the ops group; no port outside the compose network, button presses arrive by long polling.
     memory: 96m
     cpus: 0.25
-    metrics: [ayeops_oncall_messages_total, ayeops_oncall_failures_total, ayeops_oncall_last_poll_timestamp_seconds, ayeops_oncall_setup_ok, ayeops_oncall_topics_available]
-    alerts: [target-down, oncall-telegram-silent, oncall-failing, oncall-topics-unavailable]
+    metrics: [ayeops_oncall_messages_total, ayeops_oncall_failures_total, ayeops_oncall_last_poll_timestamp_seconds, ayeops_oncall_last_tick_timestamp_seconds, ayeops_oncall_setup_ok, ayeops_oncall_contact_method_disabled, ayeops_oncall_topics_available]
+    alerts: [target-down, oncall-telegram-silent, oncall-repeats-stalled, oncall-failing, oncall-method-disabled, oncall-topics-unavailable]
     logs: docker
     status:
       internal: delivery of on-call messages
@@ -167,6 +167,14 @@ alerts:
     summary: "The on-call bridge on {{ .Labels.host }} has not polled Telegram for 10 minutes, so acknowledge buttons and messages may not work"
     runbook: oncall-telegram-silent
     no_data: alerting
+  - name: oncall-repeats-stalled
+    title: On-call bridge has not repeated alerts for 5 minutes
+    expr: time() - max by (host, project, group) (ayeops_oncall_last_tick_timestamp_seconds) > bool 300
+    for: 5m
+    severity: warning
+    summary: "The on-call bridge on {{ .Labels.host }} has not run its repeat loop for 5 minutes, so an unacknowledged alert is not repeated and quiet hours do not end"
+    runbook: oncall-repeats-stalled
+    no_data: alerting
   - name: oncall-failing
     title: On-call bridge fails to deliver
     expr: sum by (host, project, group, op) (increase(ayeops_oncall_failures_total[15m])) > bool 2
@@ -174,6 +182,13 @@ alerts:
     severity: warning
     summary: "The on-call bridge on {{ .Labels.host }} failed {{ .Labels.op }} more than twice in 15 minutes"
     runbook: oncall-failing
+  - name: oncall-method-disabled
+    title: On-call contact method is disabled in GoAlert
+    expr: max by (host, project, group, method) (ayeops_oncall_contact_method_disabled) == bool 1
+    for: 30m
+    severity: warning
+    summary: "GoAlert on {{ .Labels.host }} keeps the contact method {{ .Labels.method }} disabled, so it notifies nobody until it is verified"
+    runbook: oncall-method-disabled
   - name: oncall-topics-unavailable
     title: On-call bridge cannot open incident topics in the ops group
     expr: max by (host, project, group) (ayeops_oncall_topics_available) == bool 0

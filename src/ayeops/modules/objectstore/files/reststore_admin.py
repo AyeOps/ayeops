@@ -8,10 +8,10 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Protocol
@@ -23,6 +23,10 @@ TIMEOUT = 10
 RESTIC_TIMEOUT = 6 * 3600
 PREFIX = "ayeops_reststore_"
 METRICS_USER = "metrics"
+DAY_SECONDS = 86400
+WINDOW_DAYS = 7
+SKEW_SECONDS = 3600
+SPARE_SNAPSHOTS = 2
 
 
 @dataclass(frozen=True)
@@ -34,7 +38,7 @@ class Repo:
     password_env: str
 
     def flags(self) -> list[str]:
-        flags: list[str] = []
+        flags = ["--keep-within", f"{self.window()}d"]
         for name, count in (
             ("--keep-daily", self.daily),
             ("--keep-weekly", self.weekly),
@@ -46,6 +50,38 @@ class Repo:
 
     def bound(self) -> int:
         return self.daily + self.weekly + self.monthly
+
+    def window(self) -> int:
+        return max(self.daily, WINDOW_DAYS)
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    id: str
+    time: float
+
+
+@dataclass(frozen=True)
+class Plan:
+    groups: int
+    keep: tuple[Snapshot, ...]
+    remove: tuple[Snapshot, ...]
+
+    def snapshots(self) -> tuple[Snapshot, ...]:
+        return self.keep + self.remove
+
+    def newest(self) -> float:
+        return max((snapshot.time for snapshot in self.snapshots()), default=0.0)
+
+    def kept_before(self, moment: float) -> int:
+        return sum(1 for snapshot in self.keep if snapshot.time <= moment)
+
+
+@dataclass(frozen=True)
+class Baseline:
+    at: float
+    newest: float
+    ids: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -63,6 +99,15 @@ class Outcome:
     success: float | None = None
     snapshots: int | None = None
     retention_ok: bool | None = None
+    suspects: int | None = None
+
+
+@dataclass(frozen=True)
+class Pass:
+    outcome: Outcome
+    baseline: Baseline | None = None
+    suspects: tuple[str, ...] = ()
+    note: str = "forget and prune passed"
 
 
 @dataclass(frozen=True)
@@ -108,11 +153,87 @@ def parse_repos(text: str) -> tuple[Repo, ...]:
     )
 
 
-def parse_forget(text: str) -> tuple[int, int]:
+def parse_snapshots(items: Any) -> tuple[Snapshot, ...]:
+    return tuple(
+        Snapshot(str(item["id"]), dt.datetime.fromisoformat(str(item["time"])).timestamp())
+        for item in items or []
+    )
+
+
+def parse_forget(text: str) -> tuple[int, tuple[Snapshot, ...]]:
     data = json.loads(text) if text.strip() else []
     if not isinstance(data, list):
         raise ValueError("restic forget --json did not return a list")
-    return len(data), sum(len(group.get("keep") or []) for group in data)
+    parts = [group.get(part) for group in data for part in ("keep", "remove")]
+    return len(data), tuple(snapshot for part in parts for snapshot in parse_snapshots(part))
+
+
+def utc_date(snapshot: Snapshot) -> dt.date:
+    return dt.date(*time.gmtime(snapshot.time)[:3])
+
+
+def utc_week(snapshot: Snapshot) -> tuple[int, int]:
+    return utc_date(snapshot).isocalendar()[:2]
+
+
+def utc_month(snapshot: Snapshot) -> tuple[int, int]:
+    day = utc_date(snapshot)
+    return day.year, day.month
+
+
+def newest_of_each(
+    ordered: Sequence[Snapshot], period: Callable[[Snapshot], object], count: int
+) -> list[Snapshot]:
+    newest: dict[object, Snapshot] = {}
+    for snapshot in ordered:
+        newest.setdefault(period(snapshot), snapshot)
+    return [*newest.values(), *ordered[-1:]][:count]
+
+
+def make_plan(repo: Repo, groups: int, snapshots: Sequence[Snapshot], now: float) -> Plan:
+    ordered = sorted(snapshots, key=lambda snapshot: snapshot.time, reverse=True)
+    latest = max((snapshot.time for snapshot in ordered if snapshot.time <= now), default=now)
+    since = latest - repo.window() * DAY_SECONDS
+    kept = {
+        *(snapshot for snapshot in ordered if snapshot.time > since),
+        *newest_of_each(ordered, utc_date, repo.daily),
+        *newest_of_each(ordered, utc_week, repo.weekly),
+        *newest_of_each(ordered, utc_month, repo.monthly),
+    }
+    return Plan(
+        groups,
+        tuple(snapshot for snapshot in ordered if snapshot in kept),
+        tuple(snapshot for snapshot in ordered if snapshot not in kept),
+    )
+
+
+def allowed_snapshots(elapsed: float) -> float:
+    return elapsed / DAY_SECONDS + 1 + SPARE_SNAPSHOTS
+
+
+def out_of_order(snapshot: Snapshot, baseline: Baseline | None, now: float) -> bool:
+    if snapshot.time > now + SKEW_SECONDS:
+        return True
+    return baseline is not None and snapshot.time <= baseline.newest
+
+
+def find_suspects(
+    snapshots: Sequence[Snapshot],
+    baseline: Baseline | None,
+    accepted: frozenset[str],
+    listed: frozenset[str],
+    now: float,
+) -> tuple[str, ...]:
+    known = accepted.union(baseline.ids if baseline is not None else ())
+    fresh = [snapshot for snapshot in snapshots if snapshot.id not in known]
+    odd = tuple(
+        snapshot.id
+        for snapshot in fresh
+        if snapshot.id in listed or out_of_order(snapshot, baseline, now)
+    )
+    if baseline is None or len(fresh) - len(odd) <= allowed_snapshots(now - baseline.at):
+        return odd
+    return tuple(snapshot.id for snapshot in fresh)
 
 
 def exit_message(stderr: str) -> str:
@@ -203,30 +324,84 @@ def metrics_text(
             lines.append(f"{PREFIX}snapshots{where} {outcome.snapshots}")
         if outcome.retention_ok is not None:
             lines.append(f"{PREFIX}retention_ok{where} {1 if outcome.retention_ok else 0}")
+        if outcome.suspects is not None:
+            lines.append(f"{PREFIX}suspect_snapshots{where} {outcome.suspects}")
     return "".join(f"{line}\n" for line in lines)
 
 
+def failure(step: str, done: Done) -> str:
+    return f"restic {step} failed ({done.code}): {exit_message(done.stderr)}"
+
+
+def refused(started: float, repo: Repo, total: int, suspects: tuple[str, ...]) -> Pass:
+    reason = (
+        f"{len(suspects)} of {total} snapshots are older than the last seen one, in the future"
+        f" or too many for the time passed: nothing was removed, see suspect-{repo.name}"
+    )
+    outcome = Outcome(started, False, reason, snapshots=total, suspects=len(suspects))
+    return Pass(outcome, suspects=suspects)
+
+
+def first_pass(started: float, finished: float, plan: Plan) -> Pass:
+    found = plan.snapshots()
+    ids = tuple(snapshot.id for snapshot in found)
+    return Pass(
+        Outcome(started, True, "", finished, len(found), suspects=0),
+        Baseline(started, plan.newest(), ids) if ids else None,
+        note=f"first pass, {len(found)} snapshots recorded and none removed",
+    )
+
+
 def maintain(
-    restic: Restic, repo: Repo, data: Path, password: str, now: Callable[[], float]
-) -> Outcome:
+    restic: Restic,
+    repo: Repo,
+    data: Path,
+    password: str,
+    now: Callable[[], float],
+    baseline: Baseline | None,
+    accepted: frozenset[str],
+    listed: frozenset[str],
+) -> Pass:
     started = now()
     location = str(data / repo.name)
     restic.run(location, password, ["unlock"])
-    host = ["--host", repo.name, "--group-by", "host"]
-    done = restic.run(location, password, ["forget", "--json", *host, *repo.flags()])
+    policy = ["--host", repo.name, "--group-by", "host", *repo.flags()]
+    done = restic.run(location, password, ["forget", "--dry-run", "--json", *policy])
     if done.code != 0:
-        reason = f"restic forget failed ({done.code}): {exit_message(done.stderr)}"
-        return Outcome(started, False, reason)
-    groups, keep = parse_forget(done.stdout)
-    retention_ok = groups <= 1 and keep <= repo.bound()
+        return Pass(Outcome(started, False, failure("forget", done)))
+    groups, snapshots = parse_forget(done.stdout)
+    suspects = find_suspects(snapshots, baseline, accepted, listed, started)
+    if suspects:
+        return refused(started, repo, len(snapshots), suspects)
+    plan = make_plan(repo, groups, snapshots, started)
+    if baseline is None:
+        return first_pass(started, now(), plan)
+    if plan.remove:
+        ids = [snapshot.id for snapshot in plan.remove]
+        done = restic.run(location, password, ["forget", *ids])
+        if done.code != 0:
+            return Pass(Outcome(started, False, failure("forget", done)))
+    seen = Baseline(started, plan.newest(), tuple(snapshot.id for snapshot in plan.keep))
+    old = plan.kept_before(plan.newest() - repo.window() * DAY_SECONDS)
+    retention_ok = plan.groups <= 1 and old <= repo.bound()
+    outcome = Outcome(started, True, "", None, len(plan.keep), retention_ok, 0)
     prune = restic.run(location, password, ["prune"])
     if prune.code != 0:
-        reason = f"restic prune failed ({prune.code}): {exit_message(prune.stderr)}"
-        return Outcome(started, False, reason, snapshots=keep, retention_ok=retention_ok)
+        return Pass(replace(outcome, ok=False, error=failure("prune", prune)), seen)
     if not retention_ok:
-        reason = f"restic kept {keep} snapshots in {groups} groups, the policy keeps {repo.bound()}"
-        return Outcome(started, False, reason, snapshots=keep, retention_ok=False)
-    return Outcome(started, True, "", now(), keep, True)
+        error = (
+            f"restic kept {old} snapshots older than {repo.window()} days in {plan.groups} groups,"
+            f" the policy keeps {repo.bound()}"
+        )
+        return Pass(replace(outcome, ok=False, error=error), seen)
+    return Pass(replace(outcome, success=now()), seen)
+
+
+def carried(outcome: Outcome, previous: Outcome | None) -> Outcome:
+    if outcome.ok or previous is None:
+        return outcome
+    suspects = previous.suspects if outcome.suspects is None else outcome.suspects
+    return replace(outcome, success=previous.success, suspects=suspects)
 
 
 def log(message: str) -> None:
@@ -242,6 +417,7 @@ class Store:
     initialized: Callable[[Path], bool] = has_config
     measure: Callable[[Path], int] = tree_bytes
     outcomes: dict[str, Outcome] = field(default_factory=dict)
+    baselines: dict[str, Baseline] = field(default_factory=dict)
     sizes: dict[str, int | None] = field(default_factory=dict)
     data_bytes: int | None = None
     measured: float | None = None
@@ -255,20 +431,38 @@ class Store:
             previous = self.outcomes.get(repo.name)
             if not due(now, previous, slot, self.config.retry_seconds):
                 continue
-            password = self.environ.get(repo.password_env, "")
+            password = self.environ.get(repo.password_env)
             if not password:
-                outcome = Outcome(now, False, f"{repo.password_env} is not set")
+                done = Pass(Outcome(now, False, f"{repo.password_env} is not set"))
             else:
                 try:
-                    outcome = maintain(self.restic, repo, self.config.data, password, self.clock)
+                    done = self.attend(repo, password)
                 except (OSError, ValueError, KeyError) as error:
-                    outcome = Outcome(now, False, str(error))
-            if not outcome.ok and previous is not None:
-                outcome = replace(outcome, success=previous.success)
-            self.outcomes[repo.name] = outcome
-            log(f"{repo.name}: {outcome.error or 'forget and prune passed'}")
+                    done = Pass(Outcome(now, False, str(error)))
+            self.outcomes[repo.name] = carried(done.outcome, previous)
+            log(f"{repo.name}: {done.outcome.error or done.note}")
         if self.measured is None or now - self.measured >= SIZE_SECONDS:
             self.measure_sizes(now)
+
+    def note_file(self, kind: str, repo: Repo) -> Path:
+        return self.config.state_path.with_name(f"{kind}-{repo.name}")
+
+    def attend(self, repo: Repo, password: str) -> Pass:
+        done = maintain(
+            self.restic,
+            repo,
+            self.config.data,
+            password,
+            self.clock,
+            self.baselines.get(repo.name),
+            read_ids(self.note_file("accepted", repo)),
+            read_ids(self.note_file("suspect", repo)),
+        )
+        if done.baseline is not None:
+            self.baselines[repo.name] = done.baseline
+        if done.outcome.suspects is not None:
+            write_ids(self.note_file("suspect", repo), done.suspects)
+        return done
 
     def measure_sizes(self, now: float) -> None:
         for repo in self.config.repos:
@@ -276,6 +470,37 @@ class Store:
             self.sizes[repo.name] = self.measure(path) if self.initialized(path) else None
         self.data_bytes = self.measure(self.config.data)
         self.measured = now
+
+
+def load_baselines(path: Path) -> dict[str, Baseline]:
+    try:
+        data = json.loads(path.read_bytes())
+        return {
+            str(name): Baseline(item["at"], item["newest"], tuple(item["ids"]))
+            for name, item in data.items()
+        }
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return {}
+
+
+def read_ids(path: Path) -> frozenset[str]:
+    try:
+        return frozenset(path.read_bytes().decode().split())
+    except FileNotFoundError:
+        return frozenset()
+
+
+def replace_file(path: Path, content: bytes) -> None:
+    temporary = path.with_suffix(".tmp")
+    temporary.write_bytes(content)
+    temporary.replace(path)
+
+
+def write_ids(path: Path, ids: Sequence[str]) -> None:
+    if ids:
+        replace_file(path, "".join(f"{name}\n" for name in ids).encode())
+    else:
+        path.unlink(missing_ok=True)
 
 
 def load_outcomes(path: Path) -> dict[str, Outcome]:
@@ -286,11 +511,9 @@ def load_outcomes(path: Path) -> dict[str, Outcome]:
         return {}
 
 
-def save_outcomes(path: Path, outcomes: Mapping[str, Outcome]) -> None:
-    temporary = path.with_suffix(".tmp")
-    payload = {name: outcome.__dict__ for name, outcome in outcomes.items()}
-    temporary.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
-    temporary.replace(path)
+def save_state(path: Path, records: Mapping[str, Outcome] | Mapping[str, Baseline]) -> None:
+    payload = {name: record.__dict__ for name, record in records.items()}
+    replace_file(path, json.dumps(payload, sort_keys=True).encode())
 
 
 def basic_auth(user: str, password: str) -> str:
@@ -304,9 +527,9 @@ def server_metrics(server: str, password: str) -> str | None:
     )
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-            text: str = response.read().decode("utf-8", "replace")
+            text: str = response.read().decode(errors="replace")
             return text
-    except (OSError, urllib.error.URLError, ValueError):
+    except (OSError, HTTPException, ValueError):
         return None
 
 
@@ -392,15 +615,25 @@ def handler(render: Callable[[], str]) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+def work_once(store: Store, baselines: Path) -> None:
+    try:
+        store.tick()
+        save_state(baselines, store.baselines)
+        save_state(store.config.state_path, store.outcomes)
+    except Exception as error:
+        log(f"round failed: {error!r}")
+
+
 def main(environ: Mapping[str, str] = os.environ) -> None:
     config = load_config(environ)
     store = Store(config, Process(config.restic, restic_env(environ)), environ)
     store.outcomes = load_outcomes(config.state_path)
+    baselines = config.state_path.with_name("baselines.json")
+    store.baselines = load_baselines(baselines)
 
     def work_forever() -> None:
         while True:
-            store.tick()
-            save_outcomes(config.state_path, store.outcomes)
+            work_once(store, baselines)
             time.sleep(LOOP_SECONDS)
 
     threading.Thread(target=work_forever, daemon=True).start()

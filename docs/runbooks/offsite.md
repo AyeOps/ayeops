@@ -40,7 +40,8 @@ dumps. Commands run in the rendered host directory, next to its `compose.yaml` a
    answers `403` or `400` (S3 without credentials), not a timeout.
 
 3. On `edge`, put the agent variables into its `.env`. The two S3 values are the objectstore's
-   `AYE_OBJECTSTORE_ACCESS_KEY_ID` and `AYE_OBJECTSTORE_SECRET_ACCESS_KEY`:
+   `AYE_OBJECTSTORE_ACCESS_KEY_ID` and `AYE_OBJECTSTORE_SECRET_ACCESS_KEY`, the same for every
+   client (see [limits](#limits)):
 
    ```sh
    echo "AYE_OFFSITE_RESTIC_PASSWORD=$(openssl rand -base64 33)" >> .env
@@ -70,7 +71,7 @@ dumps. Commands run in the rendered host directory, next to its `compose.yaml` a
    cat <textfile dir>/ayeops_offsite.prom
    ```
 
-   `backed up <file>, <n> bytes added` and `restore test passed` are the two lines to see. The
+   `backed up <files>, <n> bytes added` and `restore test passed` are the two lines to see. The
    first copy uploads the whole dump; later ones upload what deduplication cannot reuse.
 
 ## Looking inside the repository
@@ -111,7 +112,8 @@ restic password from the password manager, the S3 keys, the address of the objec
      restic/restic:0.20.0 snapshots
    ```
 
-   The newest snapshot's time is this morning's slot; its tags carry `sha256=<hex>`.
+   The newest snapshot's time is this morning's slot; it holds one dump per
+   [source](../modules.md#sources) and a tag `sha256=<hex>` for each.
 
 2. Restore it into an empty directory with room for one dump:
 
@@ -122,12 +124,12 @@ restic password from the password manager, the S3 keys, the address of the objec
      restic/restic:0.20.0 restore latest --target /drill
    ```
 
-3. Compare the hash with the tag: `sha256sum /tmp/drill/<path>/<file>`.
+3. Compare the hash with the tags: `sha256sum /tmp/drill/<path>/<file>`.
 
 4. Read the dump's table of contents:
 
    ```sh
-   docker run --rm -v /tmp/drill:/drill postgres:18.6-alpine3.24 \
+   docker run --rm -v /tmp/drill:/drill postgres:18.7-alpine3.24 \
      pg_restore --list /drill/<path>/<file> | head -20
    ```
 
@@ -135,7 +137,7 @@ restic password from the password manager, the S3 keys, the address of the objec
 
    ```sh
    docker run -d --name drill-db -e POSTGRES_PASSWORD=drill -v /tmp/drill:/drill \
-     postgres:18.6-alpine3.24
+     postgres:18.7-alpine3.24
    docker exec drill-db createdb -U postgres drill
    time docker exec drill-db pg_restore -U postgres -d drill -j 4 --no-owner /drill/<path>/<file>
    docker exec drill-db psql -U postgres -d drill -c 'select count(*) from <a big table>'
@@ -192,6 +194,7 @@ snapshots with `restic copy --from-repo s3:http://<central address>:3900/<bucket
 
 ## Limits
 
-With Garage the agent's key can delete what it wrote: whoever takes over `edge` can wipe its
-copies. `provider: rest-server` closes that, with the pruning on the store side: see
+With Garage every agent holds the same key, and it can delete the whole bucket: whoever takes
+over `edge`, or any other host that copies to the store, can wipe the copies of all of them.
+`aye check` warns with `offsite-shared-key` when a store has more than one client. `provider: rest-server` closes that, with the pruning on the store side: see
 [append-only off-site copies](offsite-append-only.md).

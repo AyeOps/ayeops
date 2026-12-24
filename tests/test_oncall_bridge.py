@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import io
 import json
@@ -689,6 +690,7 @@ def test_the_http_side_checks_the_secret_and_routes_goalert_messages(tmp_path: P
         assert server.call("/health") == 503
         (tmp_path / "setup.json").write_text(json.dumps({"ok": True}), "utf-8")
         eng.counters.set("last_poll_timestamp_seconds", clock.now)
+        eng.counters.set("last_tick_timestamp_seconds", clock.now)
         assert server.call("/health") == 200
         clock.now += 1000
         assert server.call("/health") == 503
@@ -785,6 +787,10 @@ def test_setup_attempts_show_as_a_gauge_and_failures_as_a_counter() -> None:
     report(True)
     assert counters.get("setup_ok") == 1
     assert counters.get("failures_total", op="setup") == 2
+    assert "contact_method" not in counters.render()
+    report(True, {"Email": True, "Voice Twilio": False})
+    assert 'ayeops_oncall_contact_method_disabled{method="Email"} 1\n' in counters.render()
+    assert 'ayeops_oncall_contact_method_disabled{method="Voice Twilio"} 0\n' in counters.render()
 
 
 GOALERT_LOG = json.loads(
@@ -801,8 +807,10 @@ class Pages:
     def __init__(self, pages: list[Any]) -> None:
         self.pages = list(pages)
         self.requests: list[urllib.request.Request] = []
+        self.timeouts: set[float] = set()
 
     def __call__(self, request: urllib.request.Request, timeout: float) -> io.BytesIO:
+        self.timeouts.add(timeout)
         self.requests.append(request)
         return io.BytesIO(json.dumps(self.pages.pop(0)).encode())
 
@@ -817,6 +825,8 @@ def test_the_alert_log_reader_pages_with_its_bound_query_and_the_read_token() ->
     assert [node["alertID"] for node in nodes] == [41, 42, 43, 44]
     assert [r.full_url for r in pages.requests] == ["http://goalert:8081/api/graphql"] * 2
     assert {r.get_header("Authorization") for r in pages.requests} == {"Bearer read-token"}
+    assert {r.get_header("Content-type") for r in pages.requests} == {"application/json"}
+    assert pages.timeouts == {15}
     first, second = pages.bodies()
     assert first["query"] == second["query"] == bridge.READ_QUERY
     assert first["variables"]["input"] == {
@@ -829,10 +839,10 @@ def test_the_alert_log_reader_pages_with_its_bound_query_and_the_read_token() ->
 
 
 def test_the_reader_waits_for_its_key_and_refuses_errors_and_endless_pages() -> None:
-    with pytest.raises(bridge.NotReady):
+    with pytest.raises(bridge.NotReady, match=r"^the alert log key is not created yet$"):
         bridge.goalert_reader("http://g", lambda: "", Pages([]))(0.0, 60.0)
     refused = Pages([{"errors": [{"message": "query not allowed"}]}])
-    with pytest.raises(RuntimeError, match="refused"):
+    with pytest.raises(RuntimeError, match=r"^goalert refused the alert log query$"):
         bridge.goalert_reader("http://g", lambda: "t", refused)(0.0, 60.0)
     endless = {
         "data": {"alerts": {"nodes": [], "pageInfo": {"endCursor": "c", "hasNextPage": True}}}
@@ -1049,3 +1059,480 @@ def test_utc_works_on_a_host_without_a_time_zone_database(
     assert datetime(2026, 11, 6, 12, tzinfo=zone).isoformat() == "2026-11-06T12:00:00+00:00"
     with pytest.raises(bridge.ZoneInfoNotFoundError):
         bridge.time_zone("Europe/Kyiv")
+
+
+BUNDLE = {
+    "AppName": "AyeOps on-call",
+    "Type": "AlertBundle",
+    "ServiceID": "service-1",
+    "ServiceName": "AyeOps on-call",
+    "Count": 2,
+    "GoAlertURL": "https://oncall.ops.acme.example/services/service-1/alerts?a=1&b=2",
+}
+
+
+def pending(*alert_ids: int) -> dict[str, Any]:
+    nodes = [
+        {
+            "alertID": alert_id,
+            "status": "StatusUnacknowledged",
+            "summary": f"Service {alert_id} down",
+            "details": details(alertname=f"Down {alert_id}", severity="page"),
+        }
+        for alert_id in alert_ids
+    ]
+    return {"data": {"alerts": {"nodes": nodes, "pageInfo": {"hasNextPage": False}}}}
+
+
+def with_read_key(tmp_path: Path) -> Any:
+    (tmp_path / "setup.json").write_text(json.dumps({"read_token": "read-token"}), "utf-8")
+    return settings(tmp_path, AYE_ONCALL_PUBLIC_URL="https://oncall.ops.acme.example/")
+
+
+def test_a_bundle_pages_every_unacknowledged_alert_of_the_service(tmp_path: Path) -> None:
+    clock = Clock(at(20, 3))
+    telegram = FakeTelegram()
+    eng = engine(clock, telegram=telegram)
+    pages = Pages([pending(7, 8), pending(7, 8)])
+    parsed = with_read_key(tmp_path)
+    bridge.open_bundle(parsed, eng, BUNDLE, pages)
+    sent = telegram.sent()
+    assert [m["reply_markup"]["inline_keyboard"][0][0]["callback_data"] for m in sent] == [
+        "ack:7",
+        "ack:8",
+    ]
+    assert "Service 7 down" in sent[0]["text"]
+    assert 'href="https://oncall.ops.acme.example/alerts/7"' in sent[0]["text"]
+    assert [m["disable_notification"] for m in sent] == [False, False]
+    assert eng.alerts[8].severity == "page"
+    assert pages.requests[0].full_url == "http://goalert:8081/api/graphql"
+    assert pages.requests[0].get_header("Authorization") == "Bearer read-token"
+    assert pages.bodies()[0]["variables"]["input"] == {
+        "filterByStatus": ["StatusUnacknowledged"],
+        "filterByServiceID": ["service-1"],
+        "first": 100,
+        "after": "",
+    }
+    bridge.open_bundle(parsed, eng, BUNDLE, pages)
+    assert len(telegram.sent()) == 2
+    assert "failures_total" not in eng.counters.render()
+
+
+def statuses(**found: str) -> dict[str, Any]:
+    nodes = [{"alertID": int(key[1:]), "status": status} for key, status in found.items()]
+    return {"data": {"alerts": {"nodes": nodes, "pageInfo": {"hasNextPage": False}}}}
+
+
+def test_the_alerts_of_a_bundle_stop_when_goalert_says_they_are_taken_or_closed(
+    tmp_path: Path,
+) -> None:
+    clock = Clock(at(20, 14))
+    telegram = FakeTelegram()
+    eng = engine(clock, telegram=telegram)
+    waiting, taken = "StatusUnacknowledged", "StatusAcknowledged"
+    pages = Pages(
+        [
+            pending(7, 8, 9),
+            statuses(a7=waiting, a8=waiting, a9=waiting),
+            statuses(a7=waiting, a8=taken),
+            statuses(a7=waiting),
+            statuses(),
+        ]
+    )
+    bridge.open_bundle(with_read_key(tmp_path), eng, BUNDLE, pages)
+    eng.tick()
+    assert [eng.alerts[n].state for n in (7, 8, 9)] == [bridge.OPEN] * 3
+    clock.now += 5 * MINUTE
+    eng.tick()
+    assert [eng.alerts[n].state for n in (7, 8, 9)] == [bridge.OPEN, bridge.ACKED, bridge.CLOSED]
+    assert [m["reply_markup"]["inline_keyboard"][0][0]["callback_data"] for m in telegram.sent()][
+        3:
+    ] == ["ack:7"]
+    assert eng.followed == {7}
+    eng.tick()
+    eng.tick()
+    assert eng.alerts[7].state == bridge.CLOSED
+    assert eng.followed == set()
+    eng.tick()
+    assert len(pages.requests) == 5
+    assert pages.bodies()[1]["variables"]["input"] == {
+        "filterByStatus": [waiting, taken],
+        "first": 100,
+        "after": "",
+    }
+    assert "failures_total" not in eng.counters.render()
+
+
+def test_the_alerts_of_a_bundle_repeat_while_goalert_does_not_answer(tmp_path: Path) -> None:
+    clock = Clock(at(20, 14))
+    telegram = FakeTelegram()
+    eng = engine(clock, telegram=telegram)
+    pages = Pages([pending(7), {"errors": [{"message": "no"}]}, statuses()])
+    bridge.open_bundle(with_read_key(tmp_path), eng, BUNDLE, pages)
+    clock.now += 5 * MINUTE
+    eng.tick()
+    assert len(telegram.sent()) == 2
+    assert eng.counters.get("failures_total", op="bundle") == 1
+    assert eng.counters.get("last_tick_timestamp_seconds") == clock.now
+    eng.tick()
+    assert eng.alerts[7].state == bridge.CLOSED
+
+
+def test_a_second_bundle_keeps_following_the_alerts_of_the_first(tmp_path: Path) -> None:
+    eng = engine(Clock(at(20, 14)))
+    parsed = with_read_key(tmp_path)
+    pages = Pages([pending(7), pending(8), statuses()])
+    bridge.open_bundle(parsed, eng, BUNDLE, pages)
+    bridge.open_bundle(parsed, eng, BUNDLE, pages)
+    eng.tick()
+    assert [eng.alerts[n].state for n in (7, 8)] == [bridge.CLOSED] * 2
+
+
+@pytest.mark.parametrize("key", [True, False])
+def test_a_bundle_that_cannot_be_read_still_sends_its_number_and_link(
+    tmp_path: Path, key: bool
+) -> None:
+    telegram = FakeTelegram()
+    eng = engine(Clock(at(20, 12)), telegram=telegram, language="en")
+    parsed = with_read_key(tmp_path) if key else settings(tmp_path)
+    pages = Pages([{"errors": [{"message": "no"}]}])
+    bridge.open_bundle(parsed, eng, BUNDLE, pages)
+    assert len(pages.requests) == int(key)
+    assert telegram.calls == [
+        (
+            "sendMessage",
+            {
+                "chat_id": "4242",
+                "text": "🚨 <b>2 alerts at once and their list could not be read: open GoAlert</b>"
+                '\n<a href="https://oncall.ops.acme.example/services/service-1/alerts?a=1&amp;b=2">'
+                "GoAlert</a>",
+                "parse_mode": "HTML",
+            },
+        )
+    ]
+    assert eng.counters.get("failures_total", op="bundle") == 1
+    assert eng.counters.get("failures_total", op="telegram") == 0
+
+
+def test_a_bundle_without_a_link_and_with_telegram_down_is_counted() -> None:
+    telegram = FakeTelegram()
+    eng = engine(Clock(at(20, 12)), telegram=telegram, language="en")
+    eng.announce({"Count": 3, "GoAlertURL": "javascript:x"})
+    assert telegram.calls[0][1]["text"].startswith("🚨 <b>3 alerts at once")
+    assert "href" not in telegram.calls[0][1]["text"]
+    telegram.fail = True
+    eng.announce(BUNDLE)
+    assert eng.counters.get("failures_total", op="telegram") == 1
+
+
+def test_the_webhook_takes_bundles_tests_and_status_and_counts_what_it_does_not_know(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[Any] = []
+    monkeypatch.setattr(bridge, "open_bundle", lambda *given: opened.append(given))
+    telegram = FakeTelegram()
+    eng = engine(Clock(at(20, 12)), telegram=telegram, language="en")
+    parsed = settings(tmp_path)
+    bridge.receive(parsed, eng, BUNDLE)
+    assert opened == [(parsed, eng, BUNDLE)]
+    bridge.receive(parsed, eng, {"Type": "Test"})
+    assert telegram.calls == [
+        ("sendMessage", {"chat_id": "4242", "text": TEXTS["en"]["test"]}),
+    ]
+    bridge.receive(parsed, eng, payload())
+    bridge.receive(
+        parsed, eng, {"Type": "AlertStatus", "AlertID": 7, "LogEntry": "Closed by monitoring"}
+    )
+    assert eng.alerts[7].state == bridge.CLOSED
+    assert "failures_total" not in eng.counters.render()
+    bridge.receive(parsed, eng, {"Type": "Verification", "Code": 123456})
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["verification.json"]
+    assert json.loads((tmp_path / "verification.json").read_text("utf-8")) == {"code": "123456"}
+    bridge.receive(parsed, eng, {"Type": "Verification"})
+    assert json.loads((tmp_path / "verification.json").read_text("utf-8")) == {"code": ""}
+    bridge.receive(parsed, eng, {"Type": "ScheduleOnCallUsers"})
+    assert eng.counters.get("failures_total", op="unknown") == 1
+
+
+def test_a_full_disk_never_stops_the_repeats_and_the_state_is_written_once_it_can_be(
+    tmp_path: Path,
+) -> None:
+    clock = Clock(at(20, 14))
+    telegram = FakeTelegram()
+    state = tmp_path / "alerts.json"
+    eng = engine(clock, telegram=telegram, state=state)
+    blocker = tmp_path / "alerts.tmp"
+    blocker.mkdir()
+    eng.on_alert(payload())
+    assert eng.counters.get("failures_total", op="state") == 1
+    advance(clock, eng, at(20, 14, 10))
+    assert len(telegram.sent()) == 3
+    assert eng.counters.get("failures_total", op="state") == 41
+    assert eng.counters.get("last_tick_timestamp_seconds") == clock.now
+    assert eng.counters.get("open_alerts") == 1
+    assert not state.exists()
+    blocker.rmdir()
+    eng.tick()
+    assert [a["alert_id"] for a in json.loads(state.read_text("utf-8"))["alerts"]] == [7]
+    assert eng.counters.get("failures_total", op="state") == 41
+
+
+def test_the_state_is_prepared_beside_its_file_as_alerts_tmp(tmp_path: Path) -> None:
+    state = tmp_path / "alerts.json"
+    state.mkdir()
+    eng = engine(Clock(at(20, 14)), state=state)
+    eng.on_alert(payload())
+    assert eng.counters.get("failures_total", op="state") == 1
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["alerts.json", "alerts.tmp"]
+    state.rmdir()
+    eng.tick()
+    assert [path.name for path in tmp_path.iterdir()] == ["alerts.json"]
+
+
+def test_the_state_is_written_only_when_it_changed(tmp_path: Path) -> None:
+    clock = Clock(at(20, 14))
+    state = tmp_path / "alerts.json"
+    eng = engine(clock, state=state)
+    eng.on_alert(payload())
+    state.unlink()
+    eng.tick()
+    assert not state.exists()
+    advance(clock, eng, at(20, 14, 5))
+    assert json.loads(state.read_text("utf-8"))["alerts"][0]["sent"] == 2
+
+
+def test_a_failed_run_of_the_repeat_loop_is_logged_and_the_next_one_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = Clock(at(20, 14))
+    telegram = FakeTelegram()
+    eng = engine(clock, telegram=telegram)
+    eng.on_alert(payload())
+    printed: list[Any] = []
+    monkeypatch.setattr(
+        bridge, "print", lambda *a, **k: printed.append((json.loads(a[0]), k)), raising=False
+    )
+    broken = {"left": 1}
+    ready = eng.topics_ready
+
+    def flaky() -> Any:
+        if broken["left"]:
+            broken["left"] -= 1
+            raise ValueError("boom")
+        return ready()
+
+    monkeypatch.setattr(eng, "topics_ready", flaky)
+    clock.now += 5 * MINUTE
+    eng.tick()
+    assert printed == [
+        ({"event": "oncall-tick-failed", "error": "ValueError('boom')"}, {"flush": True})
+    ]
+    assert eng.counters.get("failures_total", op="tick") == 1
+    assert "last_tick" not in eng.counters.render()
+    eng.tick()
+    assert len(telegram.sent()) == 2
+    assert eng.counters.get("last_tick_timestamp_seconds") == clock.now
+
+
+def test_health_needs_a_done_setup_a_fresh_poll_and_a_fresh_run_of_the_repeat_loop(
+    tmp_path: Path,
+) -> None:
+    parsed = settings(tmp_path)
+    eng = engine(Clock(at(20, 12)))
+    now = 10_000.0
+
+    def health(polled: float, ticked: float) -> bool:
+        eng.counters.set("last_poll_timestamp_seconds", now - polled)
+        eng.counters.set("last_tick_timestamp_seconds", now - ticked)
+        found: bool = bridge.healthy(parsed, eng, now)
+        return found
+
+    assert health(0, 0) is False
+    (tmp_path / "setup.json").write_text(json.dumps({"ok": True}), "utf-8")
+    assert health(0, 0) is True
+    assert health(99, 299) is True
+    assert health(100, 0) is False
+    assert health(0, 300) is False
+
+
+def raw_get(server: Server, path: str, headers: dict[str, str] | None = None) -> Any:
+    request = urllib.request.Request(server.base + path, headers=headers or {})
+    try:
+        response = urllib.request.urlopen(request, timeout=WAIT)
+    except urllib.error.HTTPError as error:
+        response = error
+    with response:
+        body = response.read()
+        assert response.headers["Content-Length"] == str(len(body))
+        return int(response.status or 0), response.headers["Content-Type"], body.decode()
+
+
+def test_answers_carry_their_code_type_and_text(tmp_path: Path) -> None:
+    clock = Clock(at(20, 12))
+    eng = engine(clock)
+    server = Server(settings(tmp_path), eng)
+    try:
+        assert raw_get(server, "/health") == (503, "text/plain", "not ready")
+        (tmp_path / "setup.json").write_text(json.dumps({"ok": True}), "utf-8")
+        eng.counters.set("last_poll_timestamp_seconds", clock.now)
+        eng.tick()
+        assert raw_get(server, "/health") == (200, "text/plain", "ok")
+        code, kind, text = raw_get(server, "/metrics")
+        assert (code, kind) == (200, "text/plain; version=0.0.4")
+        assert text == eng.counters.render()
+        assert raw_get(server, "/nothing") == (404, "text/plain", "")
+    finally:
+        server.close()
+
+
+def test_an_alert_that_waits_never_holds_back_the_ones_after_it() -> None:
+    clock = Clock(at(20, 14))
+    telegram = FakeTelegram()
+    eng = engine(clock, telegram=telegram, max_repeats=1)
+    eng.on_alert(payload(1))
+    advance(clock, eng, at(20, 14, 10))
+    assert eng.alerts[1].sent == 2
+    eng.on_alert(payload(2))
+    eng.on_alert(payload(3))
+    eng.acknowledge(2, "4242")
+    telegram.calls.clear()
+    advance(clock, eng, at(20, 14, 15))
+    (repeat,) = telegram.sent()
+    assert repeat["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "ack:3"
+    assert TEXTS["uk"]["repeat"].format(n=1) in repeat["text"]
+
+
+def test_a_quiet_critical_alert_waits_for_the_morning_and_lets_a_page_after_it_repeat() -> None:
+    clock = Clock(at(20, 23, 30))
+    telegram = FakeTelegram()
+    eng = engine(clock, telegram=telegram)
+    eng.on_alert(payload(1))
+    eng.on_alert(payload(2, severity="page"))
+    telegram.calls.clear()
+    advance(clock, eng, at(20, 23, 35))
+    (repeat,) = telegram.sent()
+    assert repeat["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "ack:2"
+    assert eng.alerts[1].next_at == at(21, 8)
+    assert eng.counters.get("failures_total", op="tick") == 0
+
+
+@pytest.mark.parametrize(
+    ("code", "answer", "failures"), [(200, 200, 0), (204, 200, 0), (400, 400, 1), (502, 502, 1)]
+)
+def test_grafana_learns_whether_goalert_took_the_alert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, answer: int, failures: int
+) -> None:
+    relayed: list[bytes] = []
+
+    def relay(settings: Any, body: bytes) -> int:
+        relayed.append(body)
+        return code
+
+    monkeypatch.setattr(bridge, "relay", relay)
+    eng = engine(Clock(at(20, 12)))
+    server = Server(settings(tmp_path), eng)
+    try:
+        auth = {"Authorization": "Bearer s3cret"}
+        assert server.call("/grafana", {"alerts": []}, auth) == answer
+    finally:
+        server.close()
+    assert relayed == [b'{"alerts": []}']
+    assert eng.counters.get("relayed_total", code=str(code)) == 1
+    assert eng.counters.get("failures_total", op="relay") == failures
+
+
+def test_the_webhook_refuses_broken_json_and_takes_an_empty_post(tmp_path: Path) -> None:
+    eng = engine(Clock(at(20, 12)))
+    server = Server(settings(tmp_path), eng)
+    try:
+        broken = urllib.request.Request(server.base + "/goalert/s3cret", data=b"{")
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(broken, timeout=WAIT)
+        assert refused.value.code == 400
+        refused.value.close()
+        connection = http.client.HTTPConnection(server.base.removeprefix("http://"), timeout=WAIT)
+        connection.putrequest("POST", "/goalert/s3cret")
+        connection.endheaders()
+        assert connection.getresponse().status == 200
+        connection.close()
+    finally:
+        server.close()
+    assert eng.counters.get("failures_total", op="unknown") == 1
+
+
+class Wire:
+    def __init__(self, sent: bytes) -> None:
+        self.sent = io.BytesIO(sent)
+        self.answer = b""
+
+    def makefile(self, *_: Any) -> io.BytesIO:
+        return self.sent
+
+    def sendall(self, data: bytes) -> None:
+        self.answer += data
+
+
+def test_the_webhook_reads_no_further_than_the_announced_length(tmp_path: Path) -> None:
+    eng = engine(Clock(at(20, 12)))
+    handler = bridge.make_handler(settings(tmp_path), eng, eng.clock)
+    wire = Wire(b"POST /goalert/s3cret HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}more")
+    handler(wire, ("127.0.0.1", 0), None)
+    assert wire.answer.startswith(b"HTTP/1.0 200 ")
+
+
+def test_acks_are_json(tmp_path: Path) -> None:
+    clock = Clock(at(20, 12))
+    eng = engine(clock)
+    parsed = settings(tmp_path, AYE_ONCALL_ACKS_SECRET="acks")
+    httpd = ThreadingHTTPServer(
+        ("127.0.0.1", 0), bridge.make_handler(parsed, eng, clock, lambda start, end: [])
+    )
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{httpd.server_address[1]}/acks?from=0&to=1",
+            headers={"Authorization": "Bearer acks"},
+        )
+        with urllib.request.urlopen(request, timeout=WAIT) as response:
+            assert response.headers["Content-Type"] == "application/json"
+            assert json.load(response) == {"alerts": []}
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+class TwoServices:
+    def __init__(self, **found: str) -> None:
+        self.found = found
+
+    def __call__(self, request: urllib.request.Request, timeout: float) -> io.BytesIO:
+        assert isinstance(request.data, bytes)
+        search = json.loads(request.data)["variables"]["input"]
+        nodes = [
+            {**node, "status": self.found[f"a{node['alertID']}"]}
+            for service, alert_id in (("service-1", 7), ("service-2", 8))
+            for node in pending(alert_id)["data"]["alerts"]["nodes"]
+            if service in search.get("filterByServiceID", [service])
+            and self.found.get(f"a{alert_id}") in search["filterByStatus"]
+        ]
+        answer = {"data": {"alerts": {"nodes": nodes, "pageInfo": {"hasNextPage": False}}}}
+        return io.BytesIO(json.dumps(answer).encode())
+
+
+def test_the_bundle_of_another_service_leaves_the_alerts_of_the_first_open(
+    tmp_path: Path,
+) -> None:
+    clock = Clock(at(20, 14))
+    eng = engine(clock)
+    parsed = with_read_key(tmp_path)
+    waiting, taken = "StatusUnacknowledged", "StatusAcknowledged"
+    goalert = TwoServices(a7=waiting, a8=waiting)
+    bridge.open_bundle(parsed, eng, BUNDLE, goalert)
+    assert sorted(eng.alerts) == [7]
+    bridge.open_bundle(parsed, eng, {**BUNDLE, "ServiceID": "service-2"}, goalert)
+    clock.now += 5 * MINUTE
+    eng.tick()
+    assert [(eng.alerts[n].state, eng.alerts[n].sent) for n in (7, 8)] == [(bridge.OPEN, 2)] * 2
+    goalert.found = {"a7": taken}
+    eng.tick()
+    assert [eng.alerts[n].state for n in (7, 8)] == [bridge.ACKED, bridge.CLOSED]

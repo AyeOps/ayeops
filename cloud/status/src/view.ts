@@ -15,6 +15,7 @@ import type { Tenant } from "./tenant";
 
 export const HISTORY_DAYS = 90;
 export const RECENT_INCIDENT_SECONDS = 86400;
+export const MAX_WINDOWS = 20;
 
 export interface DayView {
   day: string;
@@ -61,23 +62,80 @@ export interface StatusView {
   maintenance: MaintenanceView[];
 }
 
-type CountRow = { component_id: string; day: string } & Counts;
+export type CountRow = { component_id: string; day: string } & Counts;
 
-function counts(row: Partial<Counts>): Counts {
-  const result = emptyCounts();
-  for (const state of STATES) {
-    result[state] = Number(row[state] ?? 0);
+export interface LatestRow {
+  component_id: string;
+  minute: number;
+  state: string;
+}
+
+export interface IncidentRow {
+  tenant_id: string;
+  id: number;
+  title: string;
+  body: string;
+  state: string;
+  impact: string;
+  components: string;
+  started_at: number;
+  updated_at: number;
+  resolved_at: number | null;
+}
+
+export interface MaintenanceRow {
+  tenant_id: string;
+  id: number;
+  title: string;
+  body: string;
+  components: string;
+  starts_at: number;
+  ends_at: number;
+}
+
+export type History = Record<string, Record<string, number[]>>;
+
+export interface StatusData {
+  day: string;
+  components: { id: string; title: string }[];
+  latest: LatestRow[];
+  daily: History;
+  incidents: IncidentRow[];
+  maintenance: MaintenanceRow[];
+}
+
+export const INCIDENTS =
+  "SELECT tenant_id, id, title, body, state, impact, components, started_at, updated_at, resolved_at " +
+  "FROM incidents WHERE (resolved_at IS NULL OR resolved_at > ?)";
+
+export const MAINTENANCE =
+  "SELECT tenant_id, id, title, body, components, starts_at, ends_at FROM maintenance WHERE ends_at > ?";
+
+export function historyOf(ids: readonly string[], rows: readonly CountRow[]): History {
+  const history: History = Object.fromEntries(ids.map((id) => [id, {}]));
+  for (const row of rows) {
+    const days = Object.hasOwn(history, row.component_id) ? history[row.component_id] : undefined;
+    if (days !== undefined) {
+      days[row.day] = STATES.map((state) => row[state]);
+    }
   }
+  return history;
+}
+
+function counts(values: readonly number[] | undefined): Counts {
+  const result = emptyCounts();
+  STATES.forEach((state, index) => {
+    result[state] = values?.[index] ?? 0;
+  });
   return result;
 }
 
-export async function loadStatus(db: Database, tenant: Tenant, now: number): Promise<StatusView> {
+export async function readStatus(db: Database, tenantId: string, now: number): Promise<StatusData> {
   const today = dayStart(now);
-  const firstDay = today - (HISTORY_DAYS - 1) * 86400;
   const [components, latest, daily, incidents, maintenance] = await Promise.all([
     db
       .prepare("SELECT id, title FROM components WHERE tenant_id = ? ORDER BY position, id")
-      .bind(tenant.id)
+      .bind(tenantId)
       .all<{ id: string; title: string }>(),
     db
       .prepare(
@@ -86,68 +144,55 @@ export async function loadStatus(db: Database, tenant: Tenant, now: number): Pro
           "(SELECT MAX(minute) FROM minutes WHERE tenant_id = c.tenant_id AND component_id = c.id) " +
           "WHERE c.tenant_id = ?",
       )
-      .bind(tenant.id)
-      .all<{ component_id: string; minute: number; state: string }>(),
+      .bind(tenantId)
+      .all<LatestRow>(),
     db
       .prepare(
         `SELECT component_id, day, ${STATES.join(", ")} FROM daily ` +
           "WHERE tenant_id = ? AND day >= ?",
       )
-      .bind(tenant.id, utcDay(firstDay))
+      .bind(tenantId, utcDay(today - (HISTORY_DAYS - 1) * 86400))
       .all<CountRow>(),
     db
-      .prepare(
-        "SELECT id, title, body, state, impact, components, started_at, updated_at, resolved_at " +
-          "FROM incidents WHERE tenant_id = ? AND (resolved_at IS NULL OR resolved_at > ?) " +
-          "ORDER BY started_at DESC",
-      )
-      .bind(tenant.id, now - RECENT_INCIDENT_SECONDS)
-      .all<{
-        id: number;
-        title: string;
-        body: string;
-        state: string;
-        impact: string;
-        components: string;
-        started_at: number;
-        updated_at: number;
-        resolved_at: number | null;
-      }>(),
+      .prepare(`${INCIDENTS} AND tenant_id = ? ORDER BY started_at DESC`)
+      .bind(now - RECENT_INCIDENT_SECONDS, tenantId)
+      .all<IncidentRow>(),
     db
-      .prepare(
-        "SELECT id, title, body, components, starts_at, ends_at FROM maintenance " +
-          "WHERE tenant_id = ? AND ends_at > ? ORDER BY starts_at LIMIT 20",
-      )
-      .bind(tenant.id, now)
-      .all<{
-        id: number;
-        title: string;
-        body: string;
-        components: string;
-        starts_at: number;
-        ends_at: number;
-      }>(),
+      .prepare(`${MAINTENANCE} AND tenant_id = ? ORDER BY starts_at`)
+      .bind(now, tenantId)
+      .all<MaintenanceRow>(),
   ]);
-  const newest = latest.results.reduce<number | null>(
+  return {
+    day: utcDay(today),
+    components: components.results,
+    latest: latest.results,
+    daily: historyOf(
+      components.results.map((row) => row.id),
+      daily.results,
+    ),
+    incidents: incidents.results,
+    maintenance: maintenance.results,
+  };
+}
+
+export function statusView(tenant: Tenant, data: StatusData, now: number): StatusView {
+  const firstDay = dayStart(now) - (HISTORY_DAYS - 1) * 86400;
+  const newest = data.latest.reduce<number | null>(
     (max, row) => (max === null || row.minute > max ? row.minute : max),
     null,
   );
   const current = new Map(
-    latest.results
+    data.latest
       .filter((row) => now - row.minute <= STALE_SECONDS)
       .map((row) => [row.component_id, row.state]),
   );
-  const history = new Map<string, Counts>();
-  for (const row of daily.results) {
-    history.set(`${row.component_id}|${row.day}`, counts(row));
-  }
-  const titles = new Map(components.results.map((row) => [row.id, row.title]));
-  const views: ComponentView[] = components.results.map((component) => {
+  const titles = new Map(data.components.map((row) => [row.id, row.title]));
+  const views: ComponentView[] = data.components.map((component) => {
     const state = current.get(component.id);
     const days: DayView[] = [];
     for (let index = 0; index < HISTORY_DAYS; index += 1) {
       const day = utcDay(firstDay + index * 86400);
-      const dayCounts = history.get(`${component.id}|${day}`) ?? emptyCounts();
+      const dayCounts = counts(data.daily[component.id]?.[day]);
       days.push({ day, state: dayState(dayCounts), uptime: uptime(dayCounts), counts: dayCounts });
     }
     return {
@@ -167,7 +212,7 @@ export async function loadStatus(db: Database, tenant: Tenant, now: number): Pro
     overall: overall(views.map((view) => view.state)),
     updatedAt: newest,
     components: views,
-    incidents: incidents.results.map((row) => ({
+    incidents: data.incidents.map((row) => ({
       id: row.id,
       title: row.title,
       body: row.body,
@@ -178,7 +223,7 @@ export async function loadStatus(db: Database, tenant: Tenant, now: number): Pro
       updatedAt: row.updated_at,
       resolvedAt: row.resolved_at,
     })),
-    maintenance: maintenance.results.map((row) => ({
+    maintenance: data.maintenance.filter((row) => row.ends_at > now).slice(0, MAX_WINDOWS).map((row) => ({
       id: row.id,
       title: row.title,
       body: row.body,

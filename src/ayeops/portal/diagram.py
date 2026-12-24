@@ -135,7 +135,7 @@ def system_scene(
                 group,
                 f"probe · {len(bundle)}",
                 kind="probe",
-                texts=tr("edge.probe", n=len(bundle)),
+                texts=tr("edge.probes", n=len(bundle)),
             )
         )
     edges = [edge for edge in edges if edge.src not in folded and edge.dst not in folded]

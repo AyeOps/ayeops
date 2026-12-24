@@ -6,6 +6,31 @@
   static_configs:
     - targets: {{ settings.http | tojson }}
   relabel_configs:
+{% if route_probes.urls %}
+    - source_labels: [__address__]
+      regex: {{ route_probes.urls | tojson }}
+      target_label: __param_module
+      replacement: http_route
+{% endif %}
+    - source_labels: [__address__]
+      target_label: __param_target
+    - source_labels: [__param_target]
+      target_label: instance
+    - target_label: __address__
+      replacement: "blackbox:9115"
+{% endif %}
+{% if route_probes.backends %}
+- job_name: blackbox-route
+  metrics_path: /probe
+  params:
+    module: [tcp]
+  static_configs:
+{% for backend in route_probes.backends %}
+    - targets: [{{ backend.target | tojson }}]
+      labels:
+        route: {{ backend.route | tojson }}
+{% endfor %}
+  relabel_configs:
     - source_labels: [__address__]
       target_label: __param_target
     - source_labels: [__param_target]

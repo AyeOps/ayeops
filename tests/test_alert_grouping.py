@@ -6,6 +6,7 @@ from typing import Any
 import yaml
 
 from ayeops.checks import service_alerts
+from ayeops.downtime import declared_hosts, host_down_expr
 from ayeops.registry import Module
 from ayeops.render import (
     HOSTS_DOWN,
@@ -126,7 +127,9 @@ def test_a_down_host_holds_back_every_other_alert_of_that_host_in_the_rendered_r
     duty = rules.pop("aye-duty-overdue")
     assert HOSTS_DOWN not in rule_expr(duty)
     assert HOSTS_DOWN not in rule_expr(rules.pop("aye-alert-drill"))
-    assert rule_expr(host_down) == sources["aye-host-down"]
+    declared = declared_hosts(manifest_from(data))
+    assert list(declared) == ["central", "edge"]
+    assert rule_expr(host_down) == host_down_expr(sources["aye-host-down"], declared)
     assert f"1 - (max by (host) ({NODE_UP})" in rule_expr(host_down)
     assert f"max by (host) ({NODE_UP}) == 0" == HOSTS_DOWN
     assert len(rules) > 40
@@ -158,11 +161,14 @@ def test_the_telegram_message_of_a_group_names_the_count_the_scope_and_the_hosts
     template = telegram_template("en")
     firing = "{{ if .Alerts.Firing }}🔴 <b>{{ len .Alerts.Firing }} x "
     assert "{{ if gt (len .Alerts) 1 }}" + firing in template
-    assert "x {{ .CommonLabels.alertname }}</b>" in template
-    assert "{{ if .GroupLabels.scope }} · {{ .GroupLabels.scope }}{{ end }}" in template
+    name = '{{ tmpl.Exec "aye.escape" .CommonLabels.alertname | printf "%.200s" }}'
+    scope = '{{ tmpl.Exec "aye.escape" .GroupLabels.scope | printf "%.100s" }}'
+    assert f"x {name}</b>" in template
+    assert "{{ if .GroupLabels.scope }} · " + scope + "{{ end }}" in template
     assert '{{ template "aye.links" index .Alerts.Firing 0 }}' in template
-    assert '{{ else }}{{ template "aye.hosts" .Alerts.Firing }}' in template
+    assert '{{ else }}{{ tmpl.Exec "aye.hosts" .Alerts.Firing | printf "%.1800s" }}' in template
     assert '{{ range slice . 1 }}, {{ template "aye.host" . }}{{ end }}' in template
     assert "{{ if .Alerts.Resolved }}✅ <b>{{ len .Alerts.Resolved }} x " in template
-    assert '{{ .Labels.host }}{{ template "aye.links" . }}' in template
+    host = '{{ tmpl.Exec "aye.escape" .Labels.host | printf "%.200s" }}'
+    assert host + '{{ template "aye.links" . }}' in template
     assert "$" not in template

@@ -25,8 +25,8 @@ rendered directory of `central`.
      `repository does not exist` means `edge` never ran `restic init`; a missing pack or
      `file does not exist` that comes and goes points at a `prune` of `reststore-admin` running
      at the same time: move `restore_drill.schedule` away from `prune_schedule`.
-   - `no snapshot of edge with a file`: no copy has arrived yet, see
-     [offsite-stale](offsite-stale.md).
+   - `no snapshot of edge with a file in ... like <source>`: no copy has arrived yet, or the
+     newest one holds no dump of the drilled source, see [offsite-stale](offsite-stale.md).
    - `restored sha256 ... differs from the recorded ...`: the bytes on the store are not the
      bytes `edge` sent. Run `restic check --read-data` as in
      [offsite-restore-test](offsite-restore-test.md) and check the disk of `central`. A copy

@@ -3,9 +3,11 @@ from __future__ import annotations
 import posixpath
 import re
 import shlex
+from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from functools import cache
 from itertools import pairwise
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -46,6 +48,10 @@ SCRIPTS = "backups/jobs"
 WEEKDAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 WEEK = (1, 2, 3, 4, 5, 6, 0)
 EVERY_WEEKDAY = frozenset(range(7))
+PIPEFAIL = (
+    'if (set -o pipefail) 2>/dev/null; then exec /bin/sh -o pipefail -c "$1"; fi;'
+    ' exec bash -o pipefail -c "$1"'
+)
 TEMPLATES = jinja2.Environment(autoescape=False, undefined=jinja2.StrictUndefined)
 
 
@@ -158,6 +164,34 @@ def longest_gap(cron: Cron, zone: ZoneInfo) -> int | None:
     return gap if days >= 2 else None
 
 
+def last_start(cron: Cron, times: list[int], zone: ZoneInfo, moment: int) -> int | None:
+    local = datetime.fromtimestamp(moment, zone)
+    count = bisect_right(times, local.hour * 60 + local.minute)
+    for back in range(WINDOW_DAYS):
+        day = local.date() - timedelta(days=back)
+        if count and cron.matches(day):
+            return stamp(day, times[count - 1], zone)
+        count = len(times)
+    return None
+
+
+@cache
+def copy_lag(
+    schedule: str, timezone: str, slot: int, slot_timezone: str, settle: int
+) -> int | None:
+    cron = parse_cron(schedule)
+    times = cron.times()
+    zone, slot_zone = ZoneInfo(timezone), ZoneInfo(slot_timezone)
+    lag = 0
+    for offset in range(WINDOW_DAYS):
+        moment = stamp(WINDOW_START + timedelta(days=offset), slot, slot_zone)
+        start = last_start(cron, times, zone, moment - settle)
+        if start is None:
+            return None
+        lag = max(lag, moment - start)
+    return lag
+
+
 def grace_seconds(text: str) -> int:
     found = GRACE.match(text)
     if found is None:
@@ -187,6 +221,7 @@ class Job:
     user: str | None = None
     password_env: str | None = None
     keep_days: int = DEFAULT_KEEP_DAYS
+    min_bytes: int | None = None
 
     def age(self) -> int | None:
         return max_age({"schedule": self.schedule, "grace": self.grace}, self.timezone)
@@ -201,7 +236,13 @@ def manifest_job(name: str, job: dict[str, Any], zone: str) -> Job:
     grace = str(job.get("grace") or DEFAULT_GRACE)
     if not job.get("database"):
         return Job(
-            name, str(job.get("schedule")), zone, grace, job.get("command"), job.get("output")
+            name,
+            str(job.get("schedule")),
+            zone,
+            grace,
+            job.get("command"),
+            job.get("output"),
+            min_bytes=job.get("min_bytes"),
         )
     return Job(
         name,
@@ -214,6 +255,7 @@ def manifest_job(name: str, job: dict[str, Any], zone: str) -> Job:
         user=job.get("user"),
         password_env=job.get("password_env"),
         keep_days=int(job.get("keep_days", DEFAULT_KEEP_DAYS)),
+        min_bytes=job.get("min_bytes"),
     )
 
 
@@ -369,7 +411,10 @@ def unit_name(host: str, job: str) -> str:
 
 
 def shell_command(job: Job) -> list[str]:
-    return ["/bin/sh", "-c", shlex.quote(str(job.command))]
+    command = str(job.command)
+    if "|" not in command:
+        return ["/bin/sh", "-c", shlex.quote(command)]
+    return ["/bin/sh", "-c", shlex.quote(PIPEFAIL), "sh", shlex.quote(command)]
 
 
 def dump_command(host: str, job: Job, source: dict[str, Any]) -> list[str]:
@@ -403,6 +448,8 @@ def job_script(host: str, job: Job, textfile: str | None, command: list[str]) ->
     words = ["exec", "/bin/sh", f"{HOST_ROOT}/{host}/backups/backup_run.sh"]
     if textfile:
         words += ["-d", shlex.quote(textfile)]
+    if job.min_bytes:
+        words += ["-m", str(job.min_bytes)]
     words += ["-o", '"$AYE_BACKUP_OUTPUT"', job.name, *command]
     return (
         "#!/bin/sh\nset -eu\n"

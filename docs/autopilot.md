@@ -247,10 +247,13 @@ values would mask ordinary words; the patterns still apply to them). Its own set
 hold a mode, a model, a URL, a path or a number, are never masked by value, even where the
 name reads as secret: `AYE_AUTOPILOT_AUTH` holds `subscription`, and masking it would hide
 that word in every log line and label. By default its
-environment holds only its own secrets: the webhook secret, the API key or OAuth token, and
-with `post_verdict` the bot token. It never reads a `.env` file, and it does not get the values
-of other services. `mask_env` hands it more: each listed variable of this host's `.env` is
-passed to the agent only to be masked, at the price that the agent then holds that secret too.
+environment holds only its own secrets: the webhook secret, the API key or OAuth token, with
+`post_verdict` the bot token, and, when the log server is another host with
+[`ingest_auth`](modules.md#authenticated-logs), `AYE_LOGS_READ_TOKEN` as
+`AYE_AUTOPILOT_LOKI_TOKEN`, which can query every log line of the fleet. It never reads a `.env`
+file, and it does not get the values of other services. `mask_env` hands it more: each listed
+variable of this host's `.env` is passed to the agent only to be masked, at the price that the
+agent then holds that secret too.
 
 **Counted, never recorded.** The run's journal line carries `masked`, the count per kind of
 what was masked in that run (`{"env": 1, "jwt": 2}`), and the agent exports
@@ -497,8 +500,10 @@ the choices behind them:
   or config change with going back to the previous render, so a deploy that fixed an incident
   says the change before it was bad, whether it rolled back or rolled forward. The labeller
   reads the [deploy record](deploy.md#deploy-record) of the run's host: the last deploy with
-  result `ok` that ended between the alert and 2 minutes after the resolve (the record is
-  written after `ps`, a moment after the new containers run) and changed or removed a service.
+  result `ok` whose `docker compose up` returned between the alert and 2 minutes after the resolve
+  and that changed or removed a service. The record is written only after the health wait of the
+  deploy but carries the time from before it, so the labeller asks for the records known when it
+  labels, not for those known at the resolve.
   Its services are the targets, so a hypothesis on `web` matches a deploy that changed `web`;
   when the host had no record before, the changes are unknown and the class alone matches. A
   deploy that changed no service fixed nothing and is passed over. The reconciler comes first,

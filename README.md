@@ -149,7 +149,9 @@ The commands below work the same in a Linux or macOS shell and in PowerShell.
 
 To watch a service of your own, add it under `services` of the manifest (see the
 [manifest reference](docs/manifest.md#service)): `aye check` refuses it until it has a
-description, a metric, an alert with a runbook, a log source and a status mark.
+description, a metric, an alert with a runbook, a log source and a status mark. List its compose
+file under the host's `compose`, and `aye check` also refuses every container in it that has no
+entry and no written reason for having none.
 
 ## Install a release
 
@@ -165,7 +167,7 @@ aye --version
 
 ```yaml
 version: 1
-ayeops: ">=0.5,<0.6"
+ayeops: ">=0.6,<0.7"
 project: acme
 ```
 
@@ -230,8 +232,8 @@ Ports bind to `127.0.0.1` unless the manifest exposes them on an explicit addres
 
 | Module | Status | What it runs |
 |---|---|---|
-| `metrics` | stable | VictoriaMetrics single-node and vmagent; `role: agent` ships to a central host over remote_write; `backup: true` archives a snapshot of the store every day and opens the newest archive in a scratch VictoriaMetrics every week to prove it restores; a store budget (disk, active series) with a forecast of the size at full retention, and a drop list for high-cardinality series; `ingest_auth` puts vmauth with write-only tokens per role in front of the store, and `mirror` ships to a second store through its own queue |
-| `logs` | stable | Loki and Alloy; Alloy ships the containers of the compose projects declared for its host, optionally journald, to a central Loki |
+| `metrics` | stable | VictoriaMetrics single-node and vmagent; `role: agent` ships to a central host over remote_write; `backup: true` archives a snapshot of the store every day and opens the newest archive in a scratch VictoriaMetrics every week to prove it restores; a store budget (disk, active series) with a forecast of the size at full retention, and a drop list for high-cardinality series; `ingest_auth` puts vmauth in front of the store, with a write token per agent host that forces its own `host` label and one for reports, and `mirror` ships to a second store through its own queue |
+| `logs` | stable | Loki and Alloy; Alloy ships the containers of the compose projects declared for its host, optionally journald, to a central Loki; `ingest_auth` puts vmauth in front of it with a push token and a query token |
 | `node` | stable | node-exporter, plus textfile collectors for laptop battery capacity, status and AC, and for a pending reboot, and the record `aye deploy` leaves of each deploy, drawn as annotations on the Hosts dashboard; `host-down` leaves out a host the manifest marks [`volatile`](docs/manifest.md#volatile-hosts-and-maintenance-windows), which warns only after a day away, and a host's declared maintenance windows hold its alerts back |
 | `containers` | stable | cAdvisor |
 | `smart` | stable | smartctl_exporter: SMART health, bad sectors, NVMe wear, drive temperature |
@@ -258,12 +260,12 @@ Ports bind to `127.0.0.1` unless the manifest exposes them on an explicit addres
 | `grafana` | stable | Grafana with the datasource, dashboards and alert rules of the enabled modules, fleet Health, Services and Reliability dashboards in English or Ukrainian, your own dashboards and datasources, a Telegram, Slack or email contact point, a Viewer token in a volume for agents that read alerts, and on request an [alert drill](docs/modules.md#alert-drill) through the real contact point with an alert when no notification was delivered for a drill period |
 | `ingress` | stable | Traefik with human HTTPS names for internal services over a private network, wildcard certificate via Cloudflare DNS-01; `aye dns` writes the A records |
 | `auth` | stable | oauth2-proxy: Google or OIDC sign-in in front of every ingress route without a login of its own, an email allowlist, and Grafana's own OAuth with the same client |
-| `secrets` | stable | a self-hosted secrets manager (Infisical by default) with its own PostgreSQL, Valkey and a daily dump, or no server with `provider: sops`: a SOPS file per host in git, encrypted with age; `aye secrets pull` writes a host's `.env` from it at deploy time; `set`, `ask`, `gen` and `run` store and use single keys without printing them |
+| `secrets` | stable | a self-hosted secrets manager (Infisical by default) with its own PostgreSQL, Valkey and a daily dump, or no server with `provider: sops`: a SOPS file per host in git, encrypted with age; with Infisical each host reads only its own project; `aye secrets pull` writes a host's `.env` from it at deploy time; `set`, `ask`, `gen` and `run` store and use single keys without printing them |
 | `errors` | stable | self-hosted error tracking for the Sentry SDKs (GlitchTip by default) with its own PostgreSQL, Valkey and a daily dump; the UI behind the sign-in, ingest over the private network |
 | `mcp` | preview | optional: an MCP hub, agentgateway by default, with read-only tools from Grafana, VictoriaMetrics, S3 stores, the service catalog, its runbooks and the recent deploys of each host, other MCP servers and OpenAPI specs, reached over ssh on the host's loopback port; tools that write are denied unless allowed one by one |
-| `objectstore` | preview | the store for the off-site copies of other hosts: Garage (S3, one bucket with a quota) or an append-only restic REST server whose clients cannot delete their copies |
+| `objectstore` | preview | the store for the off-site copies of other hosts: Garage (S3, one bucket with a quota and one key for every client) or an append-only restic REST server whose clients cannot delete their copies |
 | `backups` | preview | the metrics contract of every dump job, the host's own and the built-in dumps of `secrets`, `errors` and the `metrics` store: a wrapper writes start, end, success, size and duration of every run, alerts fire on a failed run and on a missing one with the threshold taken from the job's cron schedule, a job with a `command` becomes a systemd timer that `aye deploy` installs, a job that names a PostgreSQL datasource of Grafana gets its `pg_dump` written by the kit, and a service's [`data`](docs/manifest.md#data) declares the `rpo`, `rto` and copies its dump must meet, which `aye check` holds the jobs to |
-| `offsite` | preview | restic copies of a host's newest backup file to an objectstore on another host or any restic repository, with retention (on the store when it is append-only), a weekly restore test and an optional restore drill that restores the copy into a throwaway PostgreSQL on the store and checks it |
+| `offsite` | preview | restic copies of the newest dump of every backup job to an objectstore on another host or any restic repository, with retention (on the store when it is append-only), a weekly restore test and an optional restore drill that restores the copy into a throwaway PostgreSQL on the store and checks it |
 | `portal` | stable | two static pages generated from the manifest: where things run, and how to reach each service and where its secrets live, with product icons and live status, latency and resources read in the browser through a read-only metrics proxy; anything not described shows red |
 
 Details: [docs/modules.md](docs/modules.md).

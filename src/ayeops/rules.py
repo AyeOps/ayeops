@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import re
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ayeops import sopsfile
@@ -16,15 +18,27 @@ from ayeops.autopilot import autopilot_problems, autopilot_warnings
 from ayeops.backups import backups_problems, metrics_backup_problems, metrics_backup_warnings
 from ayeops.baseline import DASHBOARD_UID as BASELINE_UID
 from ayeops.baseline import dashboard as baseline_dashboard
-from ayeops.baseline import is_baseline, rule_names, spec_problems
+from ayeops.baseline import (
+    is_baseline,
+    retention_problems,
+    retention_warnings,
+    rule_names,
+    spec_problems,
+)
 from ayeops.checks import (
+    Check,
     check_alerts,
     check_problems,
     service_alerts,
     service_checks,
     sql_baseline,
 )
-from ayeops.datastores import datastore_problems, datastore_warnings
+from ayeops.datastores import (
+    datastore_problems,
+    datastore_warnings,
+    offsite_source_problems,
+    offsite_source_warnings,
+)
 from ayeops.downtime import downtime_problems
 from ayeops.drill import ALERT as DRILL_ALERT
 from ayeops.drill import drill_problems, grafana_place, spec_of
@@ -37,7 +51,14 @@ from ayeops.incidents import incidents_problems
 from ayeops.links import link_problems
 from ayeops.local_modules import load_local_modules, with_local_modules
 from ayeops.logins import credential_keys, host_logins, registry_problems, registry_warnings
-from ayeops.logs import LOKI_DATASOURCE_UID, loki_url, push_problems
+from ayeops.logs import (
+    LOKI_DATASOURCE_UID,
+    compose_project,
+    logs_auth_problems,
+    logs_auth_warnings,
+    loki_url,
+    push_problems,
+)
 from ayeops.manifest import (
     Manifest,
     schema_errors,
@@ -47,24 +68,29 @@ from ayeops.manifest import (
 )
 from ayeops.mcp import mcp_problems
 from ayeops.metricstore import (
+    RETENTION,
     Reader,
     budget_problems,
     drop_problems,
     ingest_problems,
     ingest_warnings,
+    interval_problems,
+    query_problems,
+    retention_seconds,
 )
-from ayeops.offsite import objectstore_problems, offsite_problems
+from ayeops.offsite import objectstore_problems, offsite_problems, shared_key_warnings
 from ayeops.portal.brand import brand_problems
 from ayeops.portal.graph import reference_findings
 from ayeops.portal.icons import known_icons, resolve
 from ayeops.promql import filtering_comparisons, may_be_empty
-from ayeops.registry import Module, all_alerts
+from ayeops.registry import Module, all_alerts, load_modules
 from ayeops.render import (
     AUTH_ROUTE,
     DATASOURCE_UID,
     METRICS_PORT,
     SERVICE_SILENCE,
     SLACK_WEBHOOK_ENV,
+    SSO,
     FleetRender,
     all_baseline_sources,
     applied_alerts,
@@ -72,25 +98,40 @@ from ayeops.render import (
     compose_entries,
     compose_file_services,
     grafana_host,
+    grafana_queries,
+    host_settings,
     host_units,
+    ingress_name,
+    ingress_names,
     module_rules,
     module_silence,
     project_dashboard_files,
+    route_middlewares,
+    route_service,
     service_owners,
 )
 from ayeops.replication import replication_alerts, replication_problems
 from ayeops.sentinel import sentinel_problems
 from ayeops.status import reporter_problems, status_problems
-from ayeops.strict import StrictValidator
+from ayeops.strict import StrictValidator, load_yaml
 from ayeops.texthygiene import manifest_problems
 from ayeops.unused import unused_problems
-from ayeops.waivers import reason_of, today_in, waiver_errors, waiver_warnings
+from ayeops.waivers import (
+    CATALOGUED_RULE,
+    reason_of,
+    today_in,
+    waiver_errors,
+    waiver_warnings,
+)
 from ayeops.yamlkeys import StrictYAMLError, read_strict
 
 SIZE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)([kmg])$")
 SIZE_FACTORS = {"k": 1024, "m": 1024**2, "g": 1024**3}
 MEMORY_BUDGET_PCT = 85
 TODO = re.compile(r"^todo\b", re.IGNORECASE)
+MANIFEST_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
+GRAFANA_METRICS = "/metrics"
+TWILIO_PATHS = ("/api/v2/twilio/call", "/api/v2/twilio/call/status")
 
 
 @dataclass(frozen=True, order=True)
@@ -521,6 +562,7 @@ def check_metrics_store(
 ) -> list[Finding]:
     findings = [Finding(*problem) for problem in budget_problems(manifest)]
     findings += [Finding(*problem) for problem in ingest_problems(manifest)]
+    findings += [Finding(*problem) for problem in interval_problems(manifest)]
     drops = [
         (host, list(settings["metrics"]["drop"]))
         for host in sorted(manifest.hosts)
@@ -547,7 +589,165 @@ def alert_names(alert: dict[str, Any]) -> list[str]:
     return rule_names(name, name, alert["baseline"]) if is_baseline(alert) else [name]
 
 
-def check_baselines(manifest: Manifest, modules: dict[str, Module]) -> list[Finding]:
+def compose_includes(data: Any) -> list[str]:
+    entries = data.get("include") if isinstance(data, dict) else None
+    paths: list[str] = []
+    for entry in entries or []:
+        path = entry.get("path") if isinstance(entry, dict) else entry
+        paths += [str(item) for item in (path if isinstance(path, list) else [path])]
+    return paths
+
+
+def include_problem(
+    manifest: Manifest,
+    compose: str,
+    project: str,
+    included: str,
+    listed: set[str],
+    others: set[str],
+) -> str:
+    target = (manifest.base_dir / compose).parent / included
+    if not target.is_file():
+        return (
+            f"{compose} includes {included}, which is no file aye can read, so its services stay"
+            " unseen: include a local copy and list that under compose"
+        )
+    file = Path(os.path.normpath(Path(compose).parent / included)).as_posix()
+    if others:
+        return (
+            f"{compose} includes {included}, which the project {', '.join(sorted(others))} includes"
+            " too, but one catalog entry or reason covers one container only: give the project"
+            f" {project} its own copy of {file} with its own service names, such as"
+            " <project>-<service>, include that copy instead and list it under compose, as"
+            f" {{file: <copy>, name: {project}}}"
+        )
+    if listed:
+        return (
+            f"{compose} includes {included}, whose services run in the project {project}, but"
+            f" compose lists it with the project {', '.join(sorted(listed))}: list it as"
+            f" {{file: {file}, name: {project}}}"
+        )
+    return (
+        f"{compose} includes {included}, whose services aye does not see: list it under compose"
+        f" too, as {{file: {file}, name: {project}}}"
+    )
+
+
+def check_includes(manifest: Manifest) -> list[Finding]:
+    findings = []
+    for host in sorted(manifest.hosts):
+        entries = compose_entries(manifest.hosts[host])
+        listed: dict[Path, set[str]] = {}
+        for compose, project_name in entries:
+            projects = listed.setdefault((manifest.base_dir / compose).resolve(), set())
+            projects.add(compose_project(manifest, compose, project_name))
+        includes = []
+        includers: dict[Path, set[str]] = {}
+        for compose, project_name in entries:
+            path = manifest.base_dir / compose
+            if not path.is_file():
+                continue
+            project = compose_project(manifest, compose, project_name)
+            for included in compose_includes(load_yaml(path.read_text(encoding="utf-8"))):
+                target = (path.parent / included).resolve()
+                includes.append((compose, project, included, target))
+                includers.setdefault(target, set()).add(project)
+        for compose, project, included, target in includes:
+            found = listed.get(target, set())
+            if project in found:
+                continue
+            others = includers[target] - {project}
+            message = include_problem(manifest, compose, project, included, found, others)
+            findings.append(Finding(f"hosts.{host}.compose", "compose-include", message))
+    return findings
+
+
+def catalogue_fix(manifest: Manifest, host: str, name: str) -> str:
+    if name in manifest.services:
+        other = manifest.services[name].get("host")
+        return f"services.{name} says host: {other}, so correct that or give this one its own name"
+    if not MANIFEST_NAME.fullmatch(name):
+        return (
+            "rename it to lower case letters, digits and dashes and describe it under services"
+            f" with host: {host}"
+        )
+    return f"describe it as services.{name} with host: {host}"
+
+
+def twin_fix(manifest: Manifest, files: list[str]) -> str:
+    if len(files) == 1:
+        return "rename the compose service"
+    if len({(manifest.base_dir / file).resolve() for file in files}) == 1:
+        return f"give each project its own copy of {files[0]} and rename the service in the copies"
+    return (
+        "if these files are one project (a base file and its override), list them with one project"
+        " name, as {file: <override>, name: <project>}; otherwise rename the compose service"
+    )
+
+
+def shared_names(
+    manifest: Manifest, host: str, modules: dict[str, Module], renders: FleetRender
+) -> dict[str, tuple[list[str], str]]:
+    projects: dict[str, dict[str, str]] = {}
+    for compose, project_name in compose_entries(manifest.hosts[host]):
+        path = manifest.base_dir / compose
+        if path.is_file():
+            data = load_yaml(path.read_text(encoding="utf-8")) or {}
+            project = compose_project(manifest, compose, project_name)
+            for name in data.get("services") or {}:
+                projects.setdefault(name, {})[project] = compose
+    owners = service_owners(manifest, host, modules, renders)
+    shared = {}
+    for name, files in projects.items():
+        places = [f"{file} (project {project})" for project, file in sorted(files.items())]
+        if name in owners:
+            places.append(f"the module {owners[name]}")
+        if len(places) > 1:
+            shared[name] = (places, twin_fix(manifest, list(files.values())))
+    return shared
+
+
+def check_catalogued(
+    manifest: Manifest, modules: dict[str, Module], renders: FleetRender
+) -> list[Finding]:
+    findings = []
+    for host in sorted(manifest.hosts):
+        waived = manifest.hosts[host].get("uncatalogued") or {}
+        shared = shared_names(manifest, host, modules, renders)
+        for name, (places, fix) in sorted(shared.items()):
+            message = (
+                f"{name} runs on {host} as a service of {' and of '.join(places)}, but one catalog"
+                f" entry or reason covers one container only: {fix} so that each has its own name,"
+                " such as <project>-<service>, and give that name its own entry or reason; a"
+                f" network alias keeps {name} reachable inside its stack"
+            )
+            findings.append(Finding(f"hosts.{host}.compose", CATALOGUED_RULE, message))
+        missing = {
+            name: service["x-aye-compose"]
+            for name, service in compose_file_services(manifest, host).items()
+            if name not in shared and manifest.services.get(name, {}).get("host") != host
+        }
+        for name, compose in sorted(missing.items()):
+            if filled(reason_of(waived.get(name))):
+                continue
+            message = (
+                f"{name} of {compose} runs on {host} without a catalog entry, so nothing watches"
+                f" it: {catalogue_fix(manifest, host, name)}, or say why it needs none in"
+                f" hosts.{host}.uncatalogued.{name}"
+            )
+            findings.append(Finding(f"hosts.{host}.compose", CATALOGUED_RULE, message))
+        for name in sorted(set(waived) - set(missing) - set(shared)):
+            message = (
+                f"waives nothing: no compose file of {host} runs {name} without a catalog entry,"
+                " remove it"
+            )
+            findings.append(Finding(f"hosts.{host}.uncatalogued.{name}", CATALOGUED_RULE, message))
+    return findings
+
+
+def baseline_specs(
+    manifest: Manifest, modules: dict[str, Module]
+) -> list[tuple[str, dict[str, Any]]]:
     entries = [
         (f"modules.{name}.alerts.{index}.baseline", alert["baseline"])
         for name in sorted(manifest.enabled_modules() & set(modules))
@@ -564,7 +764,38 @@ def check_baselines(manifest: Manifest, modules: dict[str, Module]) -> list[Find
         spec = sql_baseline(check)
         if spec is not None:
             entries.append((f"{check.path}.alert.baseline", spec))
-    return [Finding(*problem) for path, spec in entries for problem in spec_problems(path, spec)]
+    return entries
+
+
+def baseline_store(manifest: Manifest) -> tuple[str, int] | None:
+    place = grafana_place(manifest)
+    if place is None:
+        return None
+    host = place[0]
+    metrics = host_settings(manifest, host, load_modules()).get("metrics") or {}
+    retention = str(metrics.get("retention"))
+    if metrics.get("role") != "server" or not RETENTION.fullmatch(retention):
+        return None
+    store = f"hosts.{host}.modules.metrics.retention ({retention})"
+    return store, retention_seconds(retention)
+
+
+def check_baselines(manifest: Manifest, modules: dict[str, Module]) -> list[Finding]:
+    specs = baseline_specs(manifest, modules)
+    problems = [problem for path, spec in specs for problem in spec_problems(path, spec)]
+    store = baseline_store(manifest) if specs else None
+    if store is not None:
+        for path, spec in specs:
+            problems += retention_problems(path, spec, *store)
+    return [Finding(*problem) for problem in problems]
+
+
+def baseline_warnings(manifest: Manifest, modules: dict[str, Module]) -> list[tuple[str, str, str]]:
+    specs = baseline_specs(manifest, modules)
+    store = baseline_store(manifest) if specs else None
+    if store is None:
+        return []
+    return [problem for path, spec in specs for problem in retention_warnings(path, spec, *store)]
 
 
 def check_services(
@@ -677,15 +908,19 @@ def check_ingress(
                 findings.append(
                     Finding(where, "ingress-route", f"{service} does not listen on {port}")
                 )
-        probed = {url.rstrip("/") for url in (settings.get("probes") or {}).get("http") or []}
-        urls = [route_url(route, domain) for route in sorted(ingress["routes"])]
-        if not probed & set(urls):
+        probed = {
+            ingress_name(url)
+            for url in (settings.get("probes") or {}).get("http") or []
+            if url.startswith("https://")
+        }
+        routes = sorted(ingress["routes"])
+        if not probed & {f"{route}.{domain}" for route in routes}:
             findings.append(
                 Finding(
                     path,
                     "ingress-probe",
                     f"probe a route from {host} so tls-expiring watches the certificate,"
-                    f" e.g. probes.http: [{urls[0]}]",
+                    f" e.g. probes.http: [{route_url(routes[0], domain)}]",
                 )
             )
     for name, hosts in sorted(names.items()):
@@ -693,6 +928,65 @@ def check_ingress(
             findings.append(
                 Finding("hosts", "ingress-unique", f"{name} is routed on {', '.join(hosts)}")
             )
+    return findings
+
+
+def check_plain_probes(manifest: Manifest, renders: FleetRender) -> list[Finding]:
+    names = ingress_names(manifest)
+    return [
+        Finding(
+            f"hosts.{host}.modules.probes.http",
+            "ingress-probe",
+            f"{url} gets the redirect of the ingress to HTTPS and never reaches the service,"
+            f" probe https://{ingress_name(url)}{urlsplit(url).path}",
+        )
+        for host in sorted(manifest.hosts)
+        for url in (renders.settings(host).get("probes") or {}).get("http") or []
+        if urlsplit(url).scheme == "http" and ingress_name(url) in names
+    ]
+
+
+def gated_routes(manifest: Manifest, renders: FleetRender) -> dict[str, tuple[str, str, bool]]:
+    found = {}
+    for host in sorted(manifest.hosts):
+        settings = renders.settings(host)
+        ingress = settings.get("ingress") or {}
+        twilio = bool((settings.get("oncall") or {}).get("twilio"))
+        for route, used in route_middlewares(settings).items():
+            target = str(ingress["routes"][route])
+            if SSO in used or ("auth" in settings and route_service(target) == "grafana"):
+                found[f"{route}.{ingress['domain']}"] = (host, target, twilio)
+    return found
+
+
+def signed_in_part(check: Check, service: str, twilio: bool) -> str | None:
+    path = urlsplit(check.target).path
+    if service == "grafana":
+        return GRAFANA_METRICS if path.startswith(GRAFANA_METRICS) else None
+    posted = check.spec.get("method") == "POST"
+    callback = twilio and service == "goalert" and posted and path in TWILIO_PATHS
+    return None if callback else ""
+
+
+def check_gated_checks(manifest: Manifest, renders: FleetRender) -> list[Finding]:
+    gated = gated_routes(manifest, renders)
+    findings = []
+    for check in service_checks(manifest):
+        name = ingress_name(check.target) if check.type == "http" else ""
+        if name not in gated:
+            continue
+        host, target, twilio = gated[name]
+        part = signed_in_part(check, route_service(target), twilio)
+        if part is None:
+            continue
+        findings.append(
+            Finding(
+                check.path,
+                "check-route",
+                f"{name}{part} is behind the sign-in, which answers in place of the service: check"
+                f" {target} from {host}, with type tcp or as http://{target}{part}",
+            )
+        )
     return findings
 
 
@@ -1061,10 +1355,41 @@ def check_oncall(manifest: Manifest) -> list[Finding]:
                     "so a stopped on-call path never means silence",
                 )
             )
-        person = settings.get("person") or {}
-        if settings.get("twilio") and not person.get("phone"):
+        steps = settings.get("escalation")
+        if steps and not any("notify" in step for step in steps):
+            findings.append(
+                Finding(
+                    f"{path}.escalation",
+                    "oncall-person",
+                    "no step has notify: person, so GoAlert would page nobody",
+                )
+            )
+        if not settings.get("twilio"):
+            continue
+        if not (settings.get("person") or {}).get("phone"):
             findings.append(Finding(f"{path}.person", "oncall-phone", "twilio needs person.phone"))
+            continue
+        address = private_route(manifest, host, str(settings["url"]))
+        if address is not None:
+            findings.append(
+                Finding(
+                    f"{path}.twilio",
+                    "oncall-twilio",
+                    f"Twilio fetches every call from {settings['url']}, and the ingress address "
+                    f"{address} is not reachable from the internet: the voice call could never "
+                    "be verified or delivered",
+                )
+            )
     return findings
+
+
+def private_route(manifest: Manifest, host: str, url: str) -> str | None:
+    ingress = manifest.host_modules(host).get("ingress") or {}
+    names = {f"{name}.{ingress.get('domain')}" for name in ingress.get("routes") or {}}
+    address = str(manifest.hosts[host].get("address", ""))
+    if urlsplit(url).hostname not in names or not is_ipv4(address):
+        return None
+    return None if ipaddress.IPv4Address(address).is_global else address
 
 
 def known_zone(name: str) -> bool:
@@ -1181,26 +1506,26 @@ def unused_warnings(manifest: Manifest, modules: dict[str, Module]) -> list[tupl
         return problems
     known = with_local_modules(manifest, modules)
     problems += registry_warnings(manifest, FleetRender(manifest, known).compose)
-    return problems + unused_problems(manifest, known) + sops_warnings(manifest, known)
+    problems += unused_problems(manifest, known) + sops_warnings(manifest, known)
+    return problems + baseline_warnings(manifest, known)
 
 
 def check_warnings(
     manifest: Manifest, today: date | None = None, modules: dict[str, Module] | None = None
 ) -> list[Finding]:
-    if version_problems(manifest.raw) or schema_errors(manifest.raw):
+    if blocking_findings(manifest, modules or load_modules()):
         return []
     day = today or today_in(manifest.timezone)
     problems = waiver_warnings(manifest, day) + datastore_warnings(manifest, compose_file_services)
     problems += metrics_backup_warnings(manifest) + ingest_warnings(manifest)
-    problems += autopilot_warnings(manifest)
+    problems += logs_auth_warnings(manifest) + autopilot_warnings(manifest)
+    problems += shared_key_warnings(manifest) + offsite_source_warnings(manifest)
     if modules is not None:
         problems += unused_warnings(manifest, modules)
     return sorted(Finding(*problem, severity="warning") for problem in problems)
 
 
-def check_manifest(
-    manifest: Manifest, modules: dict[str, Module], today: date | None = None
-) -> list[Finding]:
+def blocking_findings(manifest: Manifest, modules: dict[str, Module]) -> list[Finding]:
     pinned = [Finding(*problem) for problem in version_problems(manifest.raw)]
     if pinned:
         return pinned
@@ -1212,14 +1537,24 @@ def check_manifest(
     findings += check_compose_yaml(manifest)
     if findings:
         return sorted(findings)
+    return sorted(check_modules(manifest, with_local_modules(manifest, modules)))
+
+
+def check_manifest(
+    manifest: Manifest, modules: dict[str, Module], today: date | None = None
+) -> list[Finding]:
+    findings = blocking_findings(manifest, modules)
+    if findings:
+        return findings
     modules = with_local_modules(manifest, modules)
     renders = FleetRender(manifest, modules)
-    findings = check_modules(manifest, modules, renders)
-    if findings:
-        return sorted(findings)
     findings += check_hosts(manifest, modules, renders)
     findings += check_services(manifest, modules, renders)
+    findings += check_catalogued(manifest, modules, renders)
+    findings += check_includes(manifest)
     findings += check_ingress(manifest, modules, renders)
+    findings += check_plain_probes(manifest, renders)
+    findings += check_gated_checks(manifest, renders)
     findings += check_portal(manifest, modules, renders)
     findings += check_grafana(manifest, modules, renders)
     findings += check_grafana_reader(manifest, modules, renders)
@@ -1236,6 +1571,7 @@ def check_manifest(
     findings += [Finding(*problem) for problem in incidents_problems(manifest)]
     findings += [Finding(*problem) for problem in brand_problems(manifest)]
     findings += [Finding(*problem) for problem in push_problems(manifest)]
+    findings += [Finding(*problem) for problem in logs_auth_problems(manifest)]
     findings += [Finding(*problem) for problem in check_problems(manifest)]
     findings += [Finding(*problem) for problem in downtime_problems(manifest)]
     findings += [Finding(*problem) for problem in offsite_problems(manifest)]
@@ -1243,6 +1579,7 @@ def check_manifest(
     findings += [Finding(*problem) for problem in metrics_backup_problems(manifest)]
     findings += [Finding(*problem) for problem in objectstore_problems(manifest)]
     findings += [Finding(*problem) for problem in datastore_problems(manifest)]
+    findings += [Finding(*problem) for problem in offsite_source_problems(manifest)]
     findings += [Finding(*problem) for problem in replication_problems(manifest)]
     findings += [Finding(*problem) for problem in mcp_problems(manifest)]
     findings += [Finding(*problem) for problem in registry_problems(manifest, renders.compose)]
@@ -1259,4 +1596,7 @@ def check_manifest(
     findings += check_duties(manifest, today)
     if not manifest.runbook_base_url and (manifest.services or manifest.enabled_modules()):
         findings.append(Finding("runbook_base_url", "alert-runbook", "runbook_base_url is not set"))
+    if not findings and grafana_host(manifest, modules) is not None:
+        queries = grafana_queries(manifest, modules)
+        findings += [Finding(*problem) for problem in query_problems(queries)]
     return sorted(findings)

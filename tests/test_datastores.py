@@ -7,25 +7,33 @@ from typing import Any
 import pytest
 import yaml
 
-from ayeops.backups import backups_context
+from ayeops.backups import Job, backups_context
 from ayeops.datastores import (
     Copy,
     apart,
+    claimed_jobs,
     copies_of,
     datastore_problems,
     datastore_warnings,
     duration_seconds,
     is_database,
     job_rpos,
+    merged_modules,
     offsite_age,
+    offsite_copy,
+    offsite_lag,
     offsite_max_age,
+    offsite_source_problems,
+    offsite_source_warnings,
+    offsite_sources,
+    resolve_copies,
     spoken,
 )
 from ayeops.manifest import Manifest
 from ayeops.registry import MODULES_DIR, Module
 from ayeops.render import compose_file_services, host_compose
 from ayeops.rules import Finding, check_warnings
-from tests.conftest import manifest_from, rules_hit
+from tests.conftest import manifest_from, rules_hit, warnings_hit
 
 URL = "s3:https://s3.eu-central-003.backblazeb2.com/acme-backups/edge"
 HOUR = 3600
@@ -101,7 +109,7 @@ def test_the_example_declares_its_database_and_passes(data: dict[str, Any]) -> N
     assert declared(data) == {
         "engine": "postgres",
         "backup": "acme-db",
-        "rpo": "26h",
+        "rpo": "27h",
         "rto": "4h",
         "copies": ["host", "offsite"],
     }
@@ -153,6 +161,14 @@ def test_a_host_without_the_backups_module_has_no_job_to_name(data: dict[str, An
     )
 
 
+def test_the_jobs_a_host_runs_are_listed_for_an_unknown_one(data: dict[str, Any]) -> None:
+    second_job(data)
+    declared(data)["backup"] = "nightly"
+    assert messages(data, "data-backup") == [
+        "no backups job nightly on edge; its jobs: acme-db, shop"
+    ]
+
+
 def test_a_built_in_dump_counts_as_a_job(data: dict[str, Any]) -> None:
     edge(data)["backups"] = {}
     declared(data)["backup"] = "secrets"
@@ -164,14 +180,14 @@ def test_a_built_in_dump_counts_as_a_job(data: dict[str, Any]) -> None:
 def test_a_dump_older_than_the_rpo_before_it_counts_as_missing_fails(
     data: dict[str, Any],
 ) -> None:
-    edge(data)["backups"]["jobs"]["acme-db"]["grace"] = "2h"
+    edge(data)["backups"]["jobs"]["acme-db"]["grace"] = "3h"
     assert rules_hit(data) == {"backup-rpo"}
     assert problems(data) == [
         (
             "services.acme-db.data.rpo",
             "backup-rpo",
-            "the job acme-db counts as missing only after 27h (the longest gap between its"
-            " runs plus grace), longer than the rpo 26h: run it more often or shorten its grace",
+            "the job acme-db counts as missing only after 28h (the longest gap between its"
+            " runs plus grace), longer than the rpo 27h: run it more often or shorten its grace",
         )
     ]
 
@@ -181,15 +197,20 @@ def test_a_daily_off_site_copy_cannot_hold_an_rpo_under_a_day(data: dict[str, An
     assert messages(data, "backup-rpo") == [
         "the job acme-db counts as missing only after 26h (the longest gap between its runs"
         " plus grace), longer than the rpo 25h: run it more often or shorten its grace",
-        "the daily off-site copy of edge at 05:30 can be 26h old (the longest gap between two"
-        " copies plus retry_minutes), longer than the rpo 25h",
+        "the daily off-site copy of edge at 05:30 can be 27h old (the longest gap between two"
+        " copies plus retry_minutes, and 1h from the start of the dump to its copy), longer than"
+        " the rpo 25h",
     ]
 
 
 def test_an_age_equal_to_the_rpo_passes(data: dict[str, Any]) -> None:
     in_utc(data)
-    declared(data)["rpo"] = "25h"
+    declared(data)["rpo"] = "26h"
     assert problems(data) == []
+    declared(data)["rpo"] = "1559m"
+    assert len(messages(data, "backup-rpo")) == 1
+    declared(data)["rpo"] = "25h"
+    assert len(messages(data, "backup-rpo")) == 1
     declared(data)["rpo"] = "1499m"
     assert len(messages(data, "backup-rpo")) == 2
 
@@ -198,11 +219,12 @@ def test_the_retry_after_a_failed_copy_counts_towards_the_off_site_age(
     data: dict[str, Any],
 ) -> None:
     in_utc(data)
-    declared(data)["rpo"] = "25h"
+    declared(data)["rpo"] = "26h"
     edge(data)["offsite"]["retry_minutes"] = 61
     assert messages(data, "backup-rpo") == [
-        "the daily off-site copy of edge at 05:30 can be 1501m old (the longest gap between"
-        " two copies plus retry_minutes), longer than the rpo 25h"
+        "the daily off-site copy of edge at 05:30 can be 1561m old (the longest gap between"
+        " two copies plus retry_minutes, and 1h from the start of the dump to its copy), longer"
+        " than the rpo 26h"
     ]
 
 
@@ -224,6 +246,15 @@ def test_without_an_rpo_nothing_is_measured_against_it(data: dict[str, Any]) -> 
 def test_a_schedule_that_does_not_parse_is_left_to_backup_schedule(data: dict[str, Any]) -> None:
     edge(data)["backups"]["jobs"]["acme-db"]["schedule"] = "60 4 * * *"
     assert rules_hit(data) == {"backup-schedule"}
+    in_utc(data)
+    declared(data)["rpo"] = "25h"
+    assert problems(data) == []
+    declared(data)["rpo"] = "24h"
+    assert messages(data, "backup-rpo") == [
+        "the daily off-site copy of edge at 05:30 can be 25h old (the longest gap between two"
+        " copies plus retry_minutes, and 0h from the start of the dump to its copy), longer than"
+        " the rpo 24h"
+    ]
 
 
 def test_the_off_site_age_is_the_longest_daily_gap_plus_one_retry() -> None:
@@ -241,20 +272,349 @@ def test_the_dump_must_land_where_offsite_copies_from(data: dict[str, Any]) -> N
         (
             "services.acme-db.data.copies",
             "backup-placement",
-            "offsite on edge copies from /var/backups/other, the job acme-db writes"
+            "offsite on edge copies /var/backups/other/*.dump, the job acme-db writes"
             " /var/backups/acme/acme-$(date -u +%Y%m%dT%H%MZ).dump: the off-site copy holds"
             " another file",
         )
     ]
 
 
-@pytest.mark.parametrize("output", ["/var/backups/other", "/var/backups/other/"])
-def test_a_job_writing_a_directory_matches_a_source_inside_it(
+def test_a_pattern_that_never_matches_the_dump_holds_another_file(data: dict[str, Any]) -> None:
+    edge(data)["offsite"]["source"] = "/var/backups/acme/shop-*.dump"
+    assert messages(data, "backup-placement") == [
+        "offsite on edge copies /var/backups/acme/shop-*.dump, the job acme-db writes"
+        " /var/backups/acme/acme-$(date -u +%Y%m%dT%H%MZ).dump: the off-site copy holds another"
+        " file"
+    ]
+
+
+SOURCE = "hosts.edge.modules.offsite.source"
+FIRST = "/var/backups/acme/acme-*.dump"
+SECOND = "/var/backups/acme/shop-*.gz"
+
+
+def second_job(data: dict[str, Any], folder: str = "/var/backups/acme") -> None:
+    edge(data)["backups"]["jobs"]["shop"] = {
+        "schedule": "0 5 * * 0",
+        "output": f"{folder}/shop-$(date -u +%Y%m%d).gz",
+        "command": "shop-dump",
+    }
+
+
+def second_service(data: dict[str, Any]) -> None:
+    twin = copy.deepcopy(db(data))
+    twin["data"]["backup"] = "shop"
+    del twin["data"]["rpo"]
+    data["services"]["shop-db"] = twin
+
+
+def sent(data: dict[str, Any]) -> list[dict[str, Any]]:
+    manifest = manifest_from(data)
+    return offsite_sources(manifest, "edge", merged_modules(manifest, "edge"))
+
+
+def test_two_services_cannot_share_the_one_file_a_single_pattern_copies(
+    data: dict[str, Any],
+) -> None:
+    second_job(data, "/var/backups/shop")
+    second_service(data)
+    edge(data)["offsite"]["source"] = "/var/backups/acme/*"
+    shared = (
+        "offsite on edge copies one file, the newest match of /var/backups/acme/*, for the jobs"
+        " acme-db, shop together: give every job its own entry in source, with a pattern only"
+        " its dumps match"
+    )
+    assert problems(data) == [
+        ("services.acme-db.data.copies", "backup-placement", shared),
+        (
+            "services.shop-db.data.copies",
+            "backup-placement",
+            "offsite on edge copies /var/backups/acme/*, the job shop writes"
+            " /var/backups/shop/shop-$(date -u +%Y%m%d).gz: the off-site copy holds another file",
+        ),
+    ]
+    second_job(data)
+    assert messages(data, "backup-placement") == [shared, shared]
+    for name in ("acme-db", "shop"):
+        job = edge(data)["backups"]["jobs"][name]
+        del job["output"], job["command"]
+    assert messages(data, "backup-placement") == [shared, shared]
+
+
+def test_the_dumps_of_an_undeclared_neighbour_can_hide_the_declared_one(
+    data: dict[str, Any],
+) -> None:
+    second_job(data)
+    assert problems(data) == []
+    edge(data)["offsite"]["source"] = "/var/backups/acme/*"
+    assert messages(data, "backup-placement") == [
+        "offsite on edge copies one file, the newest match of /var/backups/acme/*, for the jobs"
+        " acme-db, shop together: give every job its own entry in source, with a pattern only"
+        " its dumps match"
+    ]
+    edge(data)["offsite"]["source"] = {"acme-db": "/var/backups/acme/*"}
+    assert len(messages(data, "backup-placement")) == 1
+    edge(data)["offsite"]["source"] = {"acme-db": FIRST}
+    assert problems(data) == []
+
+
+def test_two_services_dumped_by_one_job_share_its_copy(data: dict[str, Any]) -> None:
+    data["services"]["acme-db-twin"] = copy.deepcopy(db(data))
+    assert problems(data) == []
+
+
+def test_a_source_per_job_copies_the_dumps_of_both_services(data: dict[str, Any]) -> None:
+    second_job(data)
+    second_service(data)
+    edge(data)["offsite"]["source"] = {
+        "acme-db": FIRST,
+        "shop": {"files": SECOND, "verify": "none"},
+    }
+    assert problems(data) == []
+    assert offsite_source_problems(manifest_from(data)) == []
+    assert "offsite-source" not in warnings_hit(data)
+    assert sent(data) == [
+        {
+            "backup": "acme-db",
+            "files": FIRST,
+            "lag": HOUR,
+            "min_bytes": 1,
+            "verify": "pg_dump",
+        },
+        {
+            "backup": "shop",
+            "files": SECOND,
+            "lag": 6 * 24 * HOUR + 1800,
+            "min_bytes": 1,
+            "verify": "none",
+        },
+    ]
+
+
+def test_the_smallest_size_of_a_job_goes_with_its_source_but_not_the_one_of_a_directory(
+    data: dict[str, Any],
+) -> None:
+    job = edge(data)["backups"]["jobs"]["acme-db"]
+    job["min_bytes"] = 1000
+    assert [item["min_bytes"] for item in sent(data)] == [1000]
+    job["output"] = "/var/backups/acme"
+    assert [item["min_bytes"] for item in sent(data)] == [1]
+
+
+def test_a_service_whose_job_has_no_source_has_no_off_site_copy(data: dict[str, Any]) -> None:
+    second_job(data)
+    edge(data)["offsite"]["source"] = {"shop": SECOND}
+    assert messages(data, "backup-placement") == [
+        "offsite on edge copies the dumps of shop and none of the job acme-db: add acme-db to its"
+        " source"
+    ]
+    edge(data)["offsite"]["source"] = {"shop": SECOND, "files": "/srv/*.tar"}
+    assert messages(data, "backup-placement") == [
+        "offsite on edge copies the dumps of files, shop and none of the job acme-db: add acme-db"
+        " to its source"
+    ]
+
+
+def test_a_service_that_keeps_its_dump_on_the_host_claims_no_off_site_copy(
+    data: dict[str, Any],
+) -> None:
+    second_job(data, "/var/backups/shop")
+    second_service(data)
+    data["services"]["shop-db"]["data"]["copies"] = ["host"]
+    assert problems(data) == []
+    manifest = manifest_from(data)
+    assert claimed_jobs(manifest, "edge") == {"acme-db"}
+    assert claimed_jobs(manifest, "central") == set()
+
+
+def test_a_single_pattern_takes_the_schedule_of_the_one_job_behind_it(
+    data: dict[str, Any],
+) -> None:
+    files = "/var/backups/acme/*.dump"
+    known = {
+        "backup": "acme-db",
+        "files": files,
+        "lag": HOUR,
+        "min_bytes": 1,
+        "verify": "pg_dump",
+    }
+    unknown = {**known, "backup": "", "lag": 24 * HOUR}
+    assert sent(data) == [known]
+    declaration = db(data).pop("data")
+    assert sent(data) == [known]
+    job = edge(data)["backups"]["jobs"]["acme-db"]
+    del job["output"], job["command"]
+    assert sent(data) == [unknown]
+    db(data)["data"] = declaration
+    assert sent(data) == [known]
+    edge(data)["offsite"]["source"] = {"acme-db": files}
+    assert sent(data) == [known]
+    job["schedule"] = "61 4 * * *"
+    assert sent(data) == [{**known, "lag": 24 * HOUR}]
+    del edge(data)["offsite"]
+    assert sent(data) == []
+
+
+def test_a_single_pattern_over_the_dumps_of_two_jobs_warns_and_names_no_job(
+    data: dict[str, Any],
+) -> None:
+    second_job(data)
+    del db(data)["data"]
+    edge(data)["offsite"]["source"] = "/var/backups/acme/*"
+    expected = (
+        SOURCE,
+        "offsite-source",
+        "the jobs acme-db, shop write dumps that match /var/backups/acme/*, and only the newest"
+        " of them is copied: give every job its own entry in source, with a pattern only its"
+        " dumps match",
+    )
+    assert offsite_source_warnings(manifest_from(data)) == [expected]
+    assert "offsite-source" in warnings_hit(data)
+    assert [item["backup"] for item in sent(data)] == [""]
+    edge(data)["offsite"]["source"] = {"acme-db": "/var/backups/acme/*"}
+    (found,) = offsite_source_warnings(manifest_from(data))
+    assert found == (f"{SOURCE}.acme-db", "offsite-source", expected[2])
+    edge(data)["offsite"]["source"] = {"acme-db": FIRST}
+    assert offsite_source_warnings(manifest_from(data)) == []
+    edge(data)["backups"]["jobs"]["files"] = {"schedule": "0 3 * * *"}
+    edge(data)["offsite"]["source"] = {"files": "/srv/*.tar", "shop": "/var/backups/acme/*"}
+    assert [path for path, _, _ in offsite_source_warnings(manifest_from(data))] == [
+        f"{SOURCE}.shop"
+    ]
+
+
+def test_a_shared_pattern_a_service_relies_on_is_an_error_and_not_also_a_warning(
+    data: dict[str, Any],
+) -> None:
+    second_job(data)
+    edge(data)["offsite"]["source"] = "/var/backups/acme/*"
+    assert rules_hit(data) == {"backup-placement"}
+    assert offsite_source_warnings(manifest_from(data)) == []
+
+
+def test_settings_outside_the_schema_are_left_to_module_settings(data: dict[str, Any]) -> None:
+    edge(data)["offsite"]["source"] = 5
+    assert rules_hit(data) == {"module-settings"}
+    assert offsite_source_warnings(manifest_from(data)) == []
+    edge(data)["offsite"]["source"] = FIRST
+    edge(data)["backups"]["jobs"] = ["acme-db"]
+    assert offsite_source_warnings(manifest_from(data)) == []
+
+
+def test_a_source_names_a_job_of_its_host(data: dict[str, Any]) -> None:
+    edge(data)["offsite"]["source"] = {"acme-db": FIRST, "nightly": "/var/backups/n/*.dump"}
+    assert rules_hit(data) == {"offsite-source"}
+    manifest = manifest_from(data)
+    assert offsite_source_problems(manifest) == [
+        (
+            f"{SOURCE}.nightly",
+            "offsite-source",
+            "no backups job nightly on edge; its jobs: acme-db",
+        )
+    ]
+    assert [item["lag"] for item in sent(data)] == [HOUR, 24 * HOUR]
+    second_job(data)
+    assert [message for _, _, message in offsite_source_problems(manifest_from(data))] == [
+        "no backups job nightly on edge; its jobs: acme-db, shop"
+    ]
+    del edge(data)["backups"]
+    assert [message for _, _, message in offsite_source_problems(manifest_from(data))] == [
+        "no backups job acme-db on edge; its jobs: none",
+        "no backups job nightly on edge; its jobs: none",
+    ]
+
+
+def test_the_patterns_of_two_jobs_must_not_match_one_file(data: dict[str, Any]) -> None:
+    second_job(data)
+    edge(data)["offsite"]["source"] = {"acme-db": FIRST, "shop": "/var/backups/acme/*-1.dump"}
+    assert offsite_source_problems(manifest_from(data)) == [
+        (
+            f"{SOURCE}.shop",
+            "offsite-source",
+            "/var/backups/acme/*-1.dump can match the dumps of acme-db too, copied from"
+            f" {FIRST}: give each job a pattern only its dumps match",
+        )
+    ]
+    edge(data)["offsite"]["source"]["shop"] = "/var/backups/shop/*-1.dump"
+    assert offsite_source_problems(manifest_from(data)) == []
+
+
+def test_the_age_of_a_dump_at_its_copy_follows_both_schedules() -> None:
+    offsite = {"schedule": "05:30", "timezone": "UTC", "settle_minutes": 15}
+    assert offsite_lag(offsite, Job("a", "15 5 * * *", "UTC")) == 900
+    assert offsite_lag(offsite, Job("a", "16 5 * * *", "UTC")) == 24 * HOUR + 840
+    assert offsite_lag({**offsite, "settle_minutes": 14}, Job("a", "16 5 * * *", "UTC")) == 840
+    assert offsite_lag(offsite, Job("a", "61 5 * * *", "UTC")) is None
+    assert offsite_lag({**offsite, "timezone": "Mars/Base"}, Job("a", "1 5 * * *", "UTC")) is None
+
+
+@pytest.mark.parametrize("output", ["/var/backups/other", "/var/backups/other/", "/srv/MAX/"])
+def test_a_job_writing_a_directory_has_only_one_file_of_it_off_site(
     data: dict[str, Any], output: str
 ) -> None:
+    folder = output.rstrip("/")
+    files = f"{folder}/*.dump"
     edge(data)["backups"]["jobs"]["acme-db"]["output"] = output
-    edge(data)["offsite"]["source"] = "/var/backups/other/*.dump"
-    assert problems(data) == []
+    edge(data)["offsite"]["source"] = files
+    message = (
+        f"the job acme-db writes the directory {folder} and offsite on edge copies one file of"
+        f" it, the newest match of {files}: write one file and set output to it, or declare one"
+        " job per dump"
+    )
+    placed = ("services.acme-db.data.copies", "backup-placement", message)
+    assert problems(data) == [placed]
+    assert offsite_source_warnings(manifest_from(data)) == []
+    edge(data)["offsite"]["source"] = {"acme-db": files}
+    assert problems(data) == [placed]
+    del db(data)["data"]
+    assert offsite_source_warnings(manifest_from(data)) == [
+        (f"{SOURCE}.acme-db", "offsite-source", message)
+    ]
+    edge(data)["offsite"]["source"] = files
+    assert offsite_source_warnings(manifest_from(data)) == [(SOURCE, "offsite-source", message)]
+    edge(data)["offsite"]["source"] = "/var/backups/elsewhere/*.dump"
+    assert message not in [text for _, _, text in offsite_source_warnings(manifest_from(data))]
+
+
+def test_a_file_of_another_job_in_a_written_directory_is_still_a_shared_pattern(
+    data: dict[str, Any],
+) -> None:
+    second_job(data)
+    edge(data)["backups"]["jobs"]["shop"]["output"] = "/var/backups/acme"
+    assert messages(data, "backup-placement") == [
+        "offsite on edge copies one file, the newest match of /var/backups/acme/*.dump, for the"
+        " jobs acme-db, shop together: give every job its own entry in source, with a pattern"
+        " only its dumps match"
+    ]
+
+
+def test_a_source_no_job_is_known_to_write_warns_that_a_dump_is_expected_every_day(
+    data: dict[str, Any],
+) -> None:
+    files = "/var/backups/acme/*.dump"
+    unknown = (
+        SOURCE,
+        "offsite-source",
+        f"aye cannot tell which job writes {files}, so offsite-stale expects a new file every 24"
+        " hours: for a rarer dump declare the job with its schedule in backups and name it in"
+        " source",
+    )
+    assert offsite_source_warnings(manifest_from(data)) == []
+    declaration = db(data).pop("data")
+    assert offsite_source_warnings(manifest_from(data)) == []
+    job = edge(data)["backups"]["jobs"]["acme-db"]
+    del job["output"], job["command"]
+    job["schedule"] = "0 3 * * 0"
+    assert offsite_source_warnings(manifest_from(data)) == [unknown]
+    assert "offsite-source" in warnings_hit(data)
+    edge(data)["offsite"]["source"] = {"acme-db": files}
+    assert offsite_source_warnings(manifest_from(data)) == []
+    assert [item["lag"] for item in sent(data)] == [6 * 24 * HOUR + 9000]
+    edge(data)["offsite"]["source"] = files
+    del edge(data)["backups"]
+    assert offsite_source_warnings(manifest_from(data)) == [unknown]
+    db(data)["data"] = declaration
+    assert offsite_source_warnings(manifest_from(data)) == []
 
 
 @pytest.mark.parametrize("output", ["/var/backups/$(hostname)/acme.dump", None])
@@ -392,10 +752,10 @@ def test_placement_is_held_only_against_critical_services(data: dict[str, Any]) 
 
 
 def test_two_copies_stand_apart_by_zone_or_by_leaving_the_fleet() -> None:
-    office = Copy("host", "edge", "office", None)
-    datacenter = Copy("offsite", "central", "datacenter", None)
-    unknown = Copy("offsite", "central", None, None)
-    outside = Copy("offsite", URL, None, None, True)
+    office = Copy("edge", "office", None)
+    datacenter = Copy("central", "datacenter", None)
+    unknown = Copy("central", None, None)
+    outside = Copy(URL, None, None, True)
     assert apart(office, datacenter)
     assert not apart(office, office)
     assert not apart(office, unknown)
@@ -403,6 +763,31 @@ def test_two_copies_stand_apart_by_zone_or_by_leaving_the_fleet() -> None:
     assert apart(office, outside)
     assert apart(outside, office)
     assert not apart(outside, outside)
+
+
+def copies(data: dict[str, Any]) -> list[Copy]:
+    manifest = manifest_from(data)
+    return resolve_copies(manifest, "edge", declared(data), merged_modules(manifest, "edge"))
+
+
+def test_a_copy_carries_the_place_it_stands_in(data: dict[str, Any]) -> None:
+    data["hosts"]["edge"]["provider"] = "example-cloud"
+    data["hosts"]["central"]["provider"] = "other-cloud"
+    here = Copy("edge", "office", "example-cloud")
+    assert copies(data) == [here, Copy("central", "datacenter", "other-cloud")]
+    drilled(data, 90)
+    assert copies(data) == [
+        here,
+        Copy("central", "datacenter", "other-cloud", append_only=True, drill_minutes=90),
+    ]
+    edge(data)["offsite"]["target"] = {"url": URL, "append_only": True}
+    assert copies(data) == [here, Copy(URL, None, None, outside=True, append_only=True)]
+    edge(data)["offsite"]["target"] = {"url": URL}
+    assert copies(data) == [here, Copy(URL, None, None, outside=True)]
+
+
+def test_an_off_site_copy_without_a_target_has_no_place(data: dict[str, Any]) -> None:
+    assert offsite_copy(manifest_from(data), {}, "acme-db") == Copy("", None, None)
 
 
 def drilled(data: dict[str, Any], max_minutes: int) -> None:
@@ -430,6 +815,10 @@ def test_a_drill_allowed_to_run_longer_than_the_rto_fails_backup_rto(
     ]
     edge(data)["offsite"]["restore_drill"]["max_minutes"] = 240
     assert problems(data) == []
+    edge(data)["offsite"]["restore_drill"].update(max_minutes=300, backup="acme-db")
+    assert len(messages(data, "backup-rto")) == 1
+    edge(data)["offsite"]["restore_drill"]["backup"] = "shop"
+    assert messages(data, "backup-rto") == []
 
 
 def test_without_a_drill_or_an_rto_the_rto_is_documentation(data: dict[str, Any]) -> None:
@@ -459,7 +848,7 @@ def test_reserved_services_and_services_without_data_are_not_checked(
 
 def test_the_rpo_of_a_job_is_the_tightest_its_services_declare(data: dict[str, Any]) -> None:
     manifest = manifest_from(data)
-    assert job_rpos(manifest, "edge") == {"acme-db": 26 * HOUR}
+    assert job_rpos(manifest, "edge") == {"acme-db": 27 * HOUR}
     assert job_rpos(manifest, "central") == {}
     twin = copy.deepcopy(db(data))
     twin["data"]["rpo"] = "30h"
@@ -473,11 +862,20 @@ def test_the_rpo_of_a_job_is_the_tightest_its_services_declare(data: dict[str, A
 def test_the_off_site_threshold_drops_to_a_shorter_rpo(data: dict[str, Any]) -> None:
     assert offsite_max_age(manifest_from(data), "edge") == 26 * HOUR
     assert offsite_max_age(manifest_from(data), "central") == 26 * HOUR
+    declared(data)["rpo"] = "26h"
+    assert offsite_max_age(manifest_from(data), "edge") == 25 * HOUR
+    declared(data)["rpo"] = "28h"
+    assert offsite_max_age(manifest_from(data), "edge") == 26 * HOUR
+    twin = copy.deepcopy(db(data))
+    twin["data"]["rpo"] = "20h"
+    data["services"]["acme-db-twin"] = twin
+    assert offsite_max_age(manifest_from(data), "edge") == 19 * HOUR
+    del data["services"]["acme-db-twin"]
+    edge(data)["backups"]["jobs"]["acme-db"]["schedule"] = "61 4 * * *"
     declared(data)["rpo"] = "25h"
     assert offsite_max_age(manifest_from(data), "edge") == 25 * HOUR
-    declared(data)["rpo"] = "27h"
-    assert offsite_max_age(manifest_from(data), "edge") == 26 * HOUR
-    declared(data)["rpo"] = "25h"
+    declared(data)["backup"] = "nightly"
+    assert offsite_max_age(manifest_from(data), "edge") == 25 * HOUR
     declared(data)["copies"] = ["host"]
     assert offsite_max_age(manifest_from(data), "edge") == 26 * HOUR
 
@@ -499,7 +897,7 @@ def test_the_rendered_agents_carry_the_thresholds(
 ) -> None:
     declared(data)["rpo"] = "25h"
     found = services(data, modules)
-    assert found["offsite"]["environment"]["AYE_OFFSITE_MAX_AGE_SECONDS"] == str(25 * HOUR)
+    assert found["offsite"]["environment"]["AYE_OFFSITE_MAX_AGE_SECONDS"] == str(24 * HOUR)
     assert found["backup-jobs"]["environment"]["AYE_BACKUP_JOBS"] == f"acme-db={25 * HOUR}"
     assert found["backup-jobs"]["environment"]["AYE_BACKUP_RPO"] == f"acme-db={25 * HOUR}"
 

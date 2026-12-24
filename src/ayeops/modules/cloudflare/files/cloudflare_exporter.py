@@ -10,6 +10,7 @@ import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -95,7 +96,9 @@ HELP = {
     "ayeops_cloudflare_free_limit": "The free limit of that resource",
     "ayeops_cloudflare_query_success": "1 when the last query of the dataset answered",
     "ayeops_cloudflare_dataset_available": "1 when the plan and token allow the dataset",
-    "ayeops_cloudflare_poll_timestamp_seconds": "When the last poll finished",
+    "ayeops_cloudflare_poll_timestamp_seconds": "When the last complete poll began,"
+    " or the exporter started",
+    "ayeops_cloudflare_poll_max_age_seconds": "Age of the last complete poll that counts as stale",
     "ayeops_cloudflare_graphql_queries_total": "GraphQL queries sent, the unit of the API budget",
     "ayeops_cloudflare_query_errors_total": "GraphQL queries that failed",
 }
@@ -113,6 +116,10 @@ class CloudflareError(Exception):
     @property
     def denied(self) -> bool:
         return self.code == "authz" or self.status in (401, 403)
+
+
+def reason(error: Exception) -> str:
+    return (str(error) or type(error).__name__)[:300]
 
 
 def labels(**pairs: str) -> Labels:
@@ -536,9 +543,14 @@ class Config:
     top_hosts: int = 20
     top_countries: int = 10
     limits: dict[str, float] = field(default_factory=lambda: dict(FREE_LIMITS))
+    refresh_seconds: int = 300
 
     def queries_per_poll(self) -> int:
         return len(self.zones) * 4 + len(self.accounts) * 5
+
+    @property
+    def max_age(self) -> int:
+        return 3 * self.refresh_seconds + 600
 
 
 def budget_per_5m(queries_per_poll: int, refresh_seconds: int) -> float:
@@ -560,6 +572,8 @@ def _open(request: urllib.request.Request) -> Any:
             return json.load(response)
     except urllib.error.HTTPError as error:
         raise CloudflareError(f"HTTP {error.code}", status=error.code) from None
+    except (OSError, HTTPException) as error:
+        raise CloudflareError(reason(error)) from error
 
 
 def graphql_error(answer: Any) -> CloudflareError | None:
@@ -614,7 +628,13 @@ class Client:
 
 
 class Exporter:
-    def __init__(self, config: Config, client: Client, log: Log = log_json):
+    def __init__(
+        self,
+        config: Config,
+        client: Client,
+        log: Log = log_json,
+        clock: Callable[[], float] = time.time,
+    ):
         self.config = config
         self.client = client
         self.log = log
@@ -622,6 +642,8 @@ class Exporter:
         self.samples: list[Sample] = []
         self.queries_total = 0
         self.errors_total: dict[str, int] = {}
+        self.clock = clock
+        self.polled = clock()
         self.lock = threading.Lock()
 
     def run(
@@ -636,7 +658,7 @@ class Exporter:
         key = labels(target=target, dataset=dataset)
         try:
             produced = parse(self.client.query(query, variables))
-        except (CloudflareError, OSError, ValueError, KeyError, TypeError, IndexError) as error:
+        except Exception as error:
             self.errors_total[dataset] = self.errors_total.get(dataset, 0) + 1
             denied = isinstance(error, CloudflareError) and error.denied
             self.log(
@@ -645,7 +667,7 @@ class Exporter:
                     "target": target,
                     "dataset": dataset,
                     "denied": denied,
-                    "error": str(error)[:300],
+                    "error": reason(error),
                 }
             )
             if denied:
@@ -666,8 +688,8 @@ class Exporter:
             key = labels(target=name, dataset="zone")
             try:
                 self.zones[name] = self.client.zone(name)
-            except (CloudflareError, OSError, ValueError, KeyError, TypeError) as error:
-                self.log({"event": "zone_lookup_failed", "zone": name, "error": str(error)[:300]})
+            except Exception as error:
+                self.log({"event": "zone_lookup_failed", "zone": name, "error": reason(error)})
                 out.append(("ayeops_cloudflare_query_success", key, 0))
                 continue
             out.append(("ayeops_cloudflare_query_success", key, 1))
@@ -789,7 +811,7 @@ class Exporter:
         )
 
     def refresh(self, now: datetime | None = None) -> None:
-        moment = now or datetime.now(UTC)
+        moment = now or datetime.fromtimestamp(self.clock(), UTC)
         began = time.monotonic()
         sent_before = self.client.sent
         out: list[Sample] = []
@@ -800,7 +822,6 @@ class Exporter:
         for account in self.config.accounts:
             self.collect_account(out, account, moment)
         sent = self.client.sent - sent_before
-        out.append(("ayeops_cloudflare_poll_timestamp_seconds", (), moment.timestamp()))
         failed = sum(
             1 for name, _, value in out if name == "ayeops_cloudflare_query_success" and not value
         )
@@ -815,35 +836,51 @@ class Exporter:
         with self.lock:
             self.queries_total += sent
             self.samples = out
+            self.polled = moment.timestamp()
+
+    def healthy(self) -> bool:
+        with self.lock:
+            return self.clock() - self.polled <= self.config.max_age
 
     def metrics(self) -> str:
         with self.lock:
-            counters: list[Sample] = [
-                ("ayeops_cloudflare_graphql_queries_total", (), float(self.queries_total))
+            own: list[Sample] = [
+                ("ayeops_cloudflare_graphql_queries_total", (), float(self.queries_total)),
+                ("ayeops_cloudflare_poll_timestamp_seconds", (), self.polled),
+                ("ayeops_cloudflare_poll_max_age_seconds", (), float(self.config.max_age)),
             ]
-            counters += [
+            own += [
                 ("ayeops_cloudflare_query_errors_total", labels(dataset=name), float(count))
-                for name, count in self.errors_total.items()
+                for name, count in list(self.errors_total.items())
             ]
-            return render([*self.samples, *counters])
+            return render([*self.samples, *own])
 
 
-def serve(exporter: Exporter, port: int, refresh_seconds: int) -> None:
-    def refresh_forever() -> None:
-        while True:
-            exporter.refresh()
-            time.sleep(refresh_seconds)
+def poll_once(exporter: Exporter) -> None:
+    try:
+        exporter.refresh()
+    except Exception as error:
+        exporter.log({"event": "poll_crashed", "error": repr(error)})
 
+
+def run_forever(exporter: Exporter, sleep: Callable[[float], None] = time.sleep) -> None:
+    while True:
+        poll_once(exporter)
+        sleep(exporter.config.refresh_seconds)
+
+
+def make_server(exporter: Exporter, port: int) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            status = 200
             if self.path == "/health":
-                body = b"ok\n"
+                status, body = (200, b"ok\n") if exporter.healthy() else (503, b"stale\n")
             elif self.path == "/metrics":
                 body = exporter.metrics().encode()
             else:
                 self.send_error(404)
                 return
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", "text/plain; version=0.0.4")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -852,8 +889,7 @@ def serve(exporter: Exporter, port: int, refresh_seconds: int) -> None:
         def log_message(self, format: str, *args: Any) -> None:
             return
 
-    threading.Thread(target=refresh_forever, daemon=True).start()
-    ThreadingHTTPServer(("", port), Handler).serve_forever()
+    return ThreadingHTTPServer(("", port), Handler)
 
 
 def config_from(env: Mapping[str, str]) -> Config:
@@ -865,25 +901,26 @@ def config_from(env: Mapping[str, str]) -> Config:
         top_hosts=int(env.get("AYE_CLOUDFLARE_TOP_HOSTS", "20")),
         top_countries=int(env.get("AYE_CLOUDFLARE_TOP_COUNTRIES", "10")),
         limits=parse_limits(env.get("AYE_CLOUDFLARE_LIMITS", "")),
+        refresh_seconds=int(env.get("AYE_CLOUDFLARE_REFRESH_SECONDS", "300")),
     )
 
 
 def main() -> None:
     env = os.environ
     config = config_from(env)
-    refresh_seconds = int(env.get("AYE_CLOUDFLARE_REFRESH_SECONDS", "300"))
     log_json(
         {
             "event": "start",
             "zones": config.zones,
             "accounts": config.accounts,
             "queries_per_poll": config.queries_per_poll(),
-            "queries_per_5m": budget_per_5m(config.queries_per_poll(), refresh_seconds),
+            "queries_per_5m": budget_per_5m(config.queries_per_poll(), config.refresh_seconds),
             "budget_per_5m": QUERY_BUDGET_PER_5M,
         }
     )
-    client = Client(env["AYE_CLOUDFLARE_ANALYTICS_TOKEN"])
-    serve(Exporter(config, client), int(env["AYE_CLOUDFLARE_PORT"]), refresh_seconds)
+    exporter = Exporter(config, Client(env["AYE_CLOUDFLARE_ANALYTICS_TOKEN"]))
+    threading.Thread(target=run_forever, args=(exporter,), daemon=True).start()
+    make_server(exporter, int(env["AYE_CLOUDFLARE_PORT"])).serve_forever()
 
 
 if __name__ == "__main__":

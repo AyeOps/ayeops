@@ -12,6 +12,19 @@ GROUP = 10470
 MOUNT_ENTRY = f"{VOLUME}:{MOUNT}:ro"
 
 
+def grafana_root_url(settings: dict[str, Any]) -> str | None:
+    grafana = settings.get("grafana") or {}
+    if grafana.get("root_url"):
+        return str(grafana["root_url"])
+    if not settings.get("auth"):
+        return None
+    ingress = settings.get("ingress") or {}
+    for name, target in sorted((ingress.get("routes") or {}).items()):
+        if str(target).split(":")[0] == "grafana":
+            return f"https://{name}.{ingress['domain']}"
+    return None
+
+
 def context(enabled: bool = False) -> dict[str, Any]:
     return {
         "enabled": enabled,

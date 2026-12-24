@@ -31,7 +31,7 @@ the matching `aye deploy` command.
 | password | `*` in `/etc/shadow` through `chpasswd -e`: no password matches, and unlike `!` it does not lock the account for an sshd without PAM |
 | key | `/var/lib/ayeops/<user>/.ssh/authorized_keys`, owned by root, mode 644, so the user cannot edit its own key options: `restrict,command="/usr/local/libexec/ayeops/aye-host ssh",from="<cidr>" <key>` |
 | directory | `/opt/ayeops` root 755, `/opt/ayeops/<host>` owned by the user, mode 750 |
-| helper | `/usr/local/libexec/ayeops/aye-host` (755), `login.sh`, `pull.sh`, `swap.sh`, `diff.sh`, `timers.sh` and `record.sh` (644), all owned by root, copied byte for byte from `src/ayeops/hostside/` and embedded in the script for review |
+| helper | `/usr/local/libexec/ayeops/aye-host` (755), `login.sh`, `pull.sh`, `swap.sh`, `up.sh`, `diff.sh`, `timers.sh` and `record.sh` (644), all owned by root, copied byte for byte from `src/ayeops/hostside/` and embedded in the script for review |
 | sudoers | `/etc/sudoers.d/ayeops-<user>-<host>`, root 440, checked with `visudo -cf` before it is moved into place; a rule `visudo` rejects is deleted and the script stops. On [sudo-rs](#sudo-rs) it has no `Defaults` line |
 | module directories | what the manifest's modules declare in `host_directories`, see below |
 
@@ -75,8 +75,11 @@ A host initialised before a step existed lacks its line and its script; `aye dep
 then stops at that step and says so. For the `pull` step that is before the swap, so nothing
 changes on the host. The `record` and `login` steps are the exceptions: without `record` the
 deploy goes through and only says that it was not recorded, and without `login` it says that the
-host is not logged in and goes on to the pull with the logins the host already has. Run the host-init script of that host again: it rewrites the helper, adds
-`pull.sh` and replaces the sudoers rule, and reports every file it changed.
+host is not logged in and goes on to the pull with the logins the host already has. A helper
+without `up.sh` runs compose inside the ssh session, where a lost connection can stop it half way;
+the deploy goes through and says so. Run the host-init script of that host again: it rewrites the
+helper, adds the missing scripts and replaces the sudoers rule, and reports every file it
+changed.
 
 ### The helper
 
@@ -89,7 +92,7 @@ entry right under `/opt/ayeops`, whose name does not start with a dot, and any s
 | `login` | `sh /usr/local/libexec/ayeops/login.sh <dir>` with lines `login <registry> <user key> <token key>` on stdin: reads the two values of `AYE_REGISTRY_*` keys from `<dir>/.env` and pipes the token to `docker login --password-stdin` with `DOCKER_CONFIG=<dir>/.aye-docker`; no value comes from the caller, see [registry login](deploy.md#registry-login) |
 | `pull` | `sh /usr/local/libexec/ayeops/pull.sh <dir>` with the new `compose.yaml` on stdin: writes it to `<dir>/.aye-staging/compose.yaml`, runs `docker compose --project-directory <dir> -f <dir>/.aye-staging/compose.yaml pull --quiet --policy missing --ignore-buildable` and removes the staged copy; no flag or service comes from the caller, see [pull before swap](deploy.md#pull-before-swap) |
 | `swap` | `sh /usr/local/libexec/ayeops/swap.sh <dir>` with the tarball on stdin: the same swap as `--sudo`, see [deploy](deploy.md) |
-| `up` | `docker compose up -d --remove-orphans` |
+| `up` | `sh /usr/local/libexec/ayeops/up.sh <dir>`: `docker compose up -d --remove-orphans`, detached from the ssh session, see [a lost connection](deploy.md#a-lost-connection) |
 | `ps` | `docker compose ps --all --format json` |
 | `diff` | `sh /usr/local/libexec/ayeops/diff.sh <dir>` with the list of files on stdin: the read-only comparison of [`aye diff`](deploy.md#diff), the same script `--sudo` ships as text |
 | `timers` | `sh /usr/local/libexec/ayeops/timers.sh <dir>`: installs the [backup timers](modules.md#backups) of `<dir>/backups/systemd/` into `/etc/systemd/system` and enables them, see [Backup timers](#backup-timers) |
@@ -230,9 +233,13 @@ pull-only token of each [private registry](deploy.md#registry-login) the host pu
 each host with the variables that need no external grant: those you generate, each with its
 format, bytes and length, and those you copy from another AyeOps host, each with its source.
 `aye secrets gen --manifest <file> --host <host>` stores the missing generated ones of a host in
-its folder, in those formats, and never overwrites one; with `--env-file <path>` it writes them
+its folder, in those formats, and never overwrites one; the four keys that open a self-hosted
+Infisical are listed apart, because they stay in the `.env` of its host; with `--env-file <path>` it writes them
 to a local `.env` instead, for a host without a secrets manager
-([aye secrets](modules.md#aye-secrets)). An excerpt, without the generated keys of Grafana and
+([aye secrets](modules.md#aye-secrets)). On the host that runs Infisical `--env-file` writes all
+of them too, not only the four: run `aye secrets push .env` before `gen` without `--env-file` and
+before `aye secrets pull`, or the folder gets a second set and `pull` replaces the first with it.
+An excerpt, without the generated keys of Grafana and
 the other modules of `central`:
 
 ```text
@@ -260,8 +267,8 @@ edge
   generated by you, no external grant; aye secrets gen --manifest ops/ayeops.yaml --host edge stores the missing ones:
     AYE_OFFSITE_RESTIC_PASSWORD: base64, 33 bytes, 44 characters
   copied from another AyeOps host, no external grant:
-    AYE_OFFSITE_ACCESS_KEY_ID: copy of AYE_OBJECTSTORE_ACCESS_KEY_ID on central, when it runs Garage
-    AYE_OFFSITE_SECRET_ACCESS_KEY: copy of AYE_OBJECTSTORE_SECRET_ACCESS_KEY on central, when it runs Garage
+    AYE_OFFSITE_ACCESS_KEY_ID: copy of AYE_OBJECTSTORE_ACCESS_KEY_ID on central, when it runs Garage (one key for every client, it can delete the copies of all)
+    AYE_OFFSITE_SECRET_ACCESS_KEY: copy of AYE_OBJECTSTORE_SECRET_ACCESS_KEY on central, when it runs Garage (one key for every client, it can delete the copies of all)
     AYE_OFFSITE_REST_PASSWORD: copy of AYE_RESTSTORE_EDGE_PASSWORD on central, when it runs rest-server
 ```
 

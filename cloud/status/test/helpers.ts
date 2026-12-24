@@ -114,6 +114,48 @@ export class SqliteD1 implements Database {
   }
 }
 
+export class CountedStatement implements Statement {
+  constructor(
+    readonly inner: Statement,
+    private readonly counts: { queries: number; batched: number },
+  ) {}
+
+  bind(...values: unknown[]): Statement {
+    return new CountedStatement(this.inner.bind(...values), this.counts);
+  }
+
+  all<T>(): Promise<{ results: T[] }> {
+    this.counts.queries += 1;
+    return this.inner.all<T>();
+  }
+
+  first<T>(): Promise<T | null> {
+    this.counts.queries += 1;
+    return this.inner.first<T>();
+  }
+
+  run(): Promise<unknown> {
+    this.counts.queries += 1;
+    return this.inner.run();
+  }
+}
+
+export class CountedD1 implements Database {
+  readonly counts = { queries: 0, batched: 0 };
+
+  constructor(private readonly inner: Database) {}
+
+  prepare(query: string): Statement {
+    return new CountedStatement(this.inner.prepare(query), this.counts);
+  }
+
+  batch(statements: Statement[]): Promise<unknown[]> {
+    this.counts.queries += 1;
+    this.counts.batched += statements.length;
+    return this.inner.batch(statements.map((statement) => (statement as CountedStatement).inner));
+  }
+}
+
 export function migratedDatabase(): SqliteD1 {
   const raw = new DatabaseSync(":memory:");
   const migrations = join(ROOT, "migrations");
@@ -144,6 +186,7 @@ export function addGlobex(db: SqliteD1): void {
 export interface FakeSite {
   status: number[];
   latencyMs?: number;
+  body?: unknown;
 }
 
 export class FakeNet {
@@ -166,7 +209,7 @@ export class FakeNet {
     if (status === undefined || status === 0) {
       throw new TypeError("network error");
     }
-    return new Response("ok", { status });
+    return new Response(site.body === undefined ? "ok" : JSON.stringify(site.body), { status });
   };
 }
 

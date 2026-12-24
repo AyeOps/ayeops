@@ -34,6 +34,13 @@ if [ -z "$R" ]; then
 else
   echo "dockerroot $R"
 fi
+for t in setsid flock; do
+  if command -v "$t" >/dev/null 2>&1; then
+    echo "$t yes"
+  else
+    echo "$t no"
+  fi
+done
 P=$D
 while [ ! -e "$P" ] && [ "$P" != / ] && [ "$P" != . ]; do
   P=$(dirname "$P")

@@ -9,31 +9,31 @@
     {
       "id": "CVE-2026-137199",
       "image": "infisical/infisical",
-      "reason": "cross-spawn 7.0.6 under cross-env and foreground-child in the backend; the advisory (2026-11-30, fixed in 7.1.0) is command injection through cmd.exe batch files on Windows only, and the image runs on Linux; Infisical v0.167.22 (2026-12-04) still ships 7.0.6",
+      "reason": "cross-spawn 7.0.6 under cross-env and foreground-child in the backend; the advisory (2026-11-30, fixed in 7.1.0) is command injection through cmd.exe batch files on Windows only, and the image runs on Linux; Infisical v0.167.23 (2026-12-04) still ships 7.0.6, and v0.167.27 (2026-12-15), too new for the two-week wait, is the first with 7.1.2",
       "expires": "2027-03-01"
     },
     {
       "id": "CVE-2026-140004",
       "image": "infisical/infisical",
-      "reason": "websocket-driver 0.7.5, reached only through jsforce -> faye -> faye-websocket, the Salesforce streaming client; the advisory (2026-11-30, fixed in 0.8.0) is in the server-side draft75/76 parser, and Infisical serves its own websockets with @fastify/websocket; v0.167.22 (2026-12-04) still ships 0.7.5",
+      "reason": "websocket-driver 0.7.5, reached only through jsforce -> faye -> faye-websocket, the Salesforce streaming client; the advisory (2026-11-30, fixed in 0.8.0) is in the server-side draft75/76 parser, and Infisical serves its own websockets with @fastify/websocket; v0.167.23 (2026-12-04) and v0.167.31 (2026-12-22) still ship 0.7.5",
       "expires": "2027-02-01"
     },
     {
       "id": "CVE-2026-126837",
       "image": "infisical/infisical",
-      "reason": "mongodb 6.8.1, the Node driver of the MongoDB app connection, dynamic secret and credential rotation, none of which the module sets up; the advisory (2026-12-08, fixed in 7.8.0) lets a forged DNS answer redirect a mongodb+srv:// lookup, which Infisical makes only for a MongoDB host given without a port, so docs/modules.md says to give one; v0.167.23 (2026-12-04) and the backend lockfile of main on 2026-12-09 still pin 6.8.1",
+      "reason": "mongodb 6.8.1, the Node driver of the MongoDB app connection, dynamic secret and credential rotation, none of which the module sets up; the advisory (2026-12-08, fixed in 7.8.0) lets a forged DNS answer redirect a mongodb+srv:// lookup, which Infisical makes only for a MongoDB host given without a port, so docs/modules.md says to give one; v0.167.23 (2026-12-04) and v0.167.31 (2026-12-22) still pin 6.8.1",
       "expires": "2027-02-01"
     },
     {
       "id": "CVE-2026-144304",
       "image": "glitchtip/glitchtip",
-      "reason": "certifi 2026.7.22 still trusts the emSign roots that 2026.10.18 removed (advisory 2026-12-03); GlitchTip 7.0.0 is the newest release and the uv.lock of its master still pins 2026.7.22 on 2026-12-04",
+      "reason": "certifi 2026.7.22 still trusts the emSign roots that 2026.10.18 removed (advisory 2026-12-03); GlitchTip 7.0.3 (2026-12-22), the newest release, still locks 2026.7.22, and its master moved to 2026.11.20 the same day, half an hour after the tag, so the fix comes with the release after 7.0.3",
       "expires": "2027-01-15"
     },
     {
       "id": "CVE-2026-132092",
       "image": "glitchtip/glitchtip",
-      "reason": "Django 6.1.1; the advisory (2026-12-02, fixed in 6.1.4) is SQL injection through the range and in lookups over an alias or key transform that contains a percent sign; GlitchTip 7.0.1 (2026-12-07), the newest release, still locks 6.1.1, and its master moved to 6.1.4 on 2026-12-09, so the fix comes with the release after 7.0.1; until then the web UI and API stay behind the auth sign-in and GlitchTip's own login, with sign-ups off",
+      "reason": "Django 6.1.1; the advisory (2026-12-02, fixed in 6.1.4) is SQL injection through the range and in lookups over an alias or key transform that contains a percent sign; GlitchTip 7.0.2 (2026-12-20) is the first release with 6.1.4 and 7.0.3 (2026-12-22) the newest, both too new for the two-week wait; until then the web UI and API need GlitchTip's own login, with sign-ups off, behind the auth sign-in through ingress; port 8095, when exposed for the SDKs, serves them to the private network with that login alone",
       "expires": "2027-01-15"
     },
     {

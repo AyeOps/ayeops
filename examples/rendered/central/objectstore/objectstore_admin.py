@@ -5,11 +5,11 @@ import os
 import sys
 import threading
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -101,7 +101,7 @@ def reconcile(fetch: Fetch, bucket: str, quota: int, clock: Callable[[], float])
             fetch("POST", f"/v2/UpdateBucket?{target}", json.dumps(change).encode("utf-8"))
             info = parse_bucket(fetch("GET", f"/v2/GetBucketInfo?{query}", None))
             log(f"set the quota of {bucket} to {quota} bytes")
-    except (OSError, ValueError, KeyError, TypeError, urllib.error.URLError) as error:
+    except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError) as error:
         log(f"{bucket}: {error}")
         return Report(bucket, False, None, str(error), clock())
     if info.max_size != quota:
@@ -154,6 +154,13 @@ def handler(reconciler: Reconciler) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+def refresh_once(reconciler: Reconciler) -> None:
+    try:
+        reconciler.refresh()
+    except Exception as error:
+        log(f"round failed: {error!r}")
+
+
 def main(environ: Mapping[str, str] = os.environ) -> None:
     admin = Admin(
         environ.get("AYE_GARAGE_ADMIN_URL", "http://garage:3903"), environ["GARAGE_ADMIN_TOKEN"]
@@ -164,7 +171,7 @@ def main(environ: Mapping[str, str] = os.environ) -> None:
 
     def refresh_forever() -> None:
         while True:
-            reconciler.refresh()
+            refresh_once(reconciler)
             time.sleep(LOOP_SECONDS)
 
     threading.Thread(target=refresh_forever, daemon=True).start()

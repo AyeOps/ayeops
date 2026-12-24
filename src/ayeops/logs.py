@@ -5,12 +5,17 @@ from pathlib import Path
 from typing import Any
 
 from ayeops.manifest import Manifest
+from ayeops.metricstore import LOOPBACK, loopback
 from ayeops.registry import load_modules
 from ayeops.strict import load_yaml
 
+SERVER = "server"
 LOKI_PORT = 3100
 LOKI_DATASOURCE_UID = "loki"
 LOKI_DATASOURCE_FILE = "grafana/provisioning/datasources/loki.yaml"
+INGEST_RULE = "logs-ingest-auth"
+WRITE_TOKEN = "AYE_LOGS_WRITE_TOKEN"
+READ_TOKEN = "AYE_LOGS_READ_TOKEN"
 PROJECT_CHARS = re.compile(r"[^a-z0-9_-]")
 PROJECT_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
@@ -32,6 +37,20 @@ def push_url(manifest: Manifest, host: str, settings: dict[str, Any]) -> str:
         address = manifest.hosts.get(target["host"], {}).get("address", target["host"])
         return f"http://{address}:{LOKI_PORT}/loki/api/v1/push"
     return f"http://loki:{LOKI_PORT}/loki/api/v1/push"
+
+
+def authenticated(manifest: Manifest, host: str) -> bool:
+    if host not in manifest.hosts:
+        return False
+    return bool((logs_settings(manifest, host) or {}).get("ingest_auth"))
+
+
+def push_token_env(manifest: Manifest, host: str, settings: dict[str, Any]) -> str:
+    target = settings.get("push") or {}
+    if "url" in target:
+        return str(target.get("token_env") or "")
+    server = str(target.get("host") or host)
+    return WRITE_TOKEN if server != host and authenticated(manifest, server) else ""
 
 
 def compose_project(manifest: Manifest, compose: str, declared: str) -> str:
@@ -70,6 +89,7 @@ def logs_context(manifest: Manifest, host: str, settings: dict[str, Any] | None)
     return {
         "server": settings.get("role") == "server",
         "push_url": push_url(manifest, host, settings),
+        "push_token_env": push_token_env(manifest, host, settings),
         "projects": projects,
         "projects_regex": "|".join(
             name if PROJECT_NAME.match(name) else re.escape(name) for name in projects
@@ -77,18 +97,31 @@ def logs_context(manifest: Manifest, host: str, settings: dict[str, Any] | None)
     }
 
 
-def loki_url(manifest: Manifest, grafana_host: str) -> str | None:
+def loki_server(manifest: Manifest, reader: str) -> str | None:
     servers = [
         host
         for host in sorted(manifest.hosts)
         if (logs_settings(manifest, host) or {}).get("role") == "server"
     ]
-    if not servers:
+    if reader in servers:
+        return reader
+    return servers[0] if servers else None
+
+
+def loki_url(manifest: Manifest, reader: str) -> str | None:
+    server = loki_server(manifest, reader)
+    if server is None:
         return None
-    if grafana_host in servers:
+    if server == reader:
         return f"http://loki:{LOKI_PORT}"
-    address = manifest.hosts[servers[0]].get("address", servers[0])
-    return f"http://{address}:{LOKI_PORT}"
+    return f"http://{manifest.hosts[server].get('address', server)}:{LOKI_PORT}"
+
+
+def token_server(manifest: Manifest, reader: str) -> str:
+    server = loki_server(manifest, reader)
+    if server is None or server == reader or not authenticated(manifest, server):
+        return ""
+    return server
 
 
 def loki_datasource(manifest: Manifest, host: str) -> dict[str, str]:
@@ -97,7 +130,7 @@ def loki_datasource(manifest: Manifest, host: str) -> dict[str, str]:
     url = loki_url(manifest, host)
     if url is None:
         return {}
-    source = {
+    source: dict[str, Any] = {
         "name": "Loki",
         "uid": LOKI_DATASOURCE_UID,
         "type": "loki",
@@ -107,7 +140,46 @@ def loki_datasource(manifest: Manifest, host: str) -> dict[str, str]:
         "editable": False,
         "jsonData": {"maxLines": 1000},
     }
+    if token_server(manifest, host):
+        source["jsonData"]["httpHeaderName1"] = "Authorization"
+        source["secureJsonData"] = {"httpHeaderValue1": "Bearer ${" + READ_TOKEN + "}"}
     return {LOKI_DATASOURCE_FILE: dump_yaml({"apiVersion": 1, "datasources": [source]})}
+
+
+def open_logs(manifest: Manifest, host: str) -> bool:
+    settings = logs_settings(manifest, host)
+    if settings is None or settings["role"] != SERVER or settings["ingest_auth"]:
+        return False
+    if LOKI_PORT not in (settings.get("expose") or []):
+        return False
+    return not loopback(str(manifest.hosts[host].get("public_bind") or LOOPBACK))
+
+
+def logs_auth_problems(manifest: Manifest) -> list[Problem]:
+    return [
+        (
+            f"hosts.{host}.modules.logs.ingest_auth",
+            INGEST_RULE,
+            "only role server takes logs; an agent pushes to its push target",
+        )
+        for host in sorted(manifest.hosts)
+        if authenticated(manifest, host)
+        and (logs_settings(manifest, host) or {}).get("role") != SERVER
+    ]
+
+
+def logs_auth_warnings(manifest: Manifest) -> list[Problem]:
+    return [
+        (
+            f"hosts.{host}.modules.logs",
+            INGEST_RULE,
+            f"anyone who reaches {manifest.hosts[host]['public_bind']}:{LOKI_PORT} may read every"
+            " log line of the fleet and push lines as any host: set ingest_auth: true for a"
+            " push and a query token, or without_auth: <why>",
+        )
+        for host in sorted(manifest.hosts)
+        if open_logs(manifest, host) and not manifest.host_modules(host)["logs"].get("without_auth")
+    ]
 
 
 def push_problems(manifest: Manifest) -> list[Problem]:

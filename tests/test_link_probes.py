@@ -6,13 +6,16 @@ from typing import Any
 import pytest
 import yaml
 
+from ayeops.downtime import declared_hosts, host_down_expr
 from ayeops.registry import Module
 from tests.conftest import EXAMPLE_STAMP, manifest_from, render_once, rules_hit
 
 RULES = "central/grafana/provisioning/alerting/rules.yaml"
 LINK = 'probe_success{job="blackbox-link"}'
+CENTRAL_LINK = 'probe_success{job="blackbox-link", host=~"central"}'
 HOLD = (
-    f"label_replace(max by (peer) ({LINK} unless on (zone) (max by (zone) ({LINK}) > 0)),"
+    f"label_replace(max by (peer) ({CENTRAL_LINK} unless on (zone)"
+    f" (max by (zone) ({CENTRAL_LINK}) > 0)),"
     ' "host", "$1", "peer", "(.+)")'
 )
 SUNDAY_NIGHT = {"days": ["sun"], "start": "23:00", "duration": "3h"}
@@ -39,6 +42,11 @@ def rules_of(tree: dict[str, str]) -> dict[str, dict[str, Any]]:
 
 def expr(rule: dict[str, Any]) -> str:
     return str(rule["data"][0]["model"]["expr"]).replace("$$", "$")
+
+
+def host_down(data: dict[str, Any], modules: dict[str, Module]) -> str:
+    plain = str(modules["node"].alerts[0]["expr"])
+    return host_down_expr(plain, declared_hosts(manifest_from(data)))
 
 
 def test_the_example_pings_the_private_address_of_edge_from_central(
@@ -88,8 +96,8 @@ def test_host_down_waits_while_the_zone_of_its_host_is_unreachable(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
     rules = rules_of(render(data, modules))
-    plain = str(modules["node"].alerts[0]["expr"]).strip()
-    assert expr(rules["aye-host-down"]) == (f"({plain}) unless on (host) ({HOLD}) or 0 * ({plain})")
+    down = host_down(data, modules)
+    assert expr(rules["aye-host-down"]) == (f"({down}) unless on (host) ({HOLD}) or 0 * ({down})")
     assert HOLD not in expr(rules["aye-disk-full"])
 
 
@@ -101,7 +109,8 @@ def test_a_peer_in_its_maintenance_window_drops_out_of_the_link_alert(
     window = "(vector(time() - 342000) % 604800 < 10800)"
     assert expr(rule).startswith(
         f"(max by (host, project, group, zone) ({LINK} unless on (peer)"
-        f' (label_replace({window}, "peer", "edge", "", ""))) == bool 0) unless on (host) ('
+        f' (WITH (v1(x) = label_set({window}, "peer", x)) union(v1("edge")))) == bool 0)'
+        " unless on (host) ("
     )
 
 
@@ -115,7 +124,7 @@ def test_without_links_nothing_pings_and_host_down_stays_plain(
     assert "sysctls" not in yaml.safe_load(tree["central/compose.yaml"])["services"]["blackbox"]
     rules = rules_of(tree)
     assert "aye-link-down" not in rules
-    assert expr(rules["aye-host-down"]) == str(modules["node"].alerts[0]["expr"]).strip()
+    assert expr(rules["aye-host-down"]) == host_down(data, modules)
     board = json.loads(tree["central/grafana/dashboards/probes.json"])
     assert {panel["id"] for panel in board["panels"]} == {1, 2, 3, 4}
 
@@ -160,7 +169,7 @@ def test_links_to_no_host_with_an_address_render_no_alert_and_no_hold(
     assert link_job(tree) is None
     rules = rules_of(tree)
     assert "aye-link-down" not in rules
-    assert expr(rules["aye-host-down"]) == str(modules["node"].alerts[0]["expr"]).strip()
+    assert expr(rules["aye-host-down"]) == host_down(data, modules)
 
 
 @pytest.mark.parametrize(

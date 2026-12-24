@@ -742,17 +742,32 @@ def test_a_deploy_during_the_incident_labels_the_run_bad_change(tmp_path: Path) 
         " changed web, old",
     }
     (asked,) = [q for q in queries(h, "/api/v1/query") if "ayeops_deploy" in q["query"]][1:]
-    end = RESOLVED + autopilot.MATCH_SECONDS
-    window = int(end - (NOON - 40)) + 60
+    window = int(SETTLED - (NOON - 40)) + 60
     assert asked["query"] == (
         f'last_over_time(ayeops_deploy_timestamp_seconds{{host="central"}}[{window}s])'
     )
-    assert float(asked["time"]) == end
+    assert float(asked["time"]) == SETTLED
     text = metrics(h)
     assert (
         'ayeops_autopilot_labelled_runs{alertname="Website down",cause="bad-change",'
         'matched="1",source="deploy"} 1'
     ) in text
+
+
+def test_a_deploy_recorded_after_a_long_health_wait_still_labels_the_run(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    found = [deployed(RESOLVED - 30, result="ok", baseline="yes", changed="web")]
+
+    def scraped(url: str, body: bytes | None, headers: Mapping[str, str], limit: float) -> bytes:
+        asked = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        written = float(asked.get("time", ["0"])[0]) >= RESOLVED + 250
+        h.http.host_deploys = found if written else []
+        return h.http(url, body, headers, limit)
+
+    h.engine.collector.http = scraped
+    label = deploy_label(h)
+    assert label["source"] == "deploy"
+    assert label["fix"]["targets"] == ["web"]
 
 
 def test_a_deploy_without_a_previous_record_matches_by_class(tmp_path: Path) -> None:

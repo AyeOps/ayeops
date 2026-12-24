@@ -9,6 +9,7 @@ import yaml
 from ayeops.metricstore import (
     DISK_LABEL,
     INFO,
+    QUERY_BYTES,
     RETENTION_LABEL,
     SERIES_LABEL,
     Reader,
@@ -20,30 +21,39 @@ from ayeops.metricstore import (
     drop_relabel,
     drop_rule,
     entry_problem,
-    env_ref,
     expr_labels,
     host_target,
     info_relabel,
+    ingest_agents,
+    ingest_env,
     ingest_problems,
+    ingest_settings,
     ingest_warnings,
+    interval_problems,
     listed,
     loopback,
     matched,
     open_ingest,
+    query_problems,
     regex_problem,
+    reports_to,
     retention_seconds,
+    scrape_seconds,
     secret_flag,
     selector,
+    ship_env,
     ship_flags,
     ship_targets,
     size_bytes,
     store_labels,
     target_of,
+    unnamed_targets,
+    url_targets,
+    writes_to,
 )
 from ayeops.registry import Module
 from ayeops.render import FleetRender, host_compose
 from ayeops.rules import alert_readers, board_readers, dashboard_readers, portal_readers
-from ayeops.strict import EnvRef
 from tests.conftest import EXAMPLE_STAMP, check_once, manifest_from, render_once, rules_hit
 
 RULES = "central/grafana/provisioning/alerting/rules.yaml"
@@ -208,6 +218,7 @@ def test_the_render_context_is_empty_without_metrics_and_built_from_its_settings
     settings = {"retention": "1d", "budget": {"series": 9}, "drop": ["x"]}
     assert context(settings) == {
         "info": info_relabel({RETENTION_LABEL: "86400", SERIES_LABEL: "9"}),
+        "query_bytes": 262144,
         "drop": [drop_rule("x")],
     }
     assert context({"retention": "1d", "drop": None})["drop"] == []
@@ -581,12 +592,9 @@ def test_board_readers_take_the_metric_queries_of_every_panel_and_nested_row() -
     assert board_readers("dashboard j", {"panels": "x"}) == []
 
 
-AGENTS_TOKEN = "${AYE_METRICS_WRITE_TOKEN:?set AYE_METRICS_WRITE_TOKEN}"
+AGENTS_TOKEN = "%{AYE_METRICS_WRITE_TOKEN}"
 CENTRAL_WRITE = "http://10.8.0.1:8428/api/v1/write"
-
-
-def test_an_env_reference_fails_compose_while_its_variable_is_unset() -> None:
-    assert env_ref("AYE_X") == "${AYE_X:?set AYE_X}"
+PROXIED = {"url": "https://metrics.example.com/api/v1/write", "token_env": "AYE_CENTRAL_TOKEN"}
 
 
 def test_a_host_target_writes_to_its_address_with_a_token_only_behind_ingest_auth(
@@ -650,13 +658,20 @@ def test_ship_targets_are_remote_write_or_the_local_store_then_the_mirror(
     assert ship_targets(manifest, {}) == []
 
 
-def test_a_secret_flag_keeps_its_variable_for_compose_and_an_empty_one_stays_plain() -> None:
+def test_a_secret_flag_names_its_variable_for_vmagent_and_an_empty_one_stays_plain() -> None:
     flag = secret_flag("-remoteWrite.bearerToken=", "AYE_T")
-    assert flag == "-remoteWrite.bearerToken=${AYE_T:?set AYE_T}"
-    assert isinstance(flag, EnvRef)
-    empty = secret_flag("-remoteWrite.bearerToken=", "")
-    assert empty == "-remoteWrite.bearerToken="
-    assert not isinstance(empty, EnvRef)
+    assert flag == "-remoteWrite.bearerToken=%{AYE_T}"
+    assert secret_flag("-remoteWrite.bearerToken=", "") == "-remoteWrite.bearerToken="
+
+
+def test_ship_env_lists_each_credential_variable_of_the_targets_once() -> None:
+    assert ship_env([]) == []
+    assert ship_env([Target(CENTRAL_WRITE)]) == []
+    basic = Target("https://m.example/w", "", "1234", "AYE_P")
+    assert ship_env([basic, Target(CENTRAL_WRITE, "AYE_B")]) == ["AYE_B", "AYE_P"]
+    assert ship_env([Target(CENTRAL_WRITE, "AYE_T"), Target("https://m.example/w", "AYE_T")]) == [
+        "AYE_T"
+    ]
 
 
 def test_ship_flags_give_every_url_its_own_credential_or_an_empty_one() -> None:
@@ -685,7 +700,7 @@ def test_ship_flags_give_every_url_its_own_credential_or_an_empty_one() -> None:
         "-remoteWrite.basicAuth.username=",
         "-remoteWrite.basicAuth.username=1234",
         "-remoteWrite.basicAuth.password=",
-        "-remoteWrite.basicAuth.password=${AYE_P:?set AYE_P}",
+        "-remoteWrite.basicAuth.password=%{AYE_P}",
     ]
 
 
@@ -750,3 +765,262 @@ def test_an_open_store_warns_unless_a_reason_waives_it(data: dict[str, Any]) -> 
     ]
     metrics_of(data, "central")["without_auth"] = "a lab fleet on one switch"
     assert ingest_warnings(manifest_from(data)) == []
+
+
+@pytest.mark.parametrize(
+    ("interval", "seconds"), [("1s", 1), ("90s", 90), ("2m", 120), ("10m", 600), ("0s", 0)]
+)
+def test_a_scrape_interval_reads_as_seconds(interval: str, seconds: int) -> None:
+    assert scrape_seconds(interval) == seconds
+
+
+@pytest.mark.parametrize("interval", ["1s", "15s", "1m", "119s", "120s", "2m"])
+def test_a_scrape_interval_up_to_two_minutes_passes(data: dict[str, Any], interval: str) -> None:
+    metrics_of(data, "edge")["scrape_interval"] = interval
+    data["hosts"]["edge"]["modules"]["probes"] = {"internet_interval": interval}
+    assert interval_problems(manifest_from(data)) == []
+
+
+def interval_message(interval: str) -> str:
+    return (
+        f"{interval} is outside 1s to 2m: the alerts judge a host by a sample younger than 3"
+        " minutes and rates over 5 minutes, so with a longer interval they never fire"
+    )
+
+
+@pytest.mark.parametrize("interval", ["0s", "0m", "121s", "3m", "10m"])
+def test_a_scrape_interval_the_alerts_cannot_see_through_is_refused(
+    data: dict[str, Any], interval: str
+) -> None:
+    probes = {"internet_interval": interval}
+    data["hosts"]["attic"] = {"arch": "amd64", "modules": {"probes": probes}}
+    data["hosts"]["central"]["modules"]["probes"] = probes
+    data["hosts"]["edge"]["modules"]["probes"] = probes
+    metrics_of(data, "edge")["scrape_interval"] = interval
+    assert interval_problems(manifest_from(data)) == [
+        *(
+            (
+                f"hosts.{host}.modules.probes.internet_interval",
+                "scrape-interval",
+                interval_message(interval),
+            )
+            for host in ("attic", "central")
+        ),
+        (
+            "hosts.edge.modules.metrics.scrape_interval",
+            "scrape-interval",
+            interval_message(interval),
+        ),
+        (
+            "hosts.edge.modules.probes.internet_interval",
+            "scrape-interval",
+            interval_message(interval),
+        ),
+    ]
+
+
+def test_queries_up_to_the_length_the_store_reads_pass() -> None:
+    assert QUERY_BYTES == 256 * 1024
+    assert query_problems({}) == []
+    assert query_problems({"a": "x" * QUERY_BYTES}) == []
+
+
+def test_longer_queries_are_refused_by_name_with_the_longest_measured_in_bytes() -> None:
+    queries = {
+        "e": "x" * (QUERY_BYTES + 2),
+        "d": "x" * QUERY_BYTES,
+        "c": "\u00e9" * (QUERY_BYTES // 2 + 2),
+        "b": "x" * (QUERY_BYTES + 1),
+        "a": "x" * (QUERY_BYTES + 3),
+    }
+    assert query_problems(queries) == [
+        (
+            "alerting",
+            "alert-query-length",
+            "the rendered queries of a, b, c and 1 more are longer than the 262144 bytes the"
+            " metrics store reads (c: 262148), so they would never fire: give hosts the same"
+            " maintenance windows, in a profile, or fewer of them",
+        )
+    ]
+
+
+def test_a_host_writes_to_the_stores_its_targets_name(data: dict[str, Any]) -> None:
+    data["hosts"]["attic"] = {"arch": "amd64", "modules": {"node": {}}}
+    manifest = manifest_from(data)
+    assert writes_to(manifest, "central", "central") is True
+    assert writes_to(manifest, "edge", "central") is True
+    assert writes_to(manifest, "central", "edge") is False
+    assert writes_to(manifest, "attic", "central") is False
+    metrics_of(data, "central")["remote_write"] = {"url": "https://m.example/api/v1/write"}
+    assert writes_to(manifest_from(data), "central", "central") is False
+    metrics_of(data, "edge")["remote_write"] = {"url": "https://m.example/api/v1/write"}
+    assert writes_to(manifest_from(data), "edge", "central") is False
+    metrics_of(data, "edge")["mirror"] = {"host": "central"}
+    assert writes_to(manifest_from(data), "edge", "central") is True
+    metrics_of(data, "edge")["mirror"] = {"url": CENTRAL_WRITE, "token_env": "AYE_T"}
+    assert writes_to(manifest_from(data), "edge", "central") is True
+
+
+def test_the_ingest_token_of_a_host_is_named_after_it() -> None:
+    assert ingest_env("edge") == "AYE_METRICS_INGEST_TOKEN_EDGE"
+    assert ingest_env("web-1-eu") == "AYE_METRICS_INGEST_TOKEN_WEB_1_EU"
+
+
+def test_every_host_that_writes_to_a_server_is_an_agent_with_its_own_forced_labels(
+    data: dict[str, Any],
+) -> None:
+    agent = {"role": "agent", "remote_write": {"host": "central"}}
+    data["hosts"]["web-1"] = {"arch": "amd64", "group": "web", "modules": {"metrics": agent}}
+    data["hosts"]["attic"] = {"arch": "amd64", "modules": {"node": {}}}
+    metrics_of(data, "central")["ingest_hosts"] = ["shop", "lab"]
+    store = "http://victoriametrics:8428/?extra_label=host="
+    assert ingest_agents(manifest_from(data), "central") == [
+        {
+            "host": "edge",
+            "env": "AYE_METRICS_INGEST_TOKEN_EDGE",
+            "url": f"{store}edge&extra_label=project=acme",
+        },
+        {
+            "host": "web-1",
+            "env": "AYE_METRICS_INGEST_TOKEN_WEB_1",
+            "url": f"{store}web-1&extra_label=project=acme&extra_label=group=web",
+        },
+        {"host": "lab", "env": "AYE_METRICS_INGEST_TOKEN_LAB", "url": f"{store}lab"},
+        {"host": "shop", "env": "AYE_METRICS_INGEST_TOKEN_SHOP", "url": f"{store}shop"},
+    ]
+
+
+def test_only_a_server_with_ingest_auth_has_agents_with_tokens(data: dict[str, Any]) -> None:
+    data["hosts"]["attic"] = {"arch": "amd64", "modules": {"node": {}}}
+    assert ingest_agents(manifest_from(data), "attic") == []
+    metrics_of(data, "edge")["ingest_auth"] = True
+    metrics_of(data, "edge")["ingest_hosts"] = ["lab"]
+    assert ingest_agents(manifest_from(data), "edge") == []
+    metrics_of(data, "central")["ingest_auth"] = False
+    assert ingest_agents(manifest_from(data), "central") == []
+
+
+def test_ingest_hosts_have_no_token_through_a_target_and_need_ingest_auth(
+    data: dict[str, Any],
+) -> None:
+    metrics_of(data, "central")["ingest_hosts"] = ["lab", "edge", "central"]
+    path = "hosts.central.modules.metrics.ingest_hosts"
+    rule = "metrics-ingest-auth"
+    itself = (path, rule, "central is this server, which writes to its own store without a token")
+    known = (path, rule, "edge already gets a token through its remote_write or mirror")
+    assert ingest_problems(manifest_from(data)) == [known, itself]
+    metrics_of(data, "edge")["remote_write"] = PROXIED
+    assert ingest_problems(manifest_from(data)) == [itself]
+    metrics_of(data, "edge")["mirror"] = {"host": "central"}
+    assert ingest_problems(manifest_from(data)) == [known, itself]
+    metrics_of(data, "central")["ingest_auth"] = False
+    assert ingest_problems(manifest_from(data)) == [
+        (path, rule, f"{name} gets a token only with ingest_auth: true")
+        for name in ("lab", "edge", "central")
+    ]
+
+
+def test_a_named_host_of_the_manifest_is_an_agent_with_all_its_labels_forced(
+    data: dict[str, Any],
+) -> None:
+    metrics_of(data, "edge")["remote_write"] = PROXIED
+    data["hosts"]["edge"]["group"] = "shops"
+    metrics_of(data, "central")["ingest_hosts"] = ["lab", "edge"]
+    store = "http://victoriametrics:8428/?extra_label=host="
+    assert ingest_agents(manifest_from(data), "central") == [
+        {
+            "host": "edge",
+            "env": "AYE_METRICS_INGEST_TOKEN_EDGE",
+            "url": f"{store}edge&extra_label=project=acme&extra_label=group=shops",
+        },
+        {"host": "lab", "env": "AYE_METRICS_INGEST_TOKEN_LAB", "url": f"{store}lab"},
+    ]
+
+
+def test_only_the_settings_of_a_server_with_ingest_auth_give_tokens(data: dict[str, Any]) -> None:
+    data["hosts"]["attic"] = {"arch": "amd64", "modules": {"node": {}}}
+    metrics_of(data, "edge")["ingest_auth"] = True
+    manifest = manifest_from(data)
+    assert ingest_settings(manifest, "attic") is None
+    assert ingest_settings(manifest, "edge") is None
+    found = ingest_settings(manifest, "central")
+    assert found is not None
+    assert (found["role"], found["ingest_hosts"]) == ("server", [])
+    metrics_of(data, "central")["ingest_auth"] = False
+    assert ingest_settings(manifest_from(data), "central") is None
+
+
+def test_the_url_targets_of_a_host_are_its_targets_that_name_no_host(data: dict[str, Any]) -> None:
+    data["hosts"]["attic"] = {"arch": "amd64", "modules": {"node": {}}}
+    assert url_targets(manifest_from(data), "attic") == {}
+    assert url_targets(manifest_from(data), "edge") == {}
+    metrics_of(data, "edge")["mirror"] = PROXIED
+    assert url_targets(manifest_from(data), "edge") == {"mirror": PROXIED}
+    other = {"url": "https://m.example/api/v1/write"}
+    metrics_of(data, "edge")["remote_write"] = other
+    assert url_targets(manifest_from(data), "edge") == {"remote_write": other, "mirror": PROXIED}
+
+
+def test_a_host_reports_to_a_store_it_names_or_one_that_names_it_and_it_reaches_by_url(
+    data: dict[str, Any],
+) -> None:
+    assert reports_to(manifest_from(data), "edge", "central") is True
+    metrics_of(data, "edge")["remote_write"] = PROXIED
+    assert reports_to(manifest_from(data), "edge", "central") is False
+    metrics_of(data, "central")["ingest_hosts"] = ["edge"]
+    assert reports_to(manifest_from(data), "edge", "central") is True
+    data["hosts"]["attic"] = {"arch": "amd64", "modules": {"node": {}}}
+    metrics_of(data, "central")["ingest_hosts"] = ["attic"]
+    assert reports_to(manifest_from(data), "attic", "central") is False
+    assert reports_to(manifest_from(data), "edge", "attic") is False
+
+
+def test_a_url_with_a_token_warns_while_no_store_of_the_manifest_knows_the_host(
+    data: dict[str, Any],
+) -> None:
+    data["hosts"]["attic"] = {"arch": "amd64", "modules": {"node": {}}}
+    metrics_of(data, "edge")["remote_write"] = {"url": "https://m.example/api/v1/write"}
+    metrics_of(data, "edge")["mirror"] = PROXIED
+    assert unnamed_targets(manifest_from(data), "edge") == ["mirror"]
+    assert ingest_warnings(manifest_from(data)) == [
+        (
+            "hosts.edge.modules.metrics.mirror",
+            "metrics-ingest-auth",
+            "if this url leads to central, edge gets 401 there: name it in the ingest_hosts of"
+            " that server and copy its AYE_METRICS_INGEST_TOKEN_EDGE into AYE_CENTRAL_TOKEN; if it"
+            " leads to another store, say so with without_auth: <why>",
+        )
+    ]
+    metrics_of(data, "edge")["without_auth"] = "the store of the customer"
+    assert ingest_warnings(manifest_from(data)) == []
+    del metrics_of(data, "edge")["without_auth"]
+    metrics_of(data, "central")["ingest_hosts"] = ["edge"]
+    assert unnamed_targets(manifest_from(data), "edge") == []
+
+
+def test_a_url_with_a_token_passes_without_another_store_that_takes_tokens(
+    data: dict[str, Any],
+) -> None:
+    metrics_of(data, "edge")["mirror"] = PROXIED
+    assert unnamed_targets(manifest_from(data), "edge") == []
+    metrics_of(data, "central")["remote_write"] = PROXIED
+    assert unnamed_targets(manifest_from(data), "central") == []
+    metrics_of(data, "edge")["remote_write"] = PROXIED
+    assert unnamed_targets(manifest_from(data), "edge") == ["remote_write", "mirror"]
+    metrics_of(data, "central")["ingest_auth"] = False
+    assert unnamed_targets(manifest_from(data), "edge") == []
+
+
+def test_the_warning_names_every_other_store_that_takes_tokens(data: dict[str, Any]) -> None:
+    metrics_of(data, "edge")["remote_write"] = PROXIED
+    data["hosts"]["attic"] = {
+        "arch": "amd64",
+        "modules": {"metrics": {"role": "server", "ingest_auth": True}},
+    }
+    ((_, _, message),) = ingest_warnings(manifest_from(data))
+    assert message.startswith("if this url leads to attic or central, edge gets 401 there: ")
+    metrics_of(data, "edge")["remote_write"] = {"host": "central"}
+    metrics_of(data, "central")["remote_write"] = PROXIED
+    ((path, _, message),) = ingest_warnings(manifest_from(data))
+    assert path == "hosts.central.modules.metrics.remote_write"
+    assert message.startswith("if this url leads to attic, central gets 401 there: ")

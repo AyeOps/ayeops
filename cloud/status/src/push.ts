@@ -1,4 +1,5 @@
 import type { Database } from "./db";
+import { readHealth } from "./health";
 import { BodyError, isRecord, json, parseJson, problem, readBody } from "./http";
 import { isState, type State } from "./states";
 import { componentIds, tenantById, type Tenant } from "./tenant";
@@ -156,5 +157,7 @@ export async function handlePush(
         .bind(tenant.id, component.id, push.ts, component.state),
     ),
   );
-  return json(202, { accepted: push.components.length });
+  const health = await readHealth(db, tenant.id, now);
+  const notices = health && { state: health.state, error: health.error };
+  return json(202, { accepted: push.components.length, notices });
 }

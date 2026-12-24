@@ -289,6 +289,11 @@
             ]
           }
         },
+        "uncatalogued": {
+          "type": "object",
+          "propertyNames": {"minLength": 1},
+          "additionalProperties": {"$ref": "#/$defs/waiver_text"}
+        },
         "units": {
           "type": "object",
           "propertyNames": {"$ref": "#/$defs/name"},

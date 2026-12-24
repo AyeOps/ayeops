@@ -227,6 +227,7 @@ def test_the_copies_are_left_to_their_owner(
     assert (
         f"secrets: AYE_OFFSITE_SECRET_ACCESS_KEY in {target.as_posix()}: missing, copy"
         " AYE_OBJECTSTORE_SECRET_ACCESS_KEY on central, when it runs Garage"
+        " (one key for every client, it can delete the copies of all)"
     ) in output(capsys).splitlines()
 
 

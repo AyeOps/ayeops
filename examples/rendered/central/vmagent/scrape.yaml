@@ -57,6 +57,10 @@ scrape_configs:
   static_configs:
   - targets:
     - loki:3100
+- job_name: loki-auth
+  static_configs:
+  - targets:
+    - loki-auth:8426
 - job_name: agentgateway
   static_configs:
   - targets:
@@ -132,6 +136,11 @@ scrape_configs:
     module:
     - http_2xx
   relabel_configs:
+  - regex: https://grafana\.ops\.acme\.example|https://portal\.ops\.acme\.example
+    replacement: http_route
+    source_labels:
+    - __address__
+    target_label: __param_module
   - source_labels:
     - __address__
     target_label: __param_target
@@ -147,6 +156,37 @@ scrape_configs:
     - https://mcp.acme.example
     - https://grafana.ops.acme.example
     - https://portal.ops.acme.example
+- job_name: blackbox-route
+  metrics_path: /probe
+  params:
+    module:
+    - tcp
+  relabel_configs:
+  - source_labels:
+    - __address__
+    target_label: __param_target
+  - source_labels:
+    - __param_target
+    target_label: instance
+  - replacement: blackbox:9115
+    target_label: __address__
+  static_configs:
+  - labels:
+      route: hub
+    targets:
+    - agentgateway:3000
+  - labels:
+      route: metrics
+    targets:
+    - victoriametrics:8428
+  - labels:
+      route: oncall
+    targets:
+    - goalert:8081
+  - labels:
+      route: portal
+    targets:
+    - portal:8080
 - job_name: blackbox-link
   metrics_path: /probe
   params:

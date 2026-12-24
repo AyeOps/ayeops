@@ -52,8 +52,9 @@ so a service declares what its backups promise in [`data`](manifest.md#data): th
 `aye check` holds the manifest to it ([data rules](rules.md#data-rules)):
 
 - `backup-rpo`: the dump job's threshold (longest gap plus grace) and the age of the daily
-  off-site copy (longest gap plus one retry) fit into the `rpo`; with an `rpo`, `backup-missing`
-  and `offsite-stale` fire at the `rpo` when it is the tighter limit;
+  off-site copy (longest gap plus one retry, plus the time from the start of the dump to its copy)
+  fit into the `rpo`; with an `rpo`, `backup-missing` fires at the `rpo` and `offsite-stale` at the
+  `rpo` minus the age the dump already has when it is copied, when that is the tighter limit;
 - `backup-placement`: for `criticality: critical`, two copies in different zones, one with
   another provider than the host when the hosts name their `provider`, and one append-only
   copy, which is off-site and so restore-tested every week;

@@ -23,6 +23,8 @@ from ayeops.baseline import (
     percent,
     quiet_factor,
     quiet_window,
+    retention_problems,
+    retention_warnings,
     row_id,
     rule_names,
     series_labels,
@@ -40,10 +42,10 @@ from ayeops.baseline import (
 from ayeops.checks import Check, check_alerts
 from ayeops.portal.pages import alert_specs
 from ayeops.promql import may_be_empty
-from ayeops.registry import Module
+from ayeops.registry import Module, load_modules
 from ayeops.render import HOSTS_DOWN, grafana_rules
 from ayeops.rules import check_nodata
-from tests.conftest import manifest_from, render_once, rules_hit
+from tests.conftest import check_once, manifest_from, render_once, rules_hit, warnings_hit
 from tests.test_incidents_agent import a as incidents_agent
 
 SPEC = {"metric": 'listings_total{app="trofey"}', "by": ["source", "category"]}
@@ -1128,4 +1130,101 @@ def test_a_clean_spec_has_no_problems() -> None:
     assert spec_problems("p", host) == []
     assert spec_problems("p", {"metric": "m", "skip": [{"match": {"a": "x"}}]}) == [
         ("p.skip.0", "baseline-skip", "skip matches a, which is not in by, so it matches nothing")
+    ]
+
+
+DAY = 86400
+
+
+@pytest.mark.parametrize(
+    ("spec", "seconds", "least", "full"),
+    [
+        ({"metric": "m"}, 3600, 15, 29),
+        ({"metric": "m", "window": "90m"}, 5400, 15, 29),
+        ({"metric": "m", "window": "24h"}, DAY, 15, 29),
+        ({"metric": "m", "window": "25h"}, DAY + 3600, 16, 30),
+    ],
+)
+def test_a_baseline_needs_two_weeks_and_its_window_in_the_store_and_wants_four(
+    spec: dict[str, Any], seconds: int, least: int, full: int
+) -> None:
+    two, four = 14 * DAY + seconds, 28 * DAY + seconds
+    assert retention_problems("p", spec, "the store", two - 1) == [
+        (
+            "p",
+            "baseline-retention",
+            "the baseline needs 2 earlier weeks and the store keeps fewer, so it stays learning"
+            f" and never fires: set it to {full}d (at least {least}d)",
+        )
+    ]
+    assert retention_problems("p", spec, "the store", two) == []
+    assert retention_warnings("p", spec, "the store", two - 1) == []
+    warning = (
+        "p",
+        "baseline-retention",
+        "the baseline compares 4 earlier weeks and the store keeps fewer, so one odd week moves"
+        f" the usual level: set it to {full}d",
+    )
+    assert retention_warnings("p", spec, "the store", two) == [warning]
+    assert retention_warnings("p", spec, "the store", four - 1) == [warning]
+    assert retention_warnings("p", spec, "the store", four) == []
+
+
+@pytest.mark.parametrize(
+    ("retention", "fails", "warns"),
+    [
+        ("7d", True, False),
+        ("14d", True, False),
+        ("2w", True, False),
+        ("15d", False, True),
+        ("28d", False, True),
+        ("29d", False, False),
+        ("1y", False, False),
+    ],
+)
+def test_the_metrics_retention_must_hold_the_weeks_a_baseline_compares(
+    data: dict[str, Any], retention: str, fails: bool, warns: bool
+) -> None:
+    data["hosts"]["central"]["modules"]["metrics"]["retention"] = retention
+    with_flow(data)
+    assert ("baseline-retention" in rules_hit(data)) is fails
+    assert ("baseline-retention" in warnings_hit(data)) is warns
+
+
+def test_the_default_retention_holds_every_week_of_a_baseline(data: dict[str, Any]) -> None:
+    del data["hosts"]["central"]["modules"]["metrics"]["retention"]
+    with_flow(data)
+    assert "baseline-retention" not in rules_hit(data) | warnings_hit(data)
+
+
+def test_a_short_retention_without_a_baseline_passes(data: dict[str, Any]) -> None:
+    data["hosts"]["central"]["modules"]["metrics"]["retention"] = "7d"
+    without_flows(data)
+    assert "baseline-retention" not in rules_hit(data) | warnings_hit(data)
+
+
+def test_an_invalid_retention_is_reported_once_and_never_crashes_the_warnings(
+    data: dict[str, Any],
+) -> None:
+    data["hosts"]["central"]["modules"]["metrics"]["retention"] = "soon"
+    with_flow(data)
+    assert rules_hit(data) == {"module-settings"}
+    assert "baseline-retention" not in warnings_hit(data)
+
+
+def test_the_retention_finding_names_the_baseline_and_the_setting(data: dict[str, Any]) -> None:
+    data["hosts"]["central"]["modules"]["metrics"]["retention"] = "7d"
+    with_flow(data)
+    index = len(data["services"]["web"]["alerts"]) - 1
+    found = [
+        (finding.path, finding.message)
+        for finding in check_once(manifest_from(data), load_modules())
+        if finding.rule == "baseline-retention"
+    ]
+    assert found == [
+        (
+            f"services.web.alerts.{index}.baseline",
+            "the baseline needs 2 earlier weeks and hosts.central.modules.metrics.retention (7d)"
+            " keeps fewer, so it stays learning and never fires: set it to 29d (at least 15d)",
+        )
     ]

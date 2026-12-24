@@ -5,6 +5,22 @@ modules:
     http:
       preferred_ip_protocol: ip4
       follow_redirects: true
+{% if route_probes.urls %}
+  http_route:
+    prober: http
+    timeout: 10s
+    http:
+      preferred_ip_protocol: ip4
+      follow_redirects: false
+      valid_status_codes: [200, 204, 301, 302, 303, 307, 308, 401]
+{% endif %}
+{% if route_probes.backends %}
+  tcp:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      preferred_ip_protocol: ip4
+{% endif %}
 {% if settings.internet or settings.gateway %}
   icmp:
     prober: icmp

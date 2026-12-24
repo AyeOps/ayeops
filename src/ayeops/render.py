@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import jinja2
 import yaml
@@ -28,7 +29,7 @@ from ayeops.baseline import dashboard as baseline_dashboard
 from ayeops.baseline import expand, is_baseline
 from ayeops.checks import baseline_sources, checks_context, service_alerts
 from ayeops.dashboards import build, localize, requirement_met
-from ayeops.datastores import job_rpos, offsite_max_age
+from ayeops.datastores import job_rpos, offsite_max_age, offsite_sources
 from ayeops.downtime import Downtime
 from ayeops.drill import LABEL as DRILL_LABEL
 from ayeops.drill import alert_drill_context, drill_alert, spec_of
@@ -41,7 +42,13 @@ from ayeops.links import linked as links_linked
 from ayeops.links import links_context
 from ayeops.local_modules import with_local_modules
 from ayeops.logins import credential_keys, host_logins
-from ayeops.logs import compose_project, declared_projects, logs_context, loki_datasource
+from ayeops.logs import (
+    compose_project,
+    declared_projects,
+    logs_context,
+    loki_datasource,
+    token_server,
+)
 from ayeops.manifest import Manifest
 from ayeops.mcp import mcp_context, mcp_files
 from ayeops.mounts import stamp_config_hashes
@@ -146,7 +153,7 @@ DASHBOARD_WORD = {"en": "dashboard", "uk": "дашборд"}
 
 
 def html_link(url: str, word: str) -> str:
-    return f' · <a href="{{{{ {url} }}}}">{word}</a>'
+    return f' · <a href="{escaped(url)}">{word}</a>'
 
 
 def mrkdwn_link(url: str, word: str) -> str:
@@ -161,23 +168,36 @@ def as_is(text: str) -> str:
     return text
 
 
-def shown(value: str) -> str:
-    return f"{{{{ {value} }}}}"
+def included(name: str, value: str, limit: int) -> str:
+    return f'{{{{ template "{name}" {value} }}}}'
+
+
+def cut(name: str, value: str, limit: int) -> str:
+    return f'{{{{ tmpl.Exec "{name}" {value} | printf "%.{limit}s" }}}}'
 
 
 def escaped(value: str) -> str:
-    return f'{{{{ template "aye.escape" {value} }}}}'
+    return included("aye.escape", value, 0)
 
 
 @dataclass(frozen=True)
 class MessageStyle:
     link: Callable[[str, str], str]
     strong: Callable[[str], str]
-    show: Callable[[str], str]
+    put: Callable[[str, str, int], str]
 
 
-TELEGRAM_STYLE = MessageStyle(html_link, html_strong, shown)
-SLACK_STYLE = MessageStyle(mrkdwn_link, as_is, escaped)
+NAME_LIMIT = 200
+SCOPE_LIMIT = 100
+SUMMARY_LIMIT = 2400
+LIST_LIMITS = {"Firing": 1800, "Resolved": 600}
+TELEGRAM_STYLE = MessageStyle(html_link, html_strong, cut)
+TELEGRAM_ESCAPE = (
+    '{{ define "aye.escape" }}{{ . | reReplaceAll "&" "&amp;" '
+    '| reReplaceAll "<" "&lt;" | reReplaceAll ">" "&gt;" '
+    '| reReplaceAll "\\"" "&quot;" }}{{ end }}'
+)
+SLACK_STYLE = MessageStyle(mrkdwn_link, as_is, included)
 SLACK_ESCAPE = (
     '{{ define "aye.escape" }}{{ . | reReplaceAll "&" "&amp;" '
     '| reReplaceAll "<" "&lt;" | reReplaceAll ">" "&gt;" }}{{ end }}'
@@ -186,17 +206,22 @@ SLACK_ESCAPE = (
 
 def message_group(state: str, mark: str, style: MessageStyle) -> str:
     alerts = f".Alerts.{state}"
+    limit = LIST_LIMITS[state]
     return (
         f"{{{{ if {alerts} }}}}{mark} "
-        + style.strong(f"{{{{ len {alerts} }}}} x " + style.show(".CommonLabels.alertname"))
+        + style.strong(
+            f"{{{{ len {alerts} }}}} x "
+            + style.put("aye.escape", ".CommonLabels.alertname", NAME_LIMIT)
+        )
         + "{{ if .GroupLabels.scope }} · "
-        + style.show(".GroupLabels.scope")
+        + style.put("aye.escape", ".GroupLabels.scope", SCOPE_LIMIT)
         + "{{ end }}"
         + f'{{{{ template "aye.links" index {alerts} 0 }}}}\n'
-        + f"{{{{ if .CommonLabels.host }}}}{{{{ range {alerts} }}}}"
-        + style.show(".Annotations.summary")
-        + "\n{{ end }}"
-        + f'{{{{ else }}}}{{{{ template "aye.hosts" {alerts} }}}}\n{{{{ end }}}}\n{{{{ end }}}}'
+        + "{{ if .CommonLabels.host }}"
+        + style.put("aye.summaries", alerts, limit)
+        + "{{ else }}"
+        + style.put("aye.hosts", alerts, limit)
+        + "\n{{ end }}\n{{ end }}"
     )
 
 
@@ -208,8 +233,14 @@ def message_parts(lang: str, style: MessageStyle) -> str:
     word = DASHBOARD_WORD.get(lang, DASHBOARD_WORD["en"])
     return (
         '{{ define "aye.host" }}'
-        "{{ if .Labels.host }}{{ .Labels.host }}{{ else }}{{ .Labels.instance }}{{ end }}"
-        "{{ end }}"
+        "{{ if .Labels.host }}"
+        + escaped(".Labels.host")
+        + "{{ else if .Labels.instance }}"
+        + escaped(".Labels.instance")
+        + "{{ end }}{{ end }}"
+        '{{ define "aye.summaries" }}{{ range . }}{{ if .Annotations.summary }}'
+        + escaped(".Annotations.summary")
+        + "{{ end }}\n{{ end }}{{ end }}"
         '{{ define "aye.hosts" }}{{ template "aye.host" index . 0 }}'
         '{{ range slice . 1 }}, {{ template "aye.host" . }}{{ end }}{{ end }}'
         '{{ define "aye.links" }}'
@@ -225,13 +256,18 @@ def message_parts(lang: str, style: MessageStyle) -> str:
 
 def telegram_template(lang: str) -> str:
     return (
-        message_parts(lang, TELEGRAM_STYLE)
+        TELEGRAM_ESCAPE
+        + message_parts(lang, TELEGRAM_STYLE)
         + '{{ define "aye.telegram" }}{{ if gt (len .Alerts) 1 }}'
         + message_groups(TELEGRAM_STYLE)
         + "{{ else }}{{ range .Alerts }}"
-        '{{ if eq .Status "firing" }}🔴{{ else }}✅{{ end }} <b>{{ .Labels.alertname }}</b>\n'
-        "{{ .Annotations.summary }}\n"
-        '{{ .Labels.host }}{{ template "aye.links" . }}'
+        '{{ if eq .Status "firing" }}🔴{{ else }}✅{{ end }} <b>'
+        + cut("aye.escape", ".Labels.alertname", NAME_LIMIT)
+        + "</b>\n"
+        + cut("aye.escape", ".Annotations.summary", SUMMARY_LIMIT)
+        + "\n"
+        + cut("aye.escape", ".Labels.host", NAME_LIMIT)
+        + '{{ template "aye.links" . }}'
         "\n\n{{ end }}{{ end }}{{ end }}"
     )
 
@@ -253,7 +289,9 @@ def slack_template(lang: str) -> str:
         + message_groups(SLACK_STYLE)
         + "{{ else }}{{ range .Alerts }}"
         + escaped(".Annotations.summary")
-        + '\n{{ .Labels.host }}{{ template "aye.links" . }}'
+        + "\n"
+        + escaped(".Labels.host")
+        + '{{ template "aye.links" . }}'
         "{{ end }}{{ end }}{{ end }}"
     )
 
@@ -375,11 +413,48 @@ def blackbox_wanted(probes: dict[str, Any] | None) -> bool:
     return any((probes or {}).get(key) for key in ("http", "internet", "gateway", "links"))
 
 
+def ingress_names(manifest: Manifest) -> set[str]:
+    found = set()
+    for host in manifest.hosts:
+        ingress = link_settings(manifest.host_modules(host)).get("ingress") or {}
+        found |= {f"{route}.{ingress.get('domain')}" for route in ingress.get("routes") or {}}
+    return found
+
+
+DEFAULT_PORTS = {"http": ":80", "https": ":443"}
+
+
+def ingress_name(url: str) -> str:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    name = parts.netloc.rpartition("@")[2].lower()
+    return name.removesuffix(DEFAULT_PORTS.get(parts.scheme, ""))
+
+
+def route_probes(manifest: Manifest, all_settings: dict[str, Any]) -> dict[str, Any]:
+    probes = all_settings.get("probes")
+    names = ingress_names(manifest)
+    urls = [url for url in (probes or {}).get("http") or [] if ingress_name(url) in names]
+    routes = (all_settings.get("ingress") or {}).get("routes") or {}
+    redirected = [name for name, used in route_middlewares(all_settings).items() if used]
+    return {
+        "urls": "|".join(re.escape(url) for url in urls),
+        "backends": [
+            {"route": name, "target": str(routes[name])}
+            for name in sorted(redirected)
+            if blackbox_wanted(probes)
+        ],
+    }
+
+
 def host_context(
     manifest: Manifest, host: str, all_settings: dict[str, Any], reader: bool = False
 ) -> dict[str, Any]:
     spec = manifest.hosts[host]
     metrics = all_settings.get("metrics")
+    ship_targets = metricstore.ship_targets(manifest, metrics or {})
     return {
         "host": {
             "name": host,
@@ -393,13 +468,21 @@ def host_context(
         "timezone": manifest.timezone,
         "contact": manifest.contact,
         "mail": mail_context(manifest),
-        "metrics_ship": metricstore.ship_flags(metricstore.ship_targets(manifest, metrics or {})),
+        "metrics_ship": metricstore.ship_flags(ship_targets),
+        "metrics_ship_env": metricstore.ship_env(ship_targets),
         "metrics_store": metricstore.context(metrics),
+        "metrics_ingest": metricstore.ingest_agents(manifest, host),
         "checks": checks_context(manifest, host, all_settings.get("checks") or {}),
         "textfile": textfile_source(all_settings),
         "logs": logs_context(manifest, host, all_settings.get("logs")),
+        "logs_token_server": token_server(manifest, host),
         "offsite": offsite_context(manifest, host, all_settings.get("offsite"))
-        | {"max_age": offsite_max_age(manifest, host)},
+        | {
+            "max_age": offsite_max_age(manifest, host),
+            "sources": json.dumps(
+                offsite_sources(manifest, host, all_settings), separators=(",", ":")
+            ),
+        },
         "backups": backups_context(
             all_settings, job_rpos(manifest, host), known_databases(manifest)
         ),
@@ -410,6 +493,7 @@ def host_context(
         "status": reporter_context(manifest, all_settings.get("status")),
         "blackbox": blackbox_wanted(all_settings.get("probes")),
         "links": links_context(manifest, host, all_settings.get("probes")),
+        "route_probes": route_probes(manifest, all_settings),
         "mcp": mcp_context(manifest, host, all_settings.get("mcp")),
         "autopilot": autopilot_context(manifest, host, all_settings),
         "grafana_reader": grafana_reader.context(reader and "grafana" in all_settings),
@@ -952,6 +1036,14 @@ def grafana_rules(
     return {"apiVersion": 1, "groups": groups}
 
 
+def grafana_queries(manifest: Manifest, modules: dict[str, Module]) -> dict[str, str]:
+    return {
+        str(rule["uid"]): str(rule["data"][0]["model"]["expr"]).replace("$$", "$")
+        for group in grafana_rules(manifest, modules)["groups"]
+        for rule in group["rules"]
+    }
+
+
 def contact_receiver(manifest: Manifest) -> dict[str, Any] | None:
     if manifest.contact == "telegram":
         return {
@@ -1170,19 +1262,6 @@ def grafana_host(manifest: Manifest, modules: dict[str, Module]) -> dict[str, An
         settings = host_settings(manifest, host, modules)
         if "grafana" in settings:
             return settings
-    return None
-
-
-def grafana_root_url(settings: dict[str, Any]) -> str | None:
-    grafana = settings.get("grafana") or {}
-    if grafana.get("root_url"):
-        return str(grafana["root_url"])
-    if not settings.get("auth"):
-        return None
-    ingress = settings.get("ingress") or {}
-    for name, target in sorted((ingress.get("routes") or {}).items()):
-        if str(target).split(":")[0] == "grafana":
-            return f"https://{name}.{ingress['domain']}"
     return None
 
 

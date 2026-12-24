@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from ayeops.drill import DELIVERY_QUERY, spec_of, stale_seconds
+from ayeops.grafana_reader import grafana_root_url
 from ayeops.manifest import Manifest
 from ayeops.registry import load_modules
 
@@ -26,10 +27,13 @@ def watched_settings(manifest: Manifest, host: str) -> dict[str, dict[str, Any]]
 
 
 def grafana_health(address: str, settings: dict[str, Any]) -> str | None:
-    root = str(settings.get("root_url") or "").rstrip("/")
-    if root.startswith("https://"):
-        return f"{root}/api/health"
-    if GRAFANA_PORT in (settings.get("expose") or []):
+    grafana = settings.get("grafana")
+    if grafana is None:
+        return None
+    root = grafana_root_url(settings)
+    if root and root.startswith("https://"):
+        return f"{root.rstrip('/')}/api/health"
+    if GRAFANA_PORT in (grafana.get("expose") or []):
         return f"http://{address}:{GRAFANA_PORT}/api/health"
     return None
 
@@ -40,8 +44,7 @@ def default_checks(manifest: Manifest, watch: str) -> list[dict[str, Any]]:
     address = str(manifest.hosts[watch].get("address") or watch)
     settings = watched_settings(manifest, watch)
     checks: list[dict[str, Any]] = []
-    grafana = settings.get("grafana")
-    url = grafana_health(address, grafana) if grafana is not None else None
+    url = grafana_health(address, settings)
     if url:
         checks.append({"name": "grafana", "kind": "http", "url": url, "contains": GRAFANA_HEALTHY})
     metrics = settings.get("metrics") or {}
@@ -56,7 +59,7 @@ def default_checks(manifest: Manifest, watch: str) -> list[dict[str, Any]]:
                 "max_age_seconds": 180,
             }
         )
-        drill = spec_of(grafana)
+        drill = spec_of(settings.get("grafana"))
         if drill is not None:
             checks.append(
                 {
@@ -91,6 +94,13 @@ def merged_checks(
 def sentinel_checks(manifest: Manifest, settings: dict[str, Any]) -> list[dict[str, Any]]:
     watch = str(settings.get("watch") or "")
     return merged_checks(default_checks(manifest, watch), list(settings.get("checks") or []))
+
+
+def grafana_unwatched(manifest: Manifest, watch: str, settings: dict[str, Any]) -> bool:
+    if "grafana" not in manifest.host_modules(watch):
+        return False
+    entries = default_checks(manifest, watch) + list(settings.get("checks") or [])
+    return all(entry["name"] != "grafana" for entry in entries)
 
 
 def digest_url(settings: dict[str, Any], checks: list[dict[str, Any]]) -> str:
@@ -160,8 +170,19 @@ def sentinel_problems(manifest: Manifest) -> list[Problem]:
                 (
                     f"{path}.checks",
                     "sentinel-checks",
-                    f"{watch} runs no grafana with root_url or exposed 3000 and no metrics server"
-                    " exposing 8428, so there is nothing to check by default: list checks",
+                    f"{watch} runs no grafana with an https root_url or exposed 3000 and no metrics"
+                    " server exposing 8428, so there is nothing to check by default: list checks",
+                )
+            )
+        elif grafana_unwatched(manifest, watch, settings):
+            problems.append(
+                (
+                    f"{path}.checks",
+                    "sentinel-checks",
+                    f"{watch} runs grafana, which sends every alert, and nothing here checks it:"
+                    " it has no https root_url, no ingress route with auth and no exposed 3000."
+                    " Give it one of them, or list a check named grafana with kind and url"
+                    " (enabled: false when that is a decision)",
                 )
             )
         for check in checks:

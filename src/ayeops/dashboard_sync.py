@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ayeops.defaults import UsageError, add_manifest
+from ayeops.grafana_reader import grafana_root_url
 from ayeops.local_modules import with_local_modules
 from ayeops.logs import LOKI_DATASOURCE_UID, logs_settings
 from ayeops.manifest import Manifest, load_manifest
@@ -24,7 +25,6 @@ from ayeops.render import (
     DATASOURCE_TYPES,
     DATASOURCE_UID,
     dump_json,
-    grafana_root_url,
     host_settings,
     module_dashboards,
     project_dashboard_files,

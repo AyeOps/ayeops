@@ -3,7 +3,6 @@ from __future__ import annotations
 import datetime as dt
 import importlib.util
 import json
-import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -23,6 +22,8 @@ from ayeops.offsite import (
 from ayeops.portal.graph import build_graph
 from ayeops.registry import Module
 from ayeops.render import grafana_rules, host_compose, host_scrape
+from ayeops.rules import check_warnings
+from ayeops.texthygiene import tracked_files
 from tests.conftest import ROOT, manifest_from, pinned, render_once, rules_hit, tag_of
 
 ADMIN = ROOT / "src" / "ayeops" / "modules" / "objectstore" / "files" / "reststore_admin.py"
@@ -99,8 +100,19 @@ def test_the_htpasswd_is_built_in_tmpfs_from_variables_never_from_literals(
     assert 'printf "%s" "$$AYE_RESTSTORE_EDGE_PASSWORD" | htpasswd -B -i' in script
     assert 'printf "%s" "$$AYE_RESTSTORE_METRICS_PASSWORD" | htpasswd -B -i' in script
     assert "htpasswd -b" not in script
-    for name, value in server["environment"].items():
+    secrets = {name: value for name, value in server["environment"].items() if name != "TMPDIR"}
+    assert len(secrets) == 2
+    for name, value in secrets.items():
         assert value == "${" + name + ":?set " + name + "}"
+
+
+def test_htpasswd_finds_a_writable_temporary_directory_in_the_read_only_container(
+    rest: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    server = central(rest, modules)["rest-server"]
+    writable = {mount.split(":")[0] for mount in server["tmpfs"]}
+    assert server["read_only"] is True
+    assert server["environment"]["TMPDIR"] in writable
 
 
 def test_the_store_listens_on_public_bind_only_when_exposed(
@@ -234,23 +246,15 @@ def test_every_secret_lands_in_the_env_examples_and_nowhere_else(
 
 
 def test_no_htpasswd_or_bcrypt_hash_is_ever_committed() -> None:
-    listed = subprocess.run(
-        ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
-    ).stdout.decode("utf-8")
-    names = [name for name in listed.split("\0") if name]
-    assert not [name for name in names if Path(name).name in {".htpasswd", "htpasswd"}]
+    paths = tracked_files(ROOT)
+    assert not [path for path in paths if path.name in {".htpasswd", "htpasswd"}]
     hashes = []
-    for name in names:
-        path = ROOT / name
-        if (
-            path == Path(__file__)
-            or not path.is_file()
-            or path.suffix in {".png", ".ico", ".woff2", ".jpg", ".webp"}
-        ):
+    for path in paths:
+        if path == Path(__file__) or path.suffix in {".png", ".ico", ".woff2", ".jpg", ".webp"}:
             continue
         text = path.read_bytes().decode("utf-8", "replace")
         if any(marker in text for marker in ("$2y$", "$2b$", "$apr1$")):
-            hashes.append(name)
+            hashes.append(path)
     assert hashes == []
 
 
@@ -266,7 +270,9 @@ def test_rest_server_alerts_compare_with_bool_and_down_fires_on_silence(
     assert down["noDataState"] == "Alerting"
     maintenance = rules["Off-site retention on the store failed or older than 50 hours"]
     quota = rules["Append-only store above 80 % of its quota"]
-    for rule in (down, maintenance, quota):
+    forged = rules["Off-site snapshots on the store look forged"]
+    assert forged["labels"]["severity"] == "critical"
+    for rule in (down, maintenance, quota, forged):
         expr = rule["data"][0]["model"]["expr"]
         assert "bool" in expr
     assert maintenance["noDataState"] == "OK"
@@ -377,7 +383,8 @@ def test_contexts_without_a_rest_server(data: dict[str, Any]) -> None:
     }
     garage = reststore_context(manifest, "central", {"provider": "garage"})
     assert (garage["enabled"], garage["garage"]) == (False, True)
-    context = offsite_context(manifest, "edge", {"source": "/b/x.dump", "target": {"host": "x"}})
+    settings = {"source": "/b/x.dump", "target": {"host": "x"}, "verify": "none"}
+    context = offsite_context(manifest, "edge", settings)
     assert (context["append_only"], context["rest_user"]) == (False, "")
 
 
@@ -438,3 +445,32 @@ def test_both_providers_on_two_hosts_get_both_alert_sets(
     rest["hosts"]["edge"]["modules"]["objectstore"] = {}
     names = alert_names(rest, modules)
     assert {"Object store down", "Append-only backup store down"} <= names
+
+
+SHARED = (
+    "hosts.central.modules.objectstore",
+    "offsite-shared-key",
+    "edge, edge-2 share one Garage key, so whoever takes over one of them can delete the off-site"
+    " copies of all: provider rest-server gives every host its own user and repository",
+)
+
+
+def shared_keys(data: dict[str, Any]) -> list[tuple[str, str, str]]:
+    return [
+        (found.path, found.rule, found.message)
+        for found in check_warnings(manifest_from(data))
+        if found.rule == "offsite-shared-key"
+    ]
+
+
+def test_a_garage_store_with_more_than_one_client_warns_about_the_shared_key(
+    data: dict[str, Any],
+) -> None:
+    assert shared_keys(data) == []
+    data["hosts"]["edge-2"] = {**data["hosts"]["edge"], "address": "10.8.0.3"}
+    assert shared_keys(data) == [SHARED]
+
+
+def test_a_rest_server_with_two_clients_shares_no_key(rest: dict[str, Any]) -> None:
+    rest["hosts"]["edge-2"] = {**rest["hosts"]["edge"], "address": "10.8.0.3"}
+    assert shared_keys(rest) == []

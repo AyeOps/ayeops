@@ -7,6 +7,7 @@ import re
 import socket
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +20,7 @@ DURATION = re.compile(r"^(\d+)([smh])$")
 DURATION_FACTORS = {"s": 1, "m": 60, "h": 3600}
 SCHEDULE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 MAX_USED_SPACE_API = (1, 48)
+ANONYMOUS_PRUNE_API = (1, 42)
 STOPPED = {"created", "exited", "dead"}
 KINDS = ("containers", "images", "build_cache", "volumes")
 PREFIX = "ayeops_hygiene_"
@@ -76,6 +78,17 @@ def build_prune_query(version: str, keep: int) -> dict[str, str]:
     return {"all": "true", "keep-storage": str(keep)}
 
 
+def spares_named_volumes(version: str) -> bool:
+    return api_version(version) >= ANONYMOUS_PRUNE_API
+
+
+def refusal(version: str) -> str:
+    return (
+        f"volumes not pruned: a volume prune of Docker API {version} deletes named volumes too, "
+        "volumes: true needs Docker Engine 23 (API 1.42)"
+    )
+
+
 def filters(**values: str) -> dict[str, str]:
     return {"filters": json.dumps({key: [value] for key, value in values.items()})}
 
@@ -112,11 +125,19 @@ def build_cache_reclaimable(entries: Iterable[Mapping[str, Any]], keep: int) -> 
     return min(max(build_cache_bytes(listed) - keep, 0), idle)
 
 
-def removable_volumes(volumes: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+def mounted_volumes(container: Mapping[str, Any]) -> set[str]:
+    return {str(m.get("Name") or "") for m in container.get("Mounts") or []} - {""}
+
+
+def removable_volumes(
+    volumes: Iterable[Mapping[str, Any]], pruned: Iterable[Mapping[str, Any]] = ()
+) -> list[Mapping[str, Any]]:
+    released = Counter(name for container in pruned for name in mounted_volumes(container))
     return [
         v
         for v in volumes
-        if ANONYMOUS in (v.get("Labels") or {}) and (v.get("UsageData") or {}).get("RefCount") == 0
+        if ANONYMOUS in (v.get("Labels") or {})
+        and (v.get("UsageData") or {}).get("RefCount") in range(released[str(v.get("Name"))] + 1)
     ]
 
 
@@ -206,13 +227,14 @@ class Snapshot:
 class Report:
     started: float
     dry_run: bool
-    finished: float
+    finished: float = 0.0
     success: bool = False
     before: Snapshot | None = None
     after: Snapshot | None = None
     bytes: dict[str, int] = field(default_factory=dict)
     counts: dict[str, int] = field(default_factory=dict)
     journal: int | None = None
+    volumes_refused: bool = False
     error: str = ""
 
 
@@ -247,7 +269,7 @@ def prune(api: Api, settings: Settings, version: str, report: Report) -> None:
         ("images", "/images/prune", filters(dangling="false", until=settings.images_until)),
         ("build_cache", "/build/prune", build_prune_query(version, settings.build_cache_keep)),
     ]
-    if settings.volumes:
+    if settings.volumes and not report.volumes_refused:
         calls.append(("volumes", "/volumes/prune", {}))
     removed_key = {
         "containers": "ContainersDeleted",
@@ -273,17 +295,17 @@ def estimate(api: Api, settings: Settings, now: float, report: Report) -> None:
     report.bytes["images"] = sum(image_unique_bytes(i) for i in old)
     entries = system_df(api, "build-cache").get("BuildCache") or []
     report.bytes["build_cache"] = build_cache_reclaimable(entries, settings.build_cache_keep)
-    if settings.volumes:
-        volumes = removable_volumes(system_df(api, "volume").get("Volumes") or [])
+    if settings.volumes and not report.volumes_refused:
+        volumes = removable_volumes(system_df(api, "volume").get("Volumes") or [], stale)
         report.counts["volumes"] = len(volumes)
         report.bytes["volumes"] = sum(volume_bytes(v) for v in volumes)
 
 
 def run_once(api: Api, settings: Settings, wall: Callable[[], float] = time.time) -> Report:
-    started = wall()
-    report = Report(started=started, dry_run=settings.dry_run, finished=started)
+    report = Report(started=wall(), dry_run=settings.dry_run)
     try:
         version = str(api("GET", "/version", {}).get("ApiVersion") or "1.24")
+        report.volumes_refused = settings.volumes and not spares_named_volumes(version)
         report.before = snapshot(api, settings)
         if settings.dry_run:
             estimate(api, settings, report.started, report)
@@ -291,7 +313,9 @@ def run_once(api: Api, settings: Settings, wall: Callable[[], float] = time.time
         else:
             prune(api, settings, version, report)
             report.after = snapshot(api, settings)
-        report.success = True
+        report.success = not report.volumes_refused
+        if report.volumes_refused:
+            report.error = refusal(version)
     except Exception as error:
         report.error = f"{type(error).__name__}: {error}"
     if settings.journal is not None:
@@ -314,6 +338,7 @@ def render_metrics(report: Report, settings: Settings, success_at: float) -> str
         metric("last_success_timestamp_seconds", round(success_at)),
         metric("run_duration_seconds", round(report.finished - report.started, 3)),
         metric("dry_run", int(report.dry_run)),
+        metric("volume_prune_refused", int(report.volumes_refused)),
         metric("build_cache_keep_bytes", settings.build_cache_keep),
     ]
     bytes_name, count_name = (
@@ -407,6 +432,7 @@ def log(report: Report) -> None:
                 "dry_run": report.dry_run,
                 "success": report.success,
                 "error": report.error,
+                "volumes_refused": report.volumes_refused,
                 "bytes": report.bytes,
                 "counts": report.counts,
                 "before": vars(report.before) if report.before else None,

@@ -11,6 +11,7 @@ import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -46,7 +47,9 @@ HELP = {
     "ayeops_ai_provider_enabled": "1 when the admin key of the provider is set",
     "ayeops_ai_query_success": "1 when the last query of the dataset answered",
     "ayeops_ai_last_success_timestamp_seconds": "When every dataset of the provider last answered",
-    "ayeops_ai_poll_timestamp_seconds": "When the last poll finished",
+    "ayeops_ai_poll_timestamp_seconds": "When the last complete poll began,"
+    " or the exporter started",
+    "ayeops_ai_poll_max_age_seconds": "Age of the last complete poll that counts as stale",
     "ayeops_ai_api_requests_total": "HTTP requests sent to the provider APIs",
     "ayeops_ai_query_errors_total": "Queries that failed",
 }
@@ -57,6 +60,10 @@ class ProviderError(Exception):
     def __init__(self, message: str, status: int = 0):
         super().__init__(message)
         self.status = status
+
+
+def reason(error: Exception) -> str:
+    return (str(error) or type(error).__name__)[:300]
 
 
 def labels(**pairs: str) -> Labels:
@@ -323,6 +330,11 @@ class Config:
     providers: list[Provider]
     spike_floor_usd: float = 1.0
     keys: dict[str, str] = field(default_factory=dict)
+    refresh_seconds: int = 900
+
+    @property
+    def max_age(self) -> int:
+        return 3 * self.refresh_seconds + 600
 
     def enabled(self) -> list[Provider]:
         return [p for p in self.providers if self.keys.get(p.name)]
@@ -335,6 +347,8 @@ def http_get(url: str, headers: Mapping[str, str]) -> Any:
             return json.load(response)
     except urllib.error.HTTPError as error:
         raise ProviderError(f"HTTP {error.code}", status=error.code) from None
+    except (OSError, HTTPException) as error:
+        raise ProviderError(reason(error)) from error
 
 
 def log_json(record: Mapping[str, Any]) -> None:
@@ -414,7 +428,13 @@ def openai_queries(now: datetime) -> dict[str, tuple[str, list[tuple[str, str]]]
 
 
 class Exporter:
-    def __init__(self, config: Config, clients: Mapping[str, Client], log: Log = log_json):
+    def __init__(
+        self,
+        config: Config,
+        clients: Mapping[str, Client],
+        log: Log = log_json,
+        clock: Callable[[], float] = time.time,
+    ):
         self.config = config
         self.clients = dict(clients)
         self.log = log
@@ -422,6 +442,8 @@ class Exporter:
         self.requests_total: dict[str, int] = {}
         self.errors_total: dict[tuple[str, str], int] = {}
         self.last_success: dict[str, float] = {}
+        self.clock = clock
+        self.polled = clock()
         self.lock = threading.Lock()
 
     def run(
@@ -435,7 +457,7 @@ class Exporter:
         key = labels(provider=client.provider, dataset=dataset)
         try:
             produced = parse(client.pages(*query))
-        except (ProviderError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        except Exception as error:
             self.errors_total[(client.provider, dataset)] = (
                 self.errors_total.get((client.provider, dataset), 0) + 1
             )
@@ -445,7 +467,7 @@ class Exporter:
                     "provider": client.provider,
                     "dataset": dataset,
                     "status": getattr(error, "status", 0),
-                    "error": str(error)[:300],
+                    "error": reason(error),
                 }
             )
             out.append(("ayeops_ai_query_success", key, 0))
@@ -478,7 +500,7 @@ class Exporter:
             self.last_success[provider.name] = now.timestamp()
 
     def refresh(self, now: datetime | None = None) -> None:
-        moment = now or datetime.now(UTC)
+        moment = now or datetime.fromtimestamp(self.clock(), UTC)
         began = time.monotonic()
         out: list[Sample] = []
         enabled = {provider.name for provider in self.config.enabled()}
@@ -502,7 +524,6 @@ class Exporter:
                         self.last_success[provider.name],
                     )
                 )
-        out.append(("ayeops_ai_poll_timestamp_seconds", (), moment.timestamp()))
         failed = sum(1 for name, _, value in out if name == "ayeops_ai_query_success" and not value)
         self.log(
             {
@@ -514,36 +535,54 @@ class Exporter:
         )
         with self.lock:
             self.samples = out
+            self.polled = moment.timestamp()
+
+    def healthy(self) -> bool:
+        with self.lock:
+            return self.clock() - self.polled <= self.config.max_age
 
     def metrics(self) -> str:
         with self.lock:
-            counters: list[Sample] = [
+            own: list[Sample] = [
+                ("ayeops_ai_poll_timestamp_seconds", (), self.polled),
+                ("ayeops_ai_poll_max_age_seconds", (), float(self.config.max_age)),
+            ]
+            own += [
                 ("ayeops_ai_api_requests_total", labels(provider=name), float(count))
-                for name, count in self.requests_total.items()
+                for name, count in list(self.requests_total.items())
             ]
-            counters += [
+            own += [
                 ("ayeops_ai_query_errors_total", labels(provider=p, dataset=d), float(count))
-                for (p, d), count in self.errors_total.items()
+                for (p, d), count in list(self.errors_total.items())
             ]
-            return render([*self.samples, *counters])
+            return render([*self.samples, *own])
 
 
-def serve(exporter: Exporter, port: int, refresh_seconds: int) -> None:
-    def refresh_forever() -> None:
-        while True:
-            exporter.refresh()
-            time.sleep(refresh_seconds)
+def poll_once(exporter: Exporter) -> None:
+    try:
+        exporter.refresh()
+    except Exception as error:
+        exporter.log({"event": "poll_crashed", "error": repr(error)})
 
+
+def run_forever(exporter: Exporter, sleep: Callable[[float], None] = time.sleep) -> None:
+    while True:
+        poll_once(exporter)
+        sleep(exporter.config.refresh_seconds)
+
+
+def make_server(exporter: Exporter, port: int) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            status = 200
             if self.path == "/health":
-                body = b"ok\n"
+                status, body = (200, b"ok\n") if exporter.healthy() else (503, b"stale\n")
             elif self.path == "/metrics":
                 body = exporter.metrics().encode()
             else:
                 self.send_error(404)
                 return
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", "text/plain; version=0.0.4")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -552,8 +591,7 @@ def serve(exporter: Exporter, port: int, refresh_seconds: int) -> None:
         def log_message(self, format: str, *args: Any) -> None:
             return
 
-    threading.Thread(target=refresh_forever, daemon=True).start()
-    ThreadingHTTPServer(("", port), Handler).serve_forever()
+    return ThreadingHTTPServer(("", port), Handler)
 
 
 def split_list(text: str) -> list[str]:
@@ -584,6 +622,7 @@ def config_from(env: Mapping[str, str]) -> Config:
         providers=providers,
         spike_floor_usd=float(env.get("AYE_AI_SPIKE_FLOOR_USD", "1")),
         keys={p.name: env.get(KEY_ENV[p.name], "").strip() for p in providers},
+        refresh_seconds=int(env.get("AYE_AI_REFRESH_SECONDS", "900")),
     )
 
 
@@ -594,16 +633,17 @@ def clients_for(config: Config, get: Get = http_get) -> dict[str, Client]:
 def main() -> None:
     env = os.environ
     config = config_from(env)
-    refresh_seconds = int(env.get("AYE_AI_REFRESH_SECONDS", "900"))
     log_json(
         {
             "event": "start",
             "providers": [p.name for p in config.providers],
             "enabled": [p.name for p in config.enabled()],
-            "refresh_seconds": refresh_seconds,
+            "refresh_seconds": config.refresh_seconds,
         }
     )
-    serve(Exporter(config, clients_for(config)), int(env["AYE_AI_PORT"]), refresh_seconds)
+    exporter = Exporter(config, clients_for(config))
+    threading.Thread(target=run_forever, args=(exporter,), daemon=True).start()
+    make_server(exporter, int(env["AYE_AI_PORT"])).serve_forever()
 
 
 if __name__ == "__main__":

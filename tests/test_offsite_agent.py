@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -108,9 +109,14 @@ class FakeRestic:
         return next(call for call in self.calls if call[0] == verb)
 
 
-def config(**changes: Any) -> Any:
+ACME = agent.Source("acme-db", "/var/backups/acme/*.dump", DAY, "pg_dump")
+WEEKLY = agent.Source("files", "/var/backups/files/*.tar", 7 * DAY, "none")
+SOURCES = json.dumps([ACME.__dict__, WEEKLY.__dict__])
+
+
+def config(verify: str = "pg_dump", **changes: Any) -> Any:
     base = agent.Config(
-        source="/var/backups/acme/*.dump",
+        sources=(replace(ACME, verify=verify),),
         host="edge",
         schedule=(5, 30),
         timezone="Europe/Kyiv",
@@ -118,7 +124,6 @@ def config(**changes: Any) -> Any:
         restore_every_days=7,
         settle_seconds=900,
         retry_seconds=3600,
-        verify="pg_dump",
         quota_bytes=40 * 1024**3,
         state_path=Path("state.json"),
         textfile=Path("offsite.prom"),
@@ -159,6 +164,7 @@ def make_pass(
         files=lambda pattern: list(listed),
         digest=lambda path: (DUMP_SHA, len(DUMP)),
         stat=stat,
+        peek=lambda path: (len(DUMP), DUMP[:5]),
     )
 
 
@@ -170,8 +176,10 @@ def test_snapshots_parse_from_real_restic_output_with_offsets_paths_and_sha_tags
         2026, 10, 24, 1, 1, 51, 975427, tzinfo=dt.timezone(dt.timedelta(hours=3))
     )
     assert first.paths == ("/var/backups/acme/acme-1.dump",)
-    assert first.sha256 == "9ad88a21c762b05a467e1c50558d35810cb3aca8a00ae8a946143a2ec0003851"
-    assert snap("a", "2026-01-01T00:00:00+00:00", ["ayeops"]).sha256 is None
+    assert first.digests == ("9ad88a21c762b05a467e1c50558d35810cb3aca8a00ae8a946143a2ec0003851",)
+    assert snap("a", "2026-01-01T00:00:00+00:00", ["ayeops"]).digests == ()
+    both = snap("a", "2026-01-01T00:00:00+00:00", ["sha256=aa", "ayeops", "sha256=bb"])
+    assert both.digests == ("aa", "bb")
 
 
 def test_snapshots_reject_anything_but_a_list_and_times_without_an_offset() -> None:
@@ -185,7 +193,7 @@ def test_snapshots_reject_anything_but_a_list_and_times_without_an_offset() -> N
 
 def test_snapshot_without_tags_or_paths_parses_to_empty_tuples() -> None:
     parsed = agent.parse_snapshot({"id": "abc", "time": "2026-01-01T00:00:00+02:00"})
-    assert (parsed.paths, parsed.tags, parsed.sha256) == ((), (), None)
+    assert (parsed.paths, parsed.tags, parsed.digests) == ((), (), ())
 
 
 def test_backup_summary_prefers_the_packed_bytes_restic_actually_stored() -> None:
@@ -356,14 +364,15 @@ def test_restore_test_waits_for_a_backup_then_runs_every_n_days_with_retry() -> 
     assert agent.restore_due(NOW, failing, 7, 600)
 
 
-def test_newest_settled_file_wins_and_files_still_being_written_wait() -> None:
-    entries = [("a.fc", NOW - 3 * DAY), ("c.fc", NOW - 100), ("b.fc", NOW - 7200)]
-    assert agent.newest(entries, NOW, 900) == "b.fc"
-    assert agent.newest(entries, NOW, 100) == "c.fc"
-    assert agent.newest(entries, NOW, 101) == "b.fc"
-    assert agent.newest([], NOW, 0) is None
-    assert agent.newest([("a.fc", NOW)], NOW, 1) is None
-    assert agent.newest([("b.fc", NOW - 5), ("a.fc", NOW - 5)], NOW, 0) == "b.fc"
+def test_settled_files_come_newest_first_and_files_still_being_written_wait() -> None:
+    a, b, c = ("a.fc", NOW - 3 * DAY), ("b.fc", NOW - 7200), ("c.fc", NOW - 100)
+    assert agent.settled([a, c, b], NOW, 900) == [b, a]
+    assert agent.settled([a, c, b], NOW, 100) == [c, b, a]
+    assert agent.settled([a, c, b], NOW, 101) == [b, a]
+    assert agent.settled([], NOW, 0) == []
+    assert agent.settled([("a.fc", NOW)], NOW, 1) == []
+    twins = [("a.fc", NOW - 5), ("b.fc", NOW - 5)]
+    assert agent.settled(twins, NOW, 0) == twins[::-1]
 
 
 def test_matching_files_lists_regular_files_only(tmp_path: Path) -> None:
@@ -375,14 +384,40 @@ def test_matching_files_lists_regular_files_only(tmp_path: Path) -> None:
     assert found[0][1] == pytest.approx((tmp_path / "one.fc").stat().st_mtime)
 
 
+def test_a_dump_under_a_temporary_name_or_set_aside_is_no_match(tmp_path: Path) -> None:
+    for name in ("acme-1.dump", "acme.tmp", ".acme-2.dump.tmp", "acme-db.failed"):
+        (tmp_path / name).write_bytes(DUMP)
+    found = agent.matching_files(str(tmp_path / "*"))
+    assert [Path(name).name for name, _ in found] == ["acme-1.dump"]
+
+
+def test_the_size_and_the_first_bytes_of_a_file_are_read(tmp_path: Path) -> None:
+    path = tmp_path / "a.dump"
+    path.write_bytes(DUMP)
+    assert agent.file_opening(str(path)) == (len(DUMP), b"PGDMP")
+    path.write_bytes(b"")
+    assert agent.file_opening(str(path)) == (0, b"")
+
+
+def test_a_file_unfit_to_copy_is_told_by_its_size_and_its_header() -> None:
+    small = replace(ORDERS, min_bytes=100)
+    header = "it does not start with the pg_dump custom-format header PGDMP"
+    assert agent.unfit(ORDERS, 0, b"") == "0 bytes, less than 1"
+    assert agent.unfit(ORDERS, 1, b"P") == header
+    assert agent.unfit(ORDERS, 5, b"PGDMP") == ""
+    assert agent.unfit(small, 99, b"PGDMP") == "99 bytes, less than 100"
+    assert agent.unfit(small, 100, b"PGDMP") == ""
+    assert agent.unfit(SHOP, 20, b"\x1f\x8b") == ""
+
+
 def test_verdict_demands_the_recorded_sha_a_non_empty_file_and_the_pg_dump_header() -> None:
     sha = "a" * 64
-    assert agent.verdict(sha, sha, 10, b"PGDMP", "pg_dump") == ""
-    assert "no sha256= tag" in agent.verdict(None, sha, 10, b"PGDMP", "pg_dump")
-    assert "empty" in agent.verdict(sha, sha, 0, b"", "pg_dump")
-    assert "differs" in agent.verdict(sha, "b" * 64, 10, b"PGDMP", "pg_dump")
-    assert "PGDMP" in agent.verdict(sha, sha, 10, b"PK\x03\x04", "pg_dump")
-    assert agent.verdict(sha, sha, 10, b"PK\x03\x04", "none") == ""
+    assert agent.verdict((sha,), sha, 10, b"PGDMP", "pg_dump") == ""
+    assert "no sha256= tag" in agent.verdict((), sha, 10, b"PGDMP", "pg_dump")
+    assert "empty" in agent.verdict((sha,), sha, 0, b"", "pg_dump")
+    assert "differs" in agent.verdict((sha,), "b" * 64, 10, b"PGDMP", "pg_dump")
+    assert "PGDMP" in agent.verdict((sha,), sha, 10, b"PK\x03\x04", "pg_dump")
+    assert agent.verdict((sha,), sha, 10, b"PK\x03\x04", "none") == ""
 
 
 def test_metrics_of_a_fresh_agent_are_empty_but_the_quota() -> None:
@@ -769,14 +804,14 @@ def test_tick_turns_unexpected_errors_into_failed_runs_instead_of_crashing() -> 
 
 
 def test_config_reads_every_variable_and_defaults_the_rest() -> None:
-    environ = {"AYE_OFFSITE_SOURCE": "/var/backups/acme/*.dump", "AYE_OFFSITE_HOST": "edge"}
+    environ = {"AYE_OFFSITE_SOURCES": SOURCES, "AYE_OFFSITE_HOST": "edge"}
     loaded = agent.load_config(environ)
     assert loaded.schedule == (5, 30)
     assert loaded.policy == POLICY
     assert (loaded.settle_seconds, loaded.retry_seconds) == (900, 3600)
     assert loaded.quota_bytes is None
     assert loaded.timezone == "UTC"
-    assert loaded.verify == "pg_dump"
+    assert loaded.sources == (ACME, WEEKLY)
     assert loaded.restore_every_days == 7
     assert loaded.state_path == Path("/state/state.json")
     assert loaded.textfile == Path("/textfile/ayeops_offsite.prom")
@@ -793,7 +828,6 @@ def test_config_reads_every_variable_and_defaults_the_rest() -> None:
             "AYE_OFFSITE_RESTORE_TEST_DAYS": "3",
             "AYE_OFFSITE_SETTLE_MINUTES": "0",
             "AYE_OFFSITE_RETRY_MINUTES": "5",
-            "AYE_OFFSITE_VERIFY": "none",
             "AYE_OFFSITE_QUOTA_BYTES": "1024",
             "AYE_OFFSITE_MAX_AGE_SECONDS": "90000",
         }
@@ -802,7 +836,7 @@ def test_config_reads_every_variable_and_defaults_the_rest() -> None:
     assert full.schedule == (23, 5)
     assert full.policy == agent.Policy(1, 0, 3)
     assert (full.settle_seconds, full.retry_seconds, full.restore_every_days) == (0, 300, 3)
-    assert (full.verify, full.quota_bytes, full.timezone) == ("none", 1024, "Europe/Kyiv")
+    assert (full.quota_bytes, full.timezone) == (1024, "Europe/Kyiv")
 
 
 @pytest.mark.parametrize("text", ["24:00", "05:60", "-1:00", "5"])
@@ -911,7 +945,17 @@ def test_main_once_writes_state_and_metrics(
     os.utime(source, (old, old))
     monkeypatch.setattr(agent, "Process", lambda binary: restic)
     environ = {
-        "AYE_OFFSITE_SOURCE": str(tmp_path / "*.dump"),
+        "AYE_OFFSITE_SOURCES": json.dumps(
+            [
+                {
+                    "backup": "acme-db",
+                    "files": str(tmp_path / "*.dump"),
+                    "lag": 2 * DAY,
+                    "min_bytes": len(DUMP),
+                    "verify": "pg_dump",
+                }
+            ]
+        ),
         "AYE_OFFSITE_HOST": "edge",
         "AYE_OFFSITE_STATE": str(tmp_path / "state.json"),
         "AYE_OFFSITE_TEXTFILE": str(tmp_path / "ayeops_offsite.prom"),
@@ -992,14 +1036,14 @@ def test_exit_message_skips_broken_json_and_tolerates_an_empty_message() -> None
 
 def test_verdict_messages_are_exact() -> None:
     sha = "a" * 64
-    assert agent.verdict(None, sha, 1, b"PGDMP", "pg_dump") == (
+    assert agent.verdict((), sha, 1, b"PGDMP", "pg_dump") == (
         "the snapshot has no sha256= tag to compare against"
     )
-    assert agent.verdict(sha, sha, 0, b"", "pg_dump") == "the restored file is empty"
-    assert agent.verdict(sha, "b" * 64, 1, b"PGDMP", "pg_dump") == (
+    assert agent.verdict((sha,), sha, 0, b"", "pg_dump") == "the restored file is empty"
+    assert agent.verdict((sha,), "b" * 64, 1, b"PGDMP", "pg_dump") == (
         f"restored sha256 {'b' * 64} differs from the recorded {sha}"
     )
-    assert agent.verdict(sha, sha, 1, b"PK", "pg_dump") == (
+    assert agent.verdict((sha,), sha, 1, b"PK", "pg_dump") == (
         "the restored file does not start with the pg_dump custom-format header PGDMP"
     )
 
@@ -1007,7 +1051,7 @@ def test_verdict_messages_are_exact() -> None:
 def test_config_reads_each_variable_by_its_own_name() -> None:
     loaded = agent.load_config(
         {
-            "AYE_OFFSITE_SOURCE": "/s/*.fc",
+            "AYE_OFFSITE_SOURCES": SOURCES,
             "AYE_OFFSITE_HOST": "h",
             "AYE_OFFSITE_KEEP_MONTHLY": "9",
             "AYE_OFFSITE_STATE": "/x/state.json",
@@ -1109,7 +1153,7 @@ def test_exactly_as_many_kept_snapshots_as_the_bound_is_fine() -> None:
         (FakeRestic(), "no snapshot to restore"),
         (
             restore_restic(dump=agent.Done(1, "", "Fatal: not found")),
-            "restic dump failed (1): Fatal: not found",
+            "/var/backups/acme/acme-2.dump: restic dump failed (1): Fatal: not found",
         ),
         (
             restore_restic(check=agent.Done(1, "", "Fatal: pack damaged")),
@@ -1234,7 +1278,7 @@ def test_restore_pick_falls_back_to_the_newest_when_the_recorded_one_is_gone() -
 
 
 def test_config_turns_append_only_on_with_exactly_one() -> None:
-    environ = {"AYE_OFFSITE_SOURCE": "/var/backups/acme/*.dump", "AYE_OFFSITE_HOST": "edge"}
+    environ = {"AYE_OFFSITE_SOURCES": SOURCES, "AYE_OFFSITE_HOST": "edge"}
     assert agent.load_config(environ).append_only is False
     assert agent.load_config({**environ, "AYE_OFFSITE_APPEND_ONLY": "1"}).append_only is True
     assert agent.load_config({**environ, "AYE_OFFSITE_APPEND_ONLY": "0"}).append_only is False
@@ -1244,3 +1288,316 @@ def test_state_round_trips_the_recorded_snapshot(tmp_path: Path) -> None:
     path = tmp_path / "state.json"
     agent.save_state(path, agent.State(last_snapshot="abc"))
     assert agent.load_state(path).last_snapshot == "abc"
+
+
+ORDERS = agent.Source("orders", "/b/orders-*.dump", 3600, "pg_dump")
+SHOP = agent.Source("shop", "/b/shop-*.gz", 1800, "none")
+SLOT = at("2026-10-20T05:30:00")
+
+
+class Host:
+    def __init__(self, *sources: Any, **changes: Any) -> None:
+        self.now = SLOT
+        self.files: dict[str, float] = {}
+        self.openings: dict[str, tuple[int, bytes]] = {}
+        self.snapshots: list[dict[str, Any]] = []
+        self.sent: list[list[str]] = []
+        self.restic = FakeRestic(
+            {
+                "snapshots": lambda args: agent.Done(0, json.dumps(self.snapshots), ""),
+                "backup": self.store,
+            }
+        )
+        self.run = agent.Pass(
+            config(sources=sources, append_only=True, **changes),
+            self.restic,
+            clock=lambda: self.now,
+            files=self.match,
+            digest=lambda path: (hashlib.sha256(path.encode()).hexdigest(), 100),
+            stat=lambda path: (100, self.files[path]),
+            peek=lambda path: self.openings.get(path, (100, b"PGDMP")),
+        )
+        self.state = agent.State()
+
+    def match(self, pattern: str) -> list[tuple[str, float]]:
+        return [(path, m) for path, m in self.files.items() if fnmatch.fnmatchcase(path, pattern)]
+
+    def store(self, args: list[str]) -> Any:
+        paths = [arg for arg in args if arg.startswith("/")]
+        self.sent.append(paths)
+        ident = f"s{len(self.sent)}"
+        when = dt.datetime.fromtimestamp(self.now, UTC).isoformat()
+        self.snapshots.append({"id": ident, "time": when, "paths": paths, "tags": []})
+        return agent.Done(0, json.dumps({"message_type": "summary", "snapshot_id": ident}), "")
+
+    def dump(self, name: str, ago: float) -> str:
+        path = f"/b/{name}"
+        self.files[path] = self.now - ago
+        return path
+
+    def backup(self, now: float | None = None) -> Any:
+        self.now = now or self.now
+        self.state = self.run.backup(self.state)
+        return self.state
+
+
+def test_the_newest_dump_of_every_job_goes_into_one_snapshot() -> None:
+    host = Host(ORDERS, SHOP)
+    host.dump("orders-0.dump", DAY)
+    orders = host.dump("orders-1.dump", 3600)
+    shop = host.dump("shop-1.gz", 1000)
+    state = host.backup()
+    assert host.sent == [[orders, shop]]
+    assert state.last_ok is True
+    call = host.restic.call("backup")
+    assert call[4:] == [
+        "--tag",
+        "ayeops",
+        "--tag",
+        f"sha256={hashlib.sha256(orders.encode()).hexdigest()}",
+        "--tag",
+        f"sha256={hashlib.sha256(shop.encode()).hexdigest()}",
+        orders,
+        shop,
+    ]
+    assert state.files == {"orders": SLOT - 3600, "shop": SLOT - 1000}
+    assert state.last_file == f"{orders}, {shop}"
+    assert state.last_source_bytes == 200
+    assert state.last_copy == state.last_attempt == SLOT
+    text = agent.metrics_text(state, None)
+    assert text.endswith(
+        f'ayeops_offsite_file_timestamp_seconds{{backup="orders"}} {SLOT - 3600:.0f}\n'
+        f'ayeops_offsite_file_timestamp_seconds{{backup="shop"}} {SLOT - 1000:.0f}\n'
+    )
+
+
+def test_a_source_without_a_job_reports_its_file_without_a_label() -> None:
+    state = agent.State(files={"": 5.0})
+    assert agent.metrics_text(state, None) == "ayeops_offsite_file_timestamp_seconds 5\n"
+
+
+def test_yesterdays_dump_is_neither_copied_again_nor_a_success() -> None:
+    host = Host(ORDERS)
+    host.dump("orders-1.dump", 3600)
+    first = host.backup().last_success
+    assert first == SLOT
+    for hour in range(4):
+        state = host.backup(SLOT + DAY + hour * 3600)
+        assert state.last_ok is False
+        assert state.last_success == first
+    assert len(host.sent) == 1
+    assert state.last_error == (
+        "no dump newer than 2026-10-21 04:30 EEST matches /b/orders-*.dump, the newest settled"
+        " one is /b/orders-1.dump of 2026-10-20 04:30 EEST"
+    )
+    late = host.dump("orders-2.dump", 1000)
+    state = host.backup()
+    assert host.sent[1:] == [[late]]
+    assert (state.last_ok, state.last_error) == (True, "")
+    assert state.last_success == SLOT + DAY + 3 * 3600
+
+
+def test_a_dump_still_being_written_is_waited_for() -> None:
+    host = Host(ORDERS)
+    host.dump("orders-1.dump", 3600)
+    host.backup()
+    host.now = SLOT + DAY
+    host.dump("orders-2.dump", 899)
+    assert host.backup().last_ok is False
+    assert len(host.sent) == 1
+    assert host.backup(SLOT + DAY + 1).last_ok is True
+    assert host.sent[-1] == ["/b/orders-2.dump"]
+
+
+@pytest.mark.parametrize(
+    ("opening", "reason"),
+    [
+        ((0, b""), "0 bytes, less than 1"),
+        ((99, b"PGDMP"), "99 bytes, less than 100"),
+        ((500, b"\x1f\x8b"), "it does not start with the pg_dump custom-format header PGDMP"),
+    ],
+)
+def test_the_file_of_a_failed_dump_is_no_copy_and_a_rerun_goes_out_the_same_day(
+    opening: tuple[int, bytes], reason: str
+) -> None:
+    host = Host(replace(ORDERS, min_bytes=100 if opening[1] else 1))
+    good = host.dump("orders-1.dump", 3600)
+    first = host.backup().last_success
+    host.now = SLOT + DAY
+    broken = host.dump("orders-2.dump", 3600)
+    host.openings[broken] = opening
+    state = host.backup()
+    assert host.sent == [[good]]
+    assert (state.last_ok, state.last_success) == (False, first)
+    assert state.files == {"orders": SLOT - 3600}
+    assert f"skipped {broken}: {reason}" in host.run.notes
+    assert "the newest settled one is /b/orders-1.dump" in state.last_error
+    host.now += 4 * 3600
+    assert agent.backup_due(host.now, state, (5, 30), KYIV, 3600)
+    again = host.dump("orders-3.dump", 1000)
+    assert host.backup().last_ok is True
+    assert host.sent == [[good], [again]]
+
+
+def test_a_good_dump_never_copied_goes_out_behind_the_file_of_a_failed_one() -> None:
+    host = Host(ORDERS, SHOP)
+    good = host.dump("orders-1.dump", 3000)
+    host.openings[host.dump("orders-2.dump", 2000)] = (0, b"")
+    host.openings[host.dump("orders-3.dump", 1000)] = (0, b"")
+    shop = host.dump("shop-1.gz", 1000)
+    assert host.backup().last_ok is True
+    assert host.sent == [[good, shop]]
+    assert [note for note in host.run.notes if note.startswith("skipped")] == [
+        "skipped /b/orders-3.dump: 0 bytes, less than 1"
+    ]
+
+
+def test_an_old_dump_never_copied_is_copied_but_does_not_count() -> None:
+    host = Host(ORDERS)
+    host.dump("orders-1.dump", 3601)
+    state = host.backup()
+    assert host.sent == [["/b/orders-1.dump"]]
+    assert (state.last_ok, state.last_success) == (False, None)
+    host.backup(SLOT + 3600)
+    assert len(host.sent) == 1
+
+
+def test_a_late_job_does_not_hold_back_the_others_and_adds_one_snapshot() -> None:
+    host = Host(ORDERS, SHOP)
+    host.dump("orders-1.dump", 3600)
+    host.dump("shop-1.gz", 1800)
+    host.backup()
+    host.now = SLOT + DAY
+    host.dump("orders-2.dump", 3600)
+    state = host.backup()
+    assert host.sent[1:] == [["/b/orders-2.dump", "/b/shop-1.gz"]]
+    assert state.last_ok is False
+    assert "/b/shop-*.gz" in state.last_error
+    assert "/b/orders-*.dump" not in state.last_error
+    host.now = SLOT + DAY + 3600
+    host.dump("orders-3.dump", 1000)
+    assert host.backup().last_ok is False
+    assert len(host.sent) == 2
+    host.dump("shop-2.gz", 1000)
+    assert host.backup().last_ok is True
+    assert host.sent[2:] == [["/b/orders-3.dump", "/b/shop-2.gz"]]
+
+
+def test_a_job_without_any_file_fails_the_run_and_the_others_are_copied() -> None:
+    host = Host(ORDERS, SHOP)
+    host.dump("shop-1.gz", 1800)
+    state = host.backup()
+    assert host.sent == [["/b/shop-1.gz"]]
+    assert state.last_ok is False
+    assert state.last_error == "no settled file matches /b/orders-*.dump"
+    assert state.files == {"shop": SLOT - 1800}
+
+
+def test_a_copy_without_a_file_of_a_job_keeps_the_age_of_its_last_one() -> None:
+    host = Host(ORDERS, SHOP)
+    host.state = agent.State(
+        last_snapshot="s0", last_copy=SLOT - DAY, files={"orders": 5.0, "shop": 6.0, "gone": 7.0}
+    )
+    host.snapshots.append({"id": "s0", "time": "2026-10-19T05:30:00+03:00"})
+    host.dump("shop-1.gz", 1800)
+    assert host.backup().files == {"orders": 5.0, "shop": SLOT - 1800}
+
+
+def test_a_weekly_dump_is_uploaded_once_and_the_days_between_succeed() -> None:
+    host = Host(replace(ORDERS, lag=6 * DAY + 3600))
+    host.dump("orders-1.dump", 3600)
+    host.backup()
+    calls = len(host.restic.calls)
+    for day in range(1, 7):
+        state = host.backup(SLOT + day * DAY)
+        assert state.last_success == SLOT + day * DAY
+        assert state.last_ok is True
+    assert len(host.sent) == 1
+    assert "every dump due is already in the repository" in host.run.notes
+    assert host.restic.verbs()[calls : calls + 3] == ["snapshots", "snapshots", "stats"]
+    assert host.backup(SLOT + 7 * DAY).last_ok is False
+    host.dump("orders-2.dump", 1000)
+    assert host.backup().last_ok is True
+    assert len(host.sent) == 2
+
+
+def test_a_newer_dump_goes_out_at_the_next_slot_even_when_the_last_one_is_young_enough() -> None:
+    host = Host(replace(ORDERS, lag=2 * DAY + 3600))
+    host.dump("orders-1.dump", 3600)
+    host.backup()
+    host.now = SLOT + DAY
+    host.dump("orders-2.dump", 3600)
+    assert host.backup().last_ok is True
+    assert host.sent == [["/b/orders-1.dump"], ["/b/orders-2.dump"]]
+
+
+def test_a_repository_that_lost_the_recorded_snapshot_gets_the_dump_again() -> None:
+    host = Host(replace(ORDERS, lag=7 * DAY))
+    host.dump("orders-1.dump", 3600)
+    host.backup()
+    host.snapshots.clear()
+    assert host.backup(SLOT + DAY).last_ok is True
+    assert host.sent == [["/b/orders-1.dump"], ["/b/orders-1.dump"]]
+
+
+def test_a_copy_that_ran_across_its_next_slot_does_not_stand_for_that_slot() -> None:
+    before, after = SLOT - 300, SLOT + 300
+    done = agent.State(last_attempt=before, last_success=after)
+    assert not agent.backup_due(after, done, (5, 30), KYIV, 3600)
+    assert agent.backup_due(before + 3600, done, (5, 30), KYIV, 3600)
+
+
+def test_the_file_that_changed_is_the_one_named() -> None:
+    host = Host(ORDERS, SHOP)
+    host.dump("orders-1.dump", 3600)
+    shop = host.dump("shop-1.gz", 1800)
+    sizes = iter([1, 1, 1, 2])
+    host.run.stat = lambda path: (next(sizes), 0.0)
+    state = host.backup()
+    assert state.last_error == f"{shop} changed while it was backed up"
+    assert (state.files, state.last_copy) == ({}, None)
+
+
+def test_the_restore_test_reads_every_file_of_the_snapshot() -> None:
+    host = Host(ORDERS, SHOP)
+    orders, shop = host.dump("orders-1.dump", 3600), host.dump("shop-1.gz", 1800)
+    contents = {orders: DUMP, shop: b"gz"}
+    host.run.digest = lambda path: (hashlib.sha256(contents[path]).hexdigest(), 1)
+    host.backup()
+    tags = [arg for arg in host.restic.call("backup") if arg.startswith("sha256=")]
+    host.snapshots[0]["tags"] = tags
+
+    def serve(args: list[str]) -> Any:
+        host.restic.dump = contents[args[2]]
+        return agent.Done(0, "", "")
+
+    host.restic.replies["dump"] = serve
+    state = host.run.restore(host.state)
+    assert state.restore_ok is True
+    assert host.run.notes[-1] == (
+        f"restore test passed: {orders}, {shop} from s1, {len(DUMP) + 2} bytes"
+    )
+    contents[shop] = b"other"
+    state = host.run.restore(host.state)
+    assert state.restore_ok is False
+    assert state.restore_error == (
+        f"{shop}: restored sha256 {hashlib.sha256(b'other').hexdigest()} differs from the"
+        f" recorded {tags[0][7:]} or {tags[1][7:]}"
+    )
+
+
+def test_each_source_has_its_own_header_check() -> None:
+    assert agent.verify_of([ORDERS, SHOP], "/b/orders-1.dump") == "pg_dump"
+    assert agent.verify_of([ORDERS, SHOP], "/b/shop-1.gz") == "none"
+    assert agent.verify_of([ORDERS, SHOP], "/old/orders-1.dump") == "none"
+
+
+def test_a_source_carries_the_smallest_size_of_its_dumps() -> None:
+    entry = {"backup": "a", "files": "/b/*", "lag": 5, "min_bytes": 7, "verify": "none"}
+    assert agent.parse_sources(json.dumps([entry])) == (agent.Source("a", "/b/*", 5, "none", 7),)
+
+
+@pytest.mark.parametrize("text", ["[]", "{}"])
+def test_sources_are_a_list_of_at_least_one(text: str) -> None:
+    with pytest.raises(ValueError, match=r"^AYE_OFFSITE_SOURCES is not a JSON list of sources$"):
+        agent.parse_sources(text)

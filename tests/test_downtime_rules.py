@@ -5,15 +5,18 @@ from typing import Any
 import pytest
 import yaml
 
-from ayeops.autopilot import unheld
-from ayeops.downtime import HOSTS_DOWN
+from ayeops.autopilot import rule_expr, unheld
+from ayeops.downtime import HOSTS_DOWN, declared_hosts, host_down_expr
 from ayeops.registry import Module
 from tests.conftest import EXAMPLE_STAMP, manifest_from, render_once, rules_hit
 
 RULES = "central/grafana/provisioning/alerting/rules.yaml"
 SUNDAY_NIGHT = {"days": ["sun"], "start": "23:00", "duration": "3h"}
-EDGE_WINDOW = 'label_replace((vector(time() - 342000) % 604800 < 10800), "host", "edge", "", "")'
-VOLATILE_EDGE = 'label_replace(vector(1), "host", "edge", "", "")'
+EDGE_WINDOW = (
+    "WITH (v1(x) = label_set((vector(time() - 342000) % 604800 < 10800),"
+    ' "host", x)) union(v1("edge"))'
+)
+VOLATILE_EDGE = 'WITH (v1(x) = label_set(1, "host", x)) union(v1("edge"))'
 
 
 def edge(data: dict[str, Any]) -> dict[str, Any]:
@@ -31,14 +34,19 @@ def expr(rule: dict[str, Any]) -> str:
     return str(rule["data"][0]["model"]["expr"]).replace("$$", "$")
 
 
-def test_a_fleet_without_downtime_renders_no_host_gone_and_the_plain_host_down(
+def declared_down(data: dict[str, Any], modules: dict[str, Module], *hosts: str) -> str:
+    declared = declared_hosts(manifest_from(data))
+    plain = str(modules["node"].alerts[0]["expr"])
+    return host_down_expr(plain, {host: declared[host] for host in hosts})
+
+
+def test_a_fleet_without_downtime_renders_no_host_gone_and_a_host_down_of_every_host(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
     del data["hosts"]["central"]["modules"]["probes"]["links"]
     rules = rendered_rules(data, modules)
     assert "aye-host-gone" not in rules
-    plain = str(modules["node"].alerts[0]["expr"]).strip()
-    assert expr(rules["aye-host-down"]) == plain
+    assert expr(rules["aye-host-down"]) == declared_down(data, modules, "central", "edge")
     assert rules["aye-host-down"]["labels"]["severity"] == "critical"
 
 
@@ -47,17 +55,17 @@ def test_a_volatile_host_leaves_host_down_and_gets_a_late_warning(
 ) -> None:
     edge(data)["volatile"] = "3d"
     rules = rendered_rules(data, modules)
-    plain = str(modules["node"].alerts[0]["expr"]).strip()
+    down = declared_down(data, modules, "central")
     assert expr(rules["aye-host-down"]) == (
-        f"({plain}) unless on (host) ({VOLATILE_EDGE}) or 0 * ({plain})"
+        f"({down}) unless on (host) ({VOLATILE_EDGE}) or 0 * ({down})"
     )
     assert rules["aye-host-down"]["labels"]["severity"] == "critical"
     gone = rules["aye-host-gone"]
     up = 'up{job="node", host=~"edge"}'
     assert expr(gone) == (
-        f"1 - (((max by (host) (max_over_time({up}[3d]))"
-        f" + on (host) group_right () (0 * last_over_time({up}[10d])))"
-        f" or 0 * last_over_time({up}[10d])))"
+        'WITH (declared = WITH (v1(x) = label_set(label_set(1, "project", "acme"), "host", x))'
+        ' union(v1("edge"))) declared - on (host) group_left ()'
+        f" (max by (host) (max_over_time({up}[3d]))) or declared"
     )
     assert gone["labels"]["severity"] == "warning"
     assert gone["labels"]["module"] == "node"
@@ -107,7 +115,8 @@ def test_the_catalog_of_the_autopilot_reads_the_rule_inside_every_guard(
     edge(data)["maintenance"] = [SUNDAY_NIGHT]
     rules = rendered_rules(data, modules)
     plain = str(modules["node"].alerts[0]["expr"]).strip()
-    assert unheld(expr(rules["aye-host-down"])) == plain
+    assert unheld(expr(rules["aye-host-down"])) == declared_down(data, modules, "central")
+    assert rule_expr(rules["aye-host-down"]) == plain
     dump = expr(rules["aye-acme-db-dump-small"])
     assert unheld(dump) == (
         'max by (host) (ayeops_backup_last_size_bytes{backup="acme-db"}) < bool 1048576'

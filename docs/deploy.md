@@ -32,10 +32,10 @@ the render runs before the first file moves:
 | `rules` | reads the live alert rules (Grafana host only), see [Retired alert rules](#retired-alert-rules) | stops before anything else; the running stack is untouched |
 | `login` | only on a host that pulls from a registry of the manifest's `registries`: `src/ayeops/hostside/login.sh` logs `<dir>/.aye-docker` in to each with the pull-only user and token of `<dir>/.env`, see [Registry login](#registry-login); it prints `<alias>: logged in to ghcr.io` | names each registry not logged in and goes on: the pull decides, with the logins stored before |
 | `pull` | the new `compose.yaml` goes to `<dir>/.aye-staging/compose.yaml` and `docker compose --project-directory <dir> -f <dir>/.aye-staging/compose.yaml pull --quiet --policy missing --ignore-buildable` fetches every image it names that the host lacks, see [Pull before swap](#pull-before-swap) | stops before the swap, names each image that did not pull; no file moved, no container changed |
-| `swap` | the render goes over as one gzipped tarball and every file moves into place by rename, see below | stops before compose; the running stack is untouched |
-| `up` | `docker compose up -d --remove-orphans` in `<dir>`; the images are already on the host | `docker compose up failed`; the next deploy brings the stack to the render |
+| `swap` | checks that the host has `setsid` and `flock`, then the render goes over as one gzipped tarball and every file moves into place by rename, see below | stops before compose; the running stack is untouched |
+| `up` | `src/ayeops/hostside/up.sh` runs `docker compose up -d --remove-orphans` in `<dir>`, detached from the ssh session, see [A lost connection](#a-lost-connection); the images are already on the host | `docker compose up failed`; the next deploy brings the stack to the render |
 | `timers` | only on a host whose render holds `backups/systemd/` units, whose swap just removed some, or whose swap names `ayeops-<host>-backup-*` units still in `/etc/systemd/system` (as after a failed timers step): `src/ayeops/hostside/timers.sh` puts the systemd timers of the [backup jobs](modules.md#backups) with a `command` in place, enables and starts them, and takes off those that left the manifest, see [host-init](host-init.md#backup-timers); it prints `<alias>: 1 backup timer(s), 2 unit file(s) changed, 0 removed` | `backup timers not installed`; the deploy fails after the `ps` table |
-| `ps` | `docker compose ps --all --format json`, printed as a table | the deploy fails |
+| `ps` | `docker compose ps --all --format json`, asked again every 5 seconds while a container is `starting`, then printed as a table | the deploy fails |
 | `record` | after every deploy whose swap went through, also one whose `up` or `ps` failed: `src/ayeops/hostside/record.sh` adds the deploy to `<dir>/.aye-deploys/`, see [Deploy record](#deploy-record); it prints `<alias>: deploy recorded: 2 service(s) changed (grafana, traefik), 0 removed` | `deploy not recorded on the host`; the exit code stays what the steps before made it |
 
 The tarball depends on the render alone: the same files give the same bytes. Its gzip header
@@ -61,9 +61,15 @@ grafana          running  healthy  1 file(s)
 traefik          running  healthy
 ```
 
-The exit code is 0 only when every declared service has a container that is `running` and not
-`unhealthy`, and the backup timers, if any, are installed. A failure in the swap (a dropped connection, a truncated archive, a full disk) exits
-before any file is moved and before compose runs, so the running stack is untouched.
+The exit code is 0 only when every declared service has a container that is `running` and
+neither `starting` nor `unhealthy`, and the backup timers, if any, are installed. A container
+that was just recreated is `starting` until its first health probe, one healthcheck interval
+later (30 to 60 seconds for most built-in services, 5 minutes for a few), so the deploy waits
+until no container is `starting` and judges then. After `--health-timeout`, 600 seconds by
+default, a container that is still `starting` fails the deploy with `still starting after 600s:
+<services>`. A service without a healthcheck is judged by its state alone. A failure in the swap
+(a dropped connection, a truncated archive, a full disk) exits before any file is moved and
+before compose runs, so the running stack is untouched.
 
 Every ssh call has a deadline, `--timeout`, 1800 seconds by default: long enough for the pull to
 fetch new images on a slow link, short enough that a hung connection does not hold a CI job
@@ -74,9 +80,9 @@ or in the pull stops before the swap, so the stack is untouched
 so no container changes, but the deploy cannot tell whether the host finished the swap before
 the connection died, so it says `swap timed out, docker compose did not run, deploy again to
 finish` rather than promising the old files: the swap is idempotent, and the next deploy
-completes it. A timeout in `up` fails the deploy with `docker compose up failed`; compose on the
-host may have stopped part way or still be running, and the next deploy brings the stack to the
-render.
+completes it. A timeout in `up` fails the deploy with `docker compose up failed`; compose still
+finishes on the host, see [A lost connection](#a-lost-connection), and the next deploy waits for it
+and judges the stack.
 
 | Option | Default |
 |---|---|
@@ -89,22 +95,49 @@ render.
 | `--helper` | the host's `connect.helper`, else off; runs each step as `sudo -n /usr/local/libexec/ayeops/aye-host <dir> <step>` on a host prepared by [`aye host-init`](host-init.md); excludes `--sudo`, and `--dir` must then be `/opt/ayeops/<name>` |
 | `--dir <path>` | the host's `connect.dir`, else `/opt/ayeops/<host>`; a host with backup timers deploys only there, since its units run the jobs from that path, and any other `--dir` exits 2 before the first ssh call |
 | `--timeout <seconds>` | `1800`; how long each ssh call may take before it is killed and the deploy fails |
+| `--health-timeout <seconds>` | `600`; how long the containers of a host may stay `starting` before the deploy fails; raise it for a service whose healthcheck needs longer to pass |
 | `--build-time`, `--commit` | the portal footer stamp, as for `aye render` |
 
-The remote host needs `sh`, `tar`, `cmp`, `grep`, `find`, `sha256sum`, `tr`, `cut`, `date` and
-`docker compose` 2.22
-or newer (the first with `pull --policy`); [`aye doctor`](#doctor) fails an older one. A host
-that runs backup timers also needs systemd (`systemctl`).
+The remote host needs `sh`, `tar`, `cmp`, `grep`, `find`, `sha256sum`, `tr`, `cut`, `date`,
+`mktemp`, `setsid` and `flock` (util-linux or busybox) and `docker compose` 2.22
+or newer (the first with `pull --policy`); [`aye doctor`](#doctor) fails an older one and a host
+without `setsid` or `flock`. The swap checks these two before it moves a file, so a deploy to a
+host that lacks one stops with `refused: flock is not installed, the containers could not be
+started` and leaves the running stack untouched. A host that runs backup timers also needs
+systemd (`systemctl`).
 
 `--helper` is an option rather than detected: detection would cost an ssh call per deploy and
 would have to guess from a failure, while an explicit flag fails loudly (`sudo: a password is
 required`, or the helper's refusal) on a host that was not initialised. Both modes run the same
-scripts: the helper's `pull` and `swap` steps are `src/ayeops/hostside/pull.sh` and `swap.sh`,
-the files that `--sudo` ships as script text, so the guarantees above hold for both. The swap
+scripts: the helper's `pull`, `swap` and `up` steps are `pull.sh`, `swap.sh` and `up.sh` of
+`src/ayeops/hostside/`, the files that `--sudo` ships as script text, so the guarantees above hold for both. The swap
 refuses an archive that holds a link or a special file and an index entry that is absolute,
 contains a `.` or `..` component or names `.aye-*`, before anything moves; a line like that in
 the previous index is skipped instead of removed. [Host init](host-init.md) says what the helper
 restricts and what a deploy key can still do.
+
+### A lost connection
+
+`docker compose up` removes the old containers before it starts the new ones, so it must not stop
+half way. The `up` step starts it in a session of its own (`setsid`) and hands its output over
+when it ends: a cancelled CI job, Ctrl-C, `--timeout` or a dropped connection ends the ssh call,
+and compose still finishes on the host. Nobody judged the containers of such a deploy, and one cut
+off by Ctrl-C or a cancelled job left no [record](#deploy-record); the next deploy does both.
+
+When ssh loses the connection (exit code 255) during `up` or `ps`, the deploy connects again, up
+to three times, 10 seconds apart. Compose runs under a lock on `<dir>/.aye-lock` (`flock`): a
+second `up` waits for the first and then finds nothing left to do, and the swap of the next deploy
+waits for an `up` that still runs before it moves a file. Both wait up to 10 minutes, then stop
+with `refused: an earlier deploy still starts containers in <dir>`. The swap creates the lock file
+with mode 600, so another local account cannot hold the lock and block the deploys of the host. A
+lock file that the deploying user cannot write, left by another account that deployed there, is
+replaced; accounts that take turns are therefore not protected from each other's running `up`.
+
+A host prepared by an older `aye host-init` still runs compose inside the ssh session under
+`--helper`. The deploy goes through and says `the up step of
+/usr/local/libexec/ayeops/aye-host predates the detached docker compose up`; run the host-init
+script of that host again. On a host whose logind has `KillUserProcesses=yes` (not the default)
+the end of the ssh session ends compose too.
 
 ## Deploy record
 
@@ -118,16 +151,18 @@ result ok
 commit 6cbacd0+
 build_time 2026-12-09 03:12 UTC
 by ci
+ago 62
 service grafana 1f3e9a0c2b7d
 service traefik 8c41d07e9a22
 touched grafana
 ```
 
 `result` is `ok` when the deploy exits 0, `unhealthy` when a service is not running, is
-`unhealthy`, has no container or the backup timers did not install, `up-failed` and `ps-failed`
+`unhealthy` or still `starting`, has no container or the backup timers did not install, `up-failed` and `ps-failed`
 when those steps failed. `commit` and `build_time` are the stamp of the render. `by` is
 `AYE_DEPLOY_BY` when set (a pipeline sets it to its actor or job), else the login of the user who
-ran `aye deploy`. Each `service` line holds the first 12 hex characters of the SHA-256 of that
+ran `aye deploy`. `ago` is the number of seconds since `docker compose up` returned, most of
+them the wait for the containers' health. Each `service` line holds the first 12 hex characters of the SHA-256 of that
 service's rendered compose definition: its image, environment references, mounts and the
 [config hash](#config-hash), so a new image or a changed config file changes it. `touched` names
 the services whose `./` bind mounts hold a file the swap changed, the `CONFIG CHANGED` column,
@@ -140,7 +175,11 @@ and writes the deploy to `<dir>/.aye-deploys/ayeops_deploy.prom` as one series:
 ayeops_deploy_timestamp_seconds{at="1765249964",baseline="yes",build_time="2026-12-09 03:12 UTC",by="ci",changed="grafana,traefik",commit="6cbacd0+",removed="",result="ok"} 1765249964
 ```
 
-The value and `at` are the host's clock at the end of the deploy. `changed` lists the services
+The value and `at` are the host's clock when `docker compose up` returned: `record.sh` takes `ago`
+off the time it runs at, so a long health wait does not move the deploy away from the moment the
+containers changed. The record itself is written after that wait; until then nobody sees the
+deploy. A host prepared by an `aye host-init` that did not know `ago` stamps the end of the wait
+until the script runs there again. `changed` lists the services
 whose sum differs from the previous deploy's, that are new, or that are `touched`; `removed`
 those of the previous deploy that this one no longer has. The first record on a host has no
 previous sums: `baseline="no"`, and `changed` and `removed` are empty because they are not known,
@@ -477,7 +516,8 @@ With more than one host, or with `--all`, the deploy rolls out in waves, in the 
 rolling deploy. The check runs and the manifest renders once for the whole fleet, then:
 
 1. **The canary** deploys alone and must come out healthy, by the same rule as a single host:
-   every declared service has a container that is `running` and not `unhealthy`. With `--host` the
+   every declared service has a container that is `running` and neither `unhealthy` nor still
+   `starting` after `--health-timeout`. With `--host` the
    canary is the first host named; with `--all` it is the first host of the manifest that does not
    hold the central stack.
 2. **The rest** follow in waves of `--parallel` hosts, in the order given (`--all`: the manifest
@@ -557,6 +597,7 @@ central  ssh          ok      ops-central runs as root
 central  docker       ok      27.3.1
 central  compose      ok      2.29.7
 central  daemon       ok      reachable as root
+central  tools        ok      setsid and flock
 central  arch         ok      arm64 (aarch64)
 central  dir          ok      /opt/ayeops/central is writable by root
 central  sudo         ok      Sudo version 1.9.16p2
@@ -566,7 +607,7 @@ central  clock        ok      0 s off the local clock
 central  memory       ok      11938 MiB, the manifest says 12g
 central  env          fail    missing AYE_SMTP_USER; empty AYE_GITHUB_TOKEN
 central  image        ok      busybox:1.38.0-musl: on the host, linux/arm64
-central  image        ok      grafana/grafana:13.2.7: linux/arm64 in the registry
+central  image        ok      grafana/grafana:13.2.9: linux/arm64 in the registry
 central  image        fail    ghcr.io/acme/tool:1.4.2: no linux/arm64 manifest, only linux/amd64
 central  image        fail    grafana/loki:3.9.9: the registry has no such image or tag
 ```
@@ -574,8 +615,9 @@ central  image        fail    grafana/loki:3.9.9: the registry has no such image
 | Check | ok, warn, fail |
 |---|---|
 | `ssh` | fail when the host does not answer (ssh exit 255), the call passes `--timeout`, sudo asks for a password, or the script does not finish; the other rows of that host are then left out |
-| `docker`, `compose` | the client version of `docker --version` and `docker compose version --short`; fail when either is missing, and when compose is older than 2.22, which lacks the `pull --policy` of the [pull step](#pull-before-swap) |
+| `docker`, `compose` | the client version of `docker --version` and `docker compose version --short`; fail when either is missing, and when compose is older than 2.22, which lacks the `pull --policy` of the [pull step](#pull-before-swap); warn when docker is older than 23, whose volume prune deletes named volumes too, so [hygiene](modules.md#hygiene) refuses `volumes: true` there |
 | `daemon` | without `--helper`: fail when `docker info` cannot reach the daemon as the user the deploy runs as, or does not answer within 10 seconds (a hung daemon would otherwise hold the call until `--timeout`) |
+| `tools` | fail when `setsid` or `flock` is not on `PATH`: the deploy starts `docker compose up` with them, see [A lost connection](#a-lost-connection), and its swap refuses a host without them |
 | `arch` | `uname -m` (`x86_64` is `amd64`, `aarch64` is `arm64`); fail when it is not the manifest `arch` |
 | `dir` | the remote directory: ok when it is writable, or absent with a writable parent (the swap creates it); fail otherwise. With `--helper` it must exist, as `aye host-init` creates it |
 | `helper` | with `--helper` only: fail when `/usr/local/libexec/ayeops/aye-host` is missing or `sudo -n -l` does not allow its `pull` step on the directory, which a host initialised before that step lacks; the `registry` rows check the `login` step |

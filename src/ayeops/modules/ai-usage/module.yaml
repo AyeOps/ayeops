@@ -46,6 +46,7 @@ services:
       - ayeops_ai_cost_day_usd
       - ayeops_ai_tokens_month
       - ayeops_ai_query_success
+      - ayeops_ai_poll_timestamp_seconds
     alerts:
       - target-down
       - ai-budget-80
@@ -53,6 +54,7 @@ services:
       - ai-spend-spike
       - ai-query-failing
       - ai-key-expiring
+      - ai-usage-exporter-stale
     logs: docker
     status:
       internal: spend and limits of the AI providers for the team, not a user-facing component
@@ -75,7 +77,7 @@ alerts:
     title: AI spend today far above the usual day
     expr: >-
       sum by (provider) (ayeops_ai_cost_day_usd)
-      > bool 3 * on (provider) ayeops_ai_cost_daily_median_7d_usd
+      > bool on (provider) (3 * ayeops_ai_cost_daily_median_7d_usd)
       and sum by (provider) (ayeops_ai_cost_day_usd) > on (provider) ayeops_ai_spike_floor_usd
     for: 30m
     severity: warning
@@ -95,6 +97,14 @@ alerts:
     severity: warning
     summary: "The {{ .Labels.provider }} API key {{ .Labels.key }} expires in less than 14 days"
     runbook: ai-key-expiring
+  - name: ai-usage-exporter-stale
+    title: AI usage exporter stopped polling
+    expr: time() - max by (host, project, group) (ayeops_ai_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_ai_poll_max_age_seconds)
+    for: 10m
+    severity: warning
+    summary: "The AI usage exporter on {{ .Labels.host }} has not finished a poll for more than three intervals, its numbers are frozen"
+    runbook: ai-usage-exporter-stale
+    dashboard: {uid: ayeops-ai, panel: 17}
 dashboards: [ai.json]
 files:
   - src: files/ai_usage_exporter.py

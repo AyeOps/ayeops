@@ -411,11 +411,15 @@ def test_dashboards_drift_finds_a_dashboard_drawn_in_the_ui_and_pull_writes_it(
     assert cli_main(drift) == 0
 
 
+def loki_token(name: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {dotenv(central())[name]}"}
+
+
 def loki(query: str, since: float) -> list[str]:
-    base = published(central(), "loki", 3100)
+    base = published(central(), "loki-auth", 3100)
     params = {"query": query, "start": str(int(since * 1e9)), "limit": "50"}
     url = f"http://{base}/loki/api/v1/query_range?" + urllib.parse.urlencode(params)
-    streams = fetch(url)["data"]["result"]
+    streams = fetch(url, loki_token("AYE_LOGS_QUERY_TOKEN"))["data"]["result"]
     return [line for stream in streams for _, line in stream["values"]]
 
 
@@ -423,12 +427,12 @@ def test_loki_returns_a_pushed_line() -> None:
     started = time.time() - 60
     token = f"aye-e2e-{os.urandom(6).hex()}"
     body = {"streams": [{"stream": {"job": "aye-e2e"}, "values": [[str(time.time_ns()), token]]}]}
-    base = published(central(), "loki", 3100)
-    fetch(
-        f"http://{base}/loki/api/v1/push",
-        {"Content-Type": "application/json"},
-        json.dumps(body).encode(),
-    )
+    base = published(central(), "loki-auth", 3100)
+    push = f"http://{base}/loki/api/v1/push"
+    headers = {"Content-Type": "application/json"}
+    with pytest.raises(urllib.error.HTTPError, match="401"):
+        fetch(push, headers, json.dumps(body).encode())
+    fetch(push, headers | loki_token("AYE_LOGS_INGEST_TOKEN"), json.dumps(body).encode())
 
     def found() -> None:
         assert token in loki(f'{{job="aye-e2e"}} |= "{token}"', started)

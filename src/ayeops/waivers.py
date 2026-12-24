@@ -6,13 +6,15 @@ from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ayeops import logs
 from ayeops.i18n import DEFAULT_LANG, pick
 from ayeops.manifest import Manifest
-from ayeops.metricstore import INGEST_RULE, open_ingest
+from ayeops.metricstore import INGEST_RULE, open_ingest, unnamed_targets
 
 WARN_DAYS = 14
 DAY = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 NEED_UNTIL = "waivers_need_until"
+CATALOGUED_RULE = "service-catalogued"
 
 Problem = tuple[str, str, str]
 
@@ -105,10 +107,23 @@ def host_waivers(manifest: Manifest, host: str) -> list[Waiver]:
         path = f"hosts.{host}.modules.ingress.without_auth"
         found.append(waiver(path, "ingress-auth", ingress["without_auth"]))
     metrics = modules.get("metrics") or {}
-    if metrics.get("without_auth") and open_ingest(manifest, host):
+    if metrics.get("without_auth") and (
+        open_ingest(manifest, host) or unnamed_targets(manifest, host)
+    ):
         path = f"hosts.{host}.modules.metrics.without_auth"
         found.append(waiver(path, INGEST_RULE, metrics["without_auth"]))
+    stored = modules.get("logs") or {}
+    if stored.get("without_auth") and logs.open_logs(manifest, host):
+        path = f"hosts.{host}.modules.logs.without_auth"
+        found.append(waiver(path, logs.INGEST_RULE, stored["without_auth"]))
     return found
+
+
+def uncatalogued_waivers(manifest: Manifest, host: str) -> list[Waiver]:
+    return [
+        waiver(f"hosts.{host}.uncatalogued.{name}", CATALOGUED_RULE, value)
+        for name, value in sorted((manifest.hosts[host].get("uncatalogued") or {}).items())
+    ]
 
 
 def manifest_waivers(manifest: Manifest) -> list[Waiver]:
@@ -118,7 +133,7 @@ def manifest_waivers(manifest: Manifest) -> list[Waiver]:
         for item in service_waivers(name, service)
     ]
     for host in sorted(manifest.hosts):
-        found += host_waivers(manifest, host)
+        found += host_waivers(manifest, host) + uncatalogued_waivers(manifest, host)
     return found
 
 

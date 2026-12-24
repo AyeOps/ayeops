@@ -68,8 +68,11 @@ So the runner's machine only sees one container:
   the inner daemon's images, containers and volumes with it. On a failure, `collect logs` first
   copies the compose logs and the box's own log out to the `e2e-logs` artifact.
 
-The images are pinned by version and digest at the top of `box.sh`, and Renovate bumps them
-there. GitHub-hosted runners take the same path; `room for images`, which frees disk on the
+The images are pinned by version and digest at the top of `box.sh`. Renovate bumps the Docker
+image there. The uv image has the uv version of the workflows, and it is moved by hand in
+Renovate's `uv` pull request: GHCR gives no push date, so Renovate would move it weeks before the
+workflows. A test fails while the versions differ; `uv run python -I ci/image_digest.py
+ghcr.io/astral-sh/uv:<version>` prints the new pin. GitHub-hosted runners take the same path; `room for images`, which frees disk on the
 GitHub machine with `sudo` and moves Docker to `/mnt`, runs there only, before the box starts,
 so the box's volume lands on the larger disk.
 

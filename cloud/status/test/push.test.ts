@@ -26,7 +26,10 @@ describe("push contract fixtures", () => {
     const { db, response } = await send(fixture.body, fixture.signature);
     expect(response.status).toBe(202);
     const body = JSON.parse(fixture.body) as { components: { id: string; state: string }[] };
-    expect(await response.json()).toEqual({ accepted: body.components.length });
+    expect(await response.json()).toEqual({
+      accepted: body.components.length,
+      notices: { state: "unchecked", error: "" },
+    });
     for (const component of body.components) {
       expect(latest(db)).toContainEqual(expect.objectContaining({ component_id: component.id, state: component.state }));
     }

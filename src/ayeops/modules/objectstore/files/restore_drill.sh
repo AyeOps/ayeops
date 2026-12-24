@@ -37,7 +37,7 @@ value() {
 }
 
 drill() {
-  printf '%s %s %s %s %s %s\n' "$@" >>"$WORK/clients"
+  printf '%s %s %s %s %s %s %s\n' "$@" >>"$WORK/clients"
   mkdir -p "$WORK/checks/$1"
 }
 
@@ -125,10 +125,22 @@ query_postgres() {
     2>"$SCRATCH/sql.err"
 }
 
+first_match() {
+  while read -r found; do
+    case "$found" in
+      $files)
+        printf '%s\n' "$found"
+        return 0
+        ;;
+    esac
+  done
+}
+
 run() {
   client=$1
   jobs=$2
   secret=$3
+  files=$4
   eval "RESTIC_PASSWORD=\${$secret:-}"
   export RESTIC_PASSWORD
   [ -n "$RESTIC_PASSWORD" ] || fail "$secret is empty"
@@ -138,9 +150,9 @@ run() {
     fail "restic ls: $(last_line "$SCRATCH/restic.err")"
   snapshot=$(head -n 1 "$SCRATCH/ls.json")
   id=$(printf '%s\n' "$snapshot" | sed -n 's/.*"id":"\([0-9a-f]*\)".*/\1/p')
-  sha=$(printf '%s\n' "$snapshot" | sed -n 's/.*"sha256=\([0-9a-f]*\)".*/\1/p')
-  path=$(grep '"type":"file"' "$SCRATCH/ls.json" | head -n 1 | sed 's/.*"path":"\([^"]*\)".*/\1/')
-  [ -n "$id" ] && [ -n "$path" ] || fail "no snapshot of $client with a file in $repo"
+  shas=$(printf '%s\n' "$snapshot" | grep -o '"sha256=[0-9a-f]*"' | sed 's/.*=//; s/"//')
+  path=$(grep '"type":"file"' "$SCRATCH/ls.json" | sed 's/.*"path":"\([^"]*\)".*/\1/' | first_match)
+  [ -n "$id" ] && [ -n "$path" ] || fail "no snapshot of $client with a file in $repo like $files"
   log "$client: restoring $path from snapshot ${id%"${id#????????}"}"
   started=$(now)
   "$RESTIC" -r "$repo" --no-lock --no-cache dump "$id" "$path" \
@@ -152,9 +164,10 @@ run() {
   emit fetch_seconds $((fetched - started))
   emit dump_bytes "$bytes"
   [ "$bytes" -gt 0 ] || fail "the restored file is empty"
-  if [ -n "$sha" ]; then
+  if [ -n "$shas" ]; then
     actual=$(sha256sum "$SCRATCH/dump" | cut -d ' ' -f 1)
-    [ "$actual" = "$sha" ] || fail "restored sha256 $actual differs from the recorded $sha"
+    printf '%s\n' "$shas" | grep -qx "$actual" ||
+      fail "restored sha256 $actual differs from the recorded $(printf '%s' "$shas" | tr '\n' ' ')"
   fi
   [ "$(head -c 5 "$SCRATCH/dump")" = PGDMP ] ||
     fail "$path is not a pg_dump custom-format archive"
@@ -193,13 +206,14 @@ attempt() {
   max=$4
   jobs=$5
   secret=$6
+  files=$7
   prom="$TEXTFILE_DIR/$PREFIX$client.prom"
-  since=$7
-  success=$8
+  since=$8
+  success=$9
   begun=$(now)
   wipe
   rm -f "$WORK/result" "$WORK/timed_out"
-  $SETSID sh "$SELF" run "$client" "$jobs" "$secret" >"$WORK/result" &
+  $SETSID sh "$SELF" run "$client" "$jobs" "$secret" "$files" >"$WORK/result" &
   child=$!
   (
     waited=0
@@ -266,8 +280,8 @@ main() {
   wipe
   while :; do
     touch "$WORK/heartbeat"
-    while read -r name every at max jobs secret <&3; do
-      tick "$name" "$every" "$at" "$max" "$jobs" "$secret"
+    while read -r name every at max jobs secret files <&3; do
+      tick "$name" "$every" "$at" "$max" "$jobs" "$secret" "$files"
     done 3<"$WORK/clients"
     [ "${AYE_DRILL_ONCE:-}" != 1 ] || return 0
     sleep "$LOOP"

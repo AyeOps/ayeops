@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import fnmatch
 import hashlib
 import json
 import os
@@ -24,6 +25,8 @@ CHUNK = 1 << 20
 LOOP_SECONDS = 60
 RESTIC_TIMEOUT = 6 * 3600
 PREFIX = "ayeops_offsite_"
+NEVER = float("-inf")
+UNFINISHED = (".tmp", ".failed")
 
 
 @dataclass(frozen=True)
@@ -55,11 +58,8 @@ class Snapshot:
     tags: tuple[str, ...]
 
     @property
-    def sha256(self) -> str | None:
-        for tag in self.tags:
-            if tag.startswith(SHA_TAG):
-                return tag[len(SHA_TAG) :]
-        return None
+    def digests(self) -> tuple[str, ...]:
+        return tuple(tag[len(SHA_TAG) :] for tag in self.tags if tag.startswith(SHA_TAG))
 
 
 @dataclass(frozen=True)
@@ -85,8 +85,20 @@ class Done:
 
 
 @dataclass(frozen=True)
+class Source:
+    backup: str
+    files: str
+    lag: int
+    verify: str
+    min_bytes: int = 1
+
+    def oldest(self, slot: float) -> float:
+        return slot - self.lag
+
+
+@dataclass(frozen=True)
 class Config:
-    source: str
+    sources: tuple[Source, ...]
     host: str
     schedule: tuple[int, int]
     timezone: str
@@ -94,7 +106,6 @@ class Config:
     restore_every_days: int
     settle_seconds: int
     retry_seconds: int
-    verify: str
     quota_bytes: int | None
     state_path: Path
     textfile: Path
@@ -111,6 +122,8 @@ class State:
     last_error: str = ""
     last_file: str = ""
     last_snapshot: str = ""
+    last_copy: float | None = None
+    files: dict[str, float] = field(default_factory=dict)
     last_source_bytes: int | None = None
     last_added_bytes: int | None = None
     last_duration: float | None = None
@@ -128,6 +141,22 @@ class Restic(Protocol):
     def run(self, args: Sequence[str]) -> Done: ...
 
     def stream(self, args: Sequence[str], sink: Callable[[bytes], None]) -> Done: ...
+
+
+def parse_sources(text: str) -> tuple[Source, ...]:
+    data = json.loads(text)
+    if not isinstance(data, list) or not data:
+        raise ValueError("AYE_OFFSITE_SOURCES is not a JSON list of sources")
+    return tuple(
+        Source(
+            str(item["backup"]),
+            str(item["files"]),
+            int(item["lag"]),
+            str(item["verify"]),
+            int(item["min_bytes"]),
+        )
+        for item in data
+    )
 
 
 def parse_schedule(text: str) -> tuple[int, int]:
@@ -259,7 +288,8 @@ def latest_slot(now: float, schedule: tuple[int, int], zone: dt.tzinfo) -> float
 def backup_due(
     now: float, state: State, schedule: tuple[int, int], zone: dt.tzinfo, retry: int
 ) -> bool:
-    if state.last_success is not None and state.last_success >= latest_slot(now, schedule, zone):
+    slot = latest_slot(now, schedule, zone)
+    if state.last_success is not None and min(state.last_success, state.last_attempt or 0) >= slot:
         return False
     return state.last_attempt is None or now - state.last_attempt >= retry
 
@@ -272,29 +302,82 @@ def restore_due(now: float, state: State, every_days: int, retry: int) -> bool:
     return state.restore_attempt is None or now - state.restore_attempt >= retry
 
 
-def newest(entries: Iterable[tuple[str, float]], now: float, settle: int) -> str | None:
-    settled = [(mtime, name) for name, mtime in entries if now - mtime >= settle]
-    if not settled:
-        return None
-    return max(settled)[1]
+def settled(
+    entries: Iterable[tuple[str, float]], now: float, settle: int
+) -> list[tuple[str, float]]:
+    found = [entry for entry in entries if now - entry[1] >= settle]
+    return sorted(found, key=lambda entry: (entry[1], entry[0]), reverse=True)
+
+
+def unfit(source: Source, size: int, header: bytes) -> str:
+    if size < source.min_bytes:
+        return f"{size} bytes, less than {source.min_bytes}"
+    if source.verify == "pg_dump" and not header.startswith(PGDMP):
+        return "it does not start with the pg_dump custom-format header PGDMP"
+    return ""
+
+
+def copy_needed(
+    sources: Sequence[Source], found: Mapping[str, tuple[str, float]], state: State, slot: float
+) -> bool:
+    newer = [
+        source
+        for source in sources
+        if source.backup in found
+        and found[source.backup][1] > state.files.get(source.backup, NEVER)
+    ]
+    if state.last_copy is None or state.last_copy < slot:
+        return bool(newer)
+    return any(state.files.get(source.backup, NEVER) < source.oldest(slot) for source in newer)
+
+
+def late(
+    sources: Sequence[Source],
+    found: Mapping[str, tuple[str, float]],
+    copied: Mapping[str, float],
+    slot: float,
+    zone: dt.tzinfo,
+) -> list[str]:
+    problems = []
+    for source in sources:
+        if source.backup not in found:
+            problems.append(f"no settled file matches {source.files}")
+        elif copied[source.backup] < source.oldest(slot):
+            problems.append(
+                f"no dump newer than {spoken_time(source.oldest(slot), zone)} matches"
+                f" {source.files}, the newest settled one is {found[source.backup][0]} of"
+                f" {spoken_time(found[source.backup][1], zone)}"
+            )
+    return problems
+
+
+def spoken_time(moment: float, zone: dt.tzinfo) -> str:
+    return dt.datetime.fromtimestamp(moment, zone).strftime("%Y-%m-%d %H:%M %Z")
+
+
+def verify_of(sources: Sequence[Source], path: str) -> str:
+    for source in sources:
+        if fnmatch.fnmatchcase(path, source.files):
+            return source.verify
+    return "none"
 
 
 def matching_files(pattern: str) -> list[tuple[str, float]]:
     entries: list[tuple[str, float]] = []
     where = Path(pattern)
     for path in where.parent.glob(where.name):
-        if path.is_file():
+        if path.is_file() and not path.name.endswith(UNFINISHED):
             entries.append((str(path), path.stat().st_mtime))
     return entries
 
 
-def verdict(expected: str | None, actual: str, size: int, header: bytes, verify: str) -> str:
-    if expected is None:
+def verdict(expected: Sequence[str], actual: str, size: int, header: bytes, verify: str) -> str:
+    if not expected:
         return f"the snapshot has no {SHA_TAG} tag to compare against"
     if size == 0:
         return "the restored file is empty"
-    if actual != expected:
-        return f"restored sha256 {actual} differs from the recorded {expected}"
+    if actual not in expected:
+        return f"restored sha256 {actual} differs from the recorded {' or '.join(expected)}"
     if verify == "pg_dump" and not header.startswith(PGDMP):
         return "the restored file does not start with the pg_dump custom-format header PGDMP"
     return ""
@@ -335,7 +418,15 @@ def metrics_text(state: State, quota: int | None, max_age: int | None = None) ->
         values.append(("restore_test_timestamp_seconds", state.restore_attempt))
         values.append(("restore_test_last_success_timestamp_seconds", state.restore_success or 0))
         values.append(("restore_test_ok", flag(bool(state.restore_ok))))
+    values += [
+        (f"file_timestamp_seconds{backup_label(backup)}", mtime)
+        for backup, mtime in sorted(state.files.items())
+    ]
     return "".join(f"{PREFIX}{name} {number(value)}\n" for name, value in values)
+
+
+def backup_label(backup: str) -> str:
+    return f'{{backup="{backup}"}}' if backup else ""
 
 
 def number(value: float | int) -> str:
@@ -375,6 +466,11 @@ def file_digest(path: str) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
+def file_opening(path: str) -> tuple[int, bytes]:
+    with Path(path).open("rb") as handle:
+        return os.fstat(handle.fileno()).st_size, handle.read(len(PGDMP))
+
+
 def fingerprint(path: str) -> tuple[int, float]:
     status = Path(path).stat()
     return status.st_size, status.st_mtime
@@ -392,6 +488,7 @@ class Pass:
     files: Callable[[str], list[tuple[str, float]]] = matching_files
     digest: Callable[[str], tuple[str, int]] = file_digest
     stat: Callable[[str], tuple[int, float]] = fingerprint
+    peek: Callable[[str], tuple[int, bytes]] = file_opening
     notes: list[str] = field(default_factory=list)
 
     def note(self, message: str) -> None:
@@ -417,36 +514,27 @@ class Pass:
     def backup(self, state: State) -> State:
         started = self.clock()
         state = replace(state, last_attempt=started)
-        listed, _ = self.snapshots()
+        listed, snapshots = self.snapshots()
         if listed.code != 0:
             return self.failed(state, self.repository_problem(listed), repository_ok=False)
         state = replace(state, repository_ok=True)
-        chosen = newest(self.files(self.config.source), started, self.config.settle_seconds)
-        if chosen is None:
-            return self.failed(state, f"no settled file matches {self.config.source}")
-        before = self.stat(chosen)
-        sha, size = self.digest(chosen)
-        self.restic.run(["unlock"])
-        tags = ["--tag", AGENT_TAG, "--tag", f"{SHA_TAG}{sha}"]
-        done = self.restic.run(["backup", "--json", *self.host_args(), *tags, chosen])
-        if done.code != 0:
-            reason = f"restic backup failed ({done.code}): {exit_message(done.stderr)}"
-            return self.failed(state, reason)
-        summary = parse_summary(done.stdout)
-        if self.stat(chosen) != before:
-            if summary.snapshot_id and not self.config.append_only:
-                self.restic.run(["forget", summary.snapshot_id])
-            return self.failed(state, f"{chosen} changed while it was backed up")
-        state = replace(
-            state,
-            last_file=chosen,
-            last_snapshot=summary.snapshot_id,
-            last_source_bytes=size,
-            last_added_bytes=summary.added_bytes,
-        )
-        state = self.inventory(state) if self.config.append_only else self.retention(state)
+        if state.last_snapshot not in [snapshot.id for snapshot in snapshots]:
+            state = replace(state, files={}, last_copy=None)
+        zone = ZoneInfo(self.config.timezone)
+        slot = latest_slot(started, self.config.schedule, zone)
+        found = self.newest_files(started)
+        copying = copy_needed(self.config.sources, found, state, slot)
+        if copying:
+            state, problem = self.copy(state, found)
+            if problem:
+                return self.failed(state, problem)
+        missing = late(self.config.sources, found, state.files, slot, zone)
+        if missing:
+            return self.failed(state, "; ".join(missing))
+        if not copying:
+            state = self.maintain(state)
+            self.note("every dump due is already in the repository")
         finished = self.clock()
-        self.note(f"backed up {chosen}, {summary.added_bytes} bytes added")
         return replace(
             state,
             last_success=finished,
@@ -454,6 +542,54 @@ class Pass:
             last_error="",
             last_duration=round(finished - started, 3),
         )
+
+    def newest_files(self, now: float) -> dict[str, tuple[str, float]]:
+        found: dict[str, tuple[str, float]] = {}
+        for source in self.config.sources:
+            skipped: list[str] = []
+            for path, mtime in settled(self.files(source.files), now, self.config.settle_seconds):
+                problem = unfit(source, *self.peek(path))
+                if not problem:
+                    found[source.backup] = (path, mtime)
+                    break
+                skipped.append(f"skipped {path}: {problem}")
+            for message in skipped[:1]:
+                self.note(message)
+        return found
+
+    def copy(self, state: State, found: Mapping[str, tuple[str, float]]) -> tuple[State, str]:
+        paths = [path for path, _ in found.values()]
+        before = [self.stat(path) for path in paths]
+        digests = [self.digest(path) for path in paths]
+        self.restic.run(["unlock"])
+        tags = ["--tag", AGENT_TAG]
+        for sha, _ in digests:
+            tags += ["--tag", f"{SHA_TAG}{sha}"]
+        done = self.restic.run(["backup", "--json", *self.host_args(), *tags, *paths])
+        if done.code != 0:
+            return state, f"restic backup failed ({done.code}): {exit_message(done.stderr)}"
+        summary = parse_summary(done.stdout)
+        changed = [path for path, old in zip(paths, before, strict=True) if self.stat(path) != old]
+        if changed:
+            if summary.snapshot_id and not self.config.append_only:
+                self.restic.run(["forget", summary.snapshot_id])
+            return state, f"{', '.join(changed)} changed while it was backed up"
+        names = [source.backup for source in self.config.sources]
+        copied = {name: state.files[name] for name in names if name in state.files}
+        state = replace(
+            state,
+            last_file=", ".join(paths),
+            last_snapshot=summary.snapshot_id,
+            last_source_bytes=sum(size for _, size in digests),
+            last_added_bytes=summary.added_bytes,
+            last_copy=state.last_attempt,
+            files=copied | {name: mtime for name, (_, mtime) in found.items()},
+        )
+        self.note(f"backed up {', '.join(paths)}, {summary.added_bytes} bytes added")
+        return self.maintain(state), ""
+
+    def maintain(self, state: State) -> State:
+        return self.inventory(state) if self.config.append_only else self.retention(state)
 
     def retention(self, state: State) -> State:
         listed, before = self.snapshots()
@@ -501,6 +637,22 @@ class Pass:
         latest = restore_pick(snapshots, state.last_snapshot)
         if not latest.paths:
             return self.restore_failed(state, f"snapshot {latest.id} has no path")
+        total = 0
+        for path in latest.paths:
+            size, problem = self.read_back(latest, path)
+            if problem:
+                return self.restore_failed(state, f"{path}: {problem}")
+            total += size
+        check = self.restic.run(["check"])
+        if check.code != 0:
+            return self.restore_failed(
+                state, f"restic check failed ({check.code}): {exit_message(check.stderr)}"
+            )
+        paths = ", ".join(latest.paths)
+        self.note(f"restore test passed: {paths} from {latest.id[:8]}, {total} bytes")
+        return replace(state, restore_success=self.clock(), restore_ok=True, restore_error="")
+
+    def read_back(self, snapshot: Snapshot, path: str) -> tuple[int, str]:
         digest = hashlib.sha256()
         header = bytearray()
         size = 0
@@ -512,23 +664,11 @@ class Pass:
                 header.extend(chunk[: len(PGDMP) - len(header)])
             size += len(chunk)
 
-        done = self.restic.stream(["dump", latest.id, latest.paths[0]], sink)
+        done = self.restic.stream(["dump", snapshot.id, path], sink)
         if done.code != 0:
-            return self.restore_failed(
-                state, f"restic dump failed ({done.code}): {exit_message(done.stderr)}"
-            )
-        problem = verdict(
-            latest.sha256, digest.hexdigest(), size, bytes(header), self.config.verify
-        )
-        if problem:
-            return self.restore_failed(state, problem)
-        check = self.restic.run(["check"])
-        if check.code != 0:
-            return self.restore_failed(
-                state, f"restic check failed ({check.code}): {exit_message(check.stderr)}"
-            )
-        self.note(f"restore test passed: {latest.paths[0]} from {latest.id[:8]}, {size} bytes")
-        return replace(state, restore_success=self.clock(), restore_ok=True, restore_error="")
+            return size, f"restic dump failed ({done.code}): {exit_message(done.stderr)}"
+        verify = verify_of(self.config.sources, path)
+        return size, verdict(snapshot.digests, digest.hexdigest(), size, bytes(header), verify)
 
     def restore_failed(self, state: State, reason: str) -> State:
         self.note(f"restore test failed: {reason}")
@@ -560,7 +700,7 @@ def load_config(environ: Mapping[str, str]) -> Config:
     quota = environ.get("AYE_OFFSITE_QUOTA_BYTES", "").strip()
     max_age = environ.get("AYE_OFFSITE_MAX_AGE_SECONDS", "").strip()
     return Config(
-        source=environ["AYE_OFFSITE_SOURCE"],
+        sources=parse_sources(environ["AYE_OFFSITE_SOURCES"]),
         host=environ["AYE_OFFSITE_HOST"],
         schedule=parse_schedule(environ.get("AYE_OFFSITE_SCHEDULE", "05:30")),
         timezone=environ.get("AYE_OFFSITE_TIMEZONE", "UTC"),
@@ -572,7 +712,6 @@ def load_config(environ: Mapping[str, str]) -> Config:
         restore_every_days=env_int(environ, "AYE_OFFSITE_RESTORE_TEST_DAYS", 7),
         settle_seconds=env_int(environ, "AYE_OFFSITE_SETTLE_MINUTES", 15) * 60,
         retry_seconds=env_int(environ, "AYE_OFFSITE_RETRY_MINUTES", 60) * 60,
-        verify=environ.get("AYE_OFFSITE_VERIFY", "pg_dump"),
         quota_bytes=int(quota) if quota else None,
         state_path=Path(environ.get("AYE_OFFSITE_STATE", "/state/state.json")),
         textfile=Path(environ.get("AYE_OFFSITE_TEXTFILE", "/textfile/ayeops_offsite.prom")),

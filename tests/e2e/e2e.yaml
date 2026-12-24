@@ -21,6 +21,7 @@ hosts:
       logs:
         role: server
         expose: [3100]
+        ingest_auth: true
       node: {}
       probes:
         http:

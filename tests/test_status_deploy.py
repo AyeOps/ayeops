@@ -4,7 +4,9 @@ import copy
 import io
 import json
 import os
+import re
 import sqlite3
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from ayeops import status_deploy
 from ayeops.cli import main
 from ayeops.manifest import Manifest, load_manifest
 from ayeops.status import status_document
@@ -28,15 +31,20 @@ from ayeops.status_deploy import (
     Response,
     Result,
     State,
+    build_parser,
     database_id,
     deploy_status,
     fill_config,
     mask,
     missing_env,
+    notice_health_sql,
+    notice_request,
     parse_state,
+    refused_for_good,
     secret_sql,
     seed_changes,
     state_query,
+    telegram_reason,
     tolerant,
     toml_text,
     wrangler_env,
@@ -56,6 +64,7 @@ SECRETS = {
 ENV = {**SECRETS, "PATH": "/usr/bin"}
 
 
+GET_CHAT = f"https://api.telegram.org/bot{SECRETS[BOT_ENV]}/getChat"
 AUD = "fb52298607fa036764eb5e6e31b89bab96294fddc185ce6324890af471c374f0"
 
 
@@ -164,12 +173,15 @@ class FakeSite:
         self.down = down
         self.requests: list[tuple[str, str, bytes | None]] = []
         self.push: int = 401
+        self.telegram = Response(200, "application/json", b'{"ok": true}')
 
     def __call__(self, method: str, url: str, body: bytes | None) -> Response:
         self.requests.append((method, url, body))
         if self.down > 0:
             self.down -= 1
             return Response(0)
+        if url.startswith("https://api.telegram.org/"):
+            return self.telegram
         if url.endswith("/api/push"):
             return Response(self.push, "application/json", b"{}")
         if url.endswith("/api/status"):
@@ -249,6 +261,7 @@ def test_a_first_deploy_creates_seeds_deploys_and_checks_in_order() -> None:
         ("GET", f"https://{HOSTNAME}/"),
         ("GET", f"https://{HOSTNAME}/api/status"),
         ("POST", f"https://{HOSTNAME}/api/push"),
+        ("POST", GET_CHAT),
     ]
     assert result.wrangler.secrets == {BOT_ENV: SECRETS[BOT_ENV]}
     assert f"https://{HOSTNAME} is live for tenant acme" in result.out
@@ -505,6 +518,7 @@ def test_the_dry_run_prints_every_step_and_runs_nothing() -> None:
         f"< {BOT_ENV}",
         f"GET https://{HOSTNAME}/ wants 200 text/html",
         f"POST https://{HOSTNAME}/api/push wants 401",
+        "==> check the Telegram chat of the notices: getChat",
         "routes: status.acme.example",
         "admin accepts Cloudflare Access tokens of team acme for the application with AUD tag"
         f" {AUD}",
@@ -762,6 +776,264 @@ def test_secret_sql_escapes_quotes() -> None:
 def test_mask_replaces_the_longest_secret_first() -> None:
     assert mask("abc abcdef", ["abc", "abcdef", ""]) == f"{MASK} {MASK}"
     assert mask("plain", []) == "plain"
+
+
+def transcript(text: str) -> list[str]:
+    return re.sub(r"'?[^ ']*aye-status-[^\\/ ]+[\\/]([a-z.-]+)'?", r"<tmp>/\1", text).splitlines()
+
+
+def test_a_deploy_of_an_up_to_date_tenant_prints_every_step_in_order() -> None:
+    wrangler = FakeWrangler([{"uuid": "abc-123", "name": DEFAULT_DATABASE}])
+    assert run_deploy(wrangler).code == 0
+    result = run_deploy(wrangler)
+    assert result.code == 0, result.err
+    npx = "    $ npx --yes wrangler@4.148.0"
+    execute = f"{npx} d1 execute ayeops-status --remote"
+    query = state_query("acme").replace("'", "'\"'\"'")
+    assert transcript(result.out) == [
+        "==> find the D1 database",
+        f"{npx} d1 list --json",
+        "    ayeops-status exists: abc-123",
+        "    wrangler.toml: database ayeops-status (abc-123)",
+        f"    routes: {HOSTNAME}",
+        "==> apply the D1 migrations",
+        f"{npx} d1 migrations apply ayeops-status --remote --config <tmp>/wrangler.toml",
+        "    | migrations applied",
+        "==> read the tenants and components in D1",
+        f"{execute} --json --config <tmp>/wrangler.toml --command '{query}'",
+        "==> seed: tenant acme and its 4 component(s) are up to date",
+        f"==> set the push secret of acme from {PUSH_ENV}",
+        f"{execute} --yes --config <tmp>/wrangler.toml --file <tmp>/push-secret.sql",
+        "    push-secret.sql, mode 0600, deleted after:"
+        " UPDATE tenants SET secret = '***' WHERE id = 'acme';",
+        "    | executed",
+        "==> write the deploy config",
+        "    wrangler.toml: database ayeops-status (abc-123)",
+        f"    routes: {HOSTNAME}",
+        "==> deploy the Worker",
+        f"{npx} deploy --config <tmp>/wrangler.toml",
+        "    | deployed ",
+        f"==> set the Worker secret {BOT_ENV}",
+        f"{npx} secret put {BOT_ENV} --config <tmp>/wrangler.toml < {BOT_ENV}",
+        "    | secret set",
+        f"==> check public page: GET https://{HOSTNAME}/",
+        "    ok: 200",
+        f"==> check status JSON: GET https://{HOSTNAME}/api/status",
+        "    ok: 200",
+        f"==> check unsigned push: POST https://{HOSTNAME}/api/push",
+        "    ok: 401",
+        "==> check the Telegram chat of the notices: getChat",
+        "    ok: 200",
+        f"https://{HOSTNAME} is live for tenant acme",
+        "admin accepts Cloudflare Access tokens of team acme for the application with AUD tag"
+        f" {AUD} on {HOSTNAME}/api/admin",
+    ]
+
+
+def with_telegram(answer: Response, environ: dict[str, str] | None = None, **options: Any) -> Run:
+    wrangler = FakeWrangler()
+    site = FakeSite(wrangler)
+    site.telegram = answer
+    return run_deploy(wrangler, site=site, environ=environ, **options)
+
+
+def test_a_chat_that_refuses_the_bot_fails_the_deploy_and_says_what_to_check() -> None:
+    body = b'{"ok": false, "description": "Bad Request: chat not found"}'
+    result = with_telegram(Response(400, "application/json", body))
+    assert result.code == 1
+    assert result.err == (
+        "status deploy stopped: Telegram refuses the chat of the notices: 400,"
+        f" Bad Request: chat not found; the Worker is deployed: check {BOT_ENV},"
+        " status_page.notify.telegram_chat_id and that the bot is a member of the chat,"
+        " then run again\n"
+    )
+    assert SECRETS[BOT_ENV] not in result.out + result.err
+
+
+@pytest.mark.parametrize(("status", "got"), [(0, "no answer"), (429, "429"), (502, "502")])
+def test_a_telegram_that_does_not_answer_is_named_and_does_not_fail_the_deploy(
+    status: int, got: str
+) -> None:
+    result = with_telegram(Response(status))
+    assert result.code == 0, result.err
+    assert f"    not checked: Telegram gave {got}\n" in result.out
+
+
+def test_a_test_notice_is_a_real_message_and_must_arrive() -> None:
+    result = with_telegram(Response(200), {**ENV, BOT_ENV: " tok \n"}, test_notice=True)
+    assert result.code == 0, result.err
+    method, url, body = result.site.requests[-1]
+    assert (method, url) == ("POST", "https://api.telegram.org/bottok/sendMessage")
+    assert json.loads(body or b"") == {
+        "chat_id": "-1001234567890",
+        "text": f"Acme: test notice, https://{HOSTNAME}",
+    }
+    assert "==> check the Telegram chat of the notices: sendMessage\n    ok: 200\n" in result.out
+    lost = with_telegram(Response(0), test_notice=True)
+    assert lost.code == 1
+    assert lost.err == (
+        "status deploy stopped: the test notice was not sent: Telegram gave no answer\n"
+    )
+
+
+def refused_health(wrangler: FakeWrangler) -> list[str]:
+    for tenant in ("acme", "globex"):
+        wrangler.db.execute(
+            "INSERT INTO notice_health (tenant_id, chat, ok, error, checked_at, send_error)"
+            " VALUES (?, '-1001234567890', 1, '', 1792742400, '403 Forbidden')",
+            (tenant,),
+        )
+    return held_health(wrangler)
+
+
+def held_health(wrangler: FakeWrangler) -> list[str]:
+    rows = wrangler.db.execute("SELECT tenant_id FROM notice_health ORDER BY tenant_id")
+    return [row["tenant_id"] for row in rows.fetchall()]
+
+
+def test_an_accepted_test_notice_clears_the_refusal_the_worker_holds() -> None:
+    wrangler = FakeWrangler()
+    assert run_deploy(wrangler).code == 0
+    assert refused_health(wrangler) == ["acme", "globex"]
+    assert run_deploy(wrangler).code == 0
+    assert held_health(wrangler) == ["acme", "globex"]
+    result = run_deploy(wrangler, test_notice=True)
+    assert result.code == 0, result.err
+    assert held_health(wrangler) == ["globex"]
+    lines = transcript(result.out)
+    start = lines.index("==> check the Telegram chat of the notices: sendMessage")
+    assert lines[start : start + 6] == [
+        "==> check the Telegram chat of the notices: sendMessage",
+        "    ok: 200",
+        "==> let the Worker check the chat of acme anew",
+        "    $ npx --yes wrangler@4.148.0 d1 execute ayeops-status --remote --yes"
+        " --config <tmp>/wrangler.toml --file <tmp>/notice-health.sql",
+        "    DELETE FROM notice_health WHERE tenant_id = 'acme';",
+        "    | executed",
+    ]
+
+
+@pytest.mark.parametrize("status", [0, 403])
+def test_a_test_notice_that_does_not_arrive_keeps_the_refusal(status: int) -> None:
+    wrangler = FakeWrangler()
+    assert run_deploy(wrangler).code == 0
+    refused_health(wrangler)
+    site = FakeSite(wrangler)
+    site.telegram = Response(status)
+    assert run_deploy(wrangler, site=site, test_notice=True).code == 1
+    assert held_health(wrangler) == ["acme", "globex"]
+
+
+def test_the_dry_run_of_a_test_notice_names_the_step_that_clears_the_refusal() -> None:
+    result = run_deploy(dry_run=True, test_notice=True)
+    assert result.code == 0, result.err
+    assert "==> let the Worker check the chat of acme anew\n" in result.out
+    assert result.wrangler.calls == []
+
+
+def test_notice_health_sql_escapes_quotes() -> None:
+    assert notice_health_sql("a'b") == "DELETE FROM notice_health WHERE tenant_id = 'a''b';\n"
+
+
+def test_without_notify_no_chat_is_checked() -> None:
+    result = run_deploy(manifest=fixture_manifest(notify=False), test_notice=True)
+    assert result.code == 0, result.err
+    assert "==> skip the Telegram chat: the manifest sets no notify\n" in result.out
+    assert all("telegram" not in url for _, url, _ in result.site.requests)
+    assert "notice_health" not in result.out
+
+
+def test_the_chat_check_asks_for_the_chat_without_a_message() -> None:
+    assert notice_request(status_document(fixture_manifest()), False) == (
+        "getChat",
+        b'{"chat_id": "-1001234567890"}',
+    )
+
+
+def test_only_a_client_error_other_than_the_rate_limit_is_refused_for_good() -> None:
+    found = [
+        status for status in (0, 200, 399, 400, 403, 429, 499, 500) if refused_for_good(status)
+    ]
+    assert found == [400, 403, 499]
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (b'{"description": "Unauthorized"}', "Unauthorized"),
+        (
+            b'{"description": "upgraded", "parameters": {"migrate_to_chat_id": -100777}}',
+            "upgraded, its new id is -100777",
+        ),
+        (b'{"ok": false}', "no reason given"),
+        (b"[]", "no reason given"),
+        (b"<html>", "no reason given"),
+        (b"\xff", "no reason given"),
+    ],
+)
+def test_telegram_reason_reads_the_description_and_the_new_id(body: bytes, reason: str) -> None:
+    assert telegram_reason(Response(400, "", body)) == reason
+
+
+def test_the_command_line_reaches_the_deploy(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[Any, ...]] = []
+    streams: list[Any] = []
+
+    def record(*args: Any) -> int:
+        calls.append(args)
+        return 7
+
+    monkeypatch.setattr(status_deploy, "deploy_status", record)
+    monkeypatch.setattr(status_deploy, "tolerant", streams.append)
+    path = str(FIXTURES / "acme.yaml")
+    assert status_deploy.main([path]) == 7
+    flags = "--database db --hostname s.example.org --worker-dir w --wait 5 --dry-run --test-notice"
+    assert status_deploy.main([path, *flags.split(" ")]) == 7
+    assert streams == [sys.stdout, sys.stderr] * 2
+    assert [call[1] for call in calls] == [
+        Options(),
+        Options("db", "s.example.org", Path("w"), 5.0, True, True),
+    ]
+    manifest, _, *rest = calls[0]
+    assert manifest.raw["project"] == "acme"
+    assert rest == [
+        os.environ,
+        status_deploy.wrangler_runner,
+        status_deploy.http_fetch,
+        sys.stdout,
+        sys.stderr,
+    ]
+
+
+def test_the_help_names_every_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COLUMNS", "100")
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert build_parser().format_help().splitlines() == [
+        "usage: aye status deploy [-h] [--database DATABASE] [--hostname HOSTNAME]",
+        "                         [--worker-dir WORKER_DIR] [--wait WAIT] [--dry-run]"
+        " [--test-notice]",
+        "                         [manifest]",
+        "",
+        "deploy the status page Worker, its D1 database and the tenant of a manifest",
+        "",
+        "positional arguments:",
+        "  manifest              default $AYE_MANIFEST, else ayeops.yaml or manifest.yaml in this"
+        " directory",
+        "",
+        "options:",
+        "  -h, --help            show this help message and exit",
+        "  --database DATABASE   D1 database name",
+        "  --hostname HOSTNAME   status hostname, default status_page.hostname",
+        "  --worker-dir WORKER_DIR",
+        "                        cloud/status",
+        "  --wait WAIT           seconds the checks wait for the domain",
+        "  --dry-run             print the steps, run none",
+        "  --test-notice         send a test notice to the Telegram chat",
+        "",
+        "examples:",
+        "  aye status deploy --dry-run",
+        "  aye status deploy ops/ayeops.yaml",
+    ]
 
 
 def test_the_cli_dispatches_status_deploy(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:

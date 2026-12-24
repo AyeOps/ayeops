@@ -1,6 +1,6 @@
 services:
   grafana:
-    image: grafana/grafana:13.2.7@sha256:9fd7619deb8923fc422f2183c3f82fc8dc2f668fd2b54b087336f597cfd92b0d
+    image: grafana/grafana:13.2.9@sha256:94711c873c74528fde082ed745937deb3fbea9f281d4b5793368b259cd7c0e18
     environment:
       GF_SECURITY_ADMIN_USER: "${AYE_GRAFANA_ADMIN_USER:?set AYE_GRAFANA_ADMIN_USER}"
       GF_SECURITY_ADMIN_PASSWORD: "${AYE_GRAFANA_ADMIN_PASSWORD:?set AYE_GRAFANA_ADMIN_PASSWORD}"
@@ -64,6 +64,9 @@ services:
 {% if "autopilot" in modules %}
       AYE_AUTOPILOT_WEBHOOK_SECRET: "${AYE_AUTOPILOT_WEBHOOK_SECRET:?set AYE_AUTOPILOT_WEBHOOK_SECRET}"
 {% endif %}
+{% if logs_token_server %}
+      AYE_LOGS_READ_TOKEN: "${AYE_LOGS_READ_TOKEN:?set AYE_LOGS_READ_TOKEN}"
+{% endif %}
 {% for source in settings.datasources if source.get("password_env") %}
       {{ source.password_env }}: "${ {{- source.password_env }}:?set {{ source.password_env }}}"
 {% endfor %}
@@ -82,7 +85,7 @@ services:
       retries: 3
 {% if grafana_reader.enabled %}
   grafana-reader:
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     command: ["python", "-I", "/app/grafana_reader.py"]
     user: {{ (grafana_reader.group ~ ":" ~ grafana_reader.group) | tojson }}
     read_only: true

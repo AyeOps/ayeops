@@ -263,7 +263,7 @@ SECRETS_EXAMPLES = {
         "aye secrets gen --manifest ops/ayeops.yaml --host central",
         "aye secrets gen AYE_AUTH_COOKIE_SECRET",
     ],
-    "run": ["aye secrets run --folder /central -- docker compose up -d"],
+    "run": ["aye secrets run --folder /web -- docker compose up -d"],
 }
 
 DASHBOARDS_EXAMPLES = {

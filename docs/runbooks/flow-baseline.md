@@ -23,4 +23,5 @@ but empty answers. The labels of the alert name the series.
    a source that started returning everything instead of what is new.
 5. If the drop is planned (maintenance, a source switched off for a while), add a `quiet` window;
    if a series is gone for good, add a `skip` entry with the reason. A series the panel shows as
-   learning never alerts until it has 2 weeks of history.
+   learning never alerts until it has 2 weeks of history; one that never leaves learning points at
+   a `metrics.retention` too short to hold them (`aye check`, rule `baseline-retention`).

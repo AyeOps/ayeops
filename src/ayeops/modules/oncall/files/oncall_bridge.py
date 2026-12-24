@@ -47,9 +47,16 @@ PAGE = "page"
 OPEN = "open"
 ACKED = "acked"
 CLOSED = "closed"
+WAITING = "StatusUnacknowledged"
+TAKEN = "StatusAcknowledged"
 PREFIX = "ayeops_oncall_"
+AUTHORIZATION = "Authorization"
+CONTENT_TYPE = "Content-Type"
+CONTENT_LENGTH = "Content-Length"
+BODY_LIMIT = 1_000_000
 POLL_TIMEOUT = 25
 TICK = 15
+TICK_LIMIT = 300
 TOPICS_RECHECK = 3600
 TOPIC_NAME_LIMIT = 128
 FIRING = "🔴 "
@@ -315,6 +322,10 @@ class Counters:
 
 
 class Engine:
+    saved = ""
+    followed: frozenset[int] = frozenset()
+    active: Callable[[], list[Mapping[str, Any]]]
+
     def __init__(
         self,
         config: Config,
@@ -368,16 +379,23 @@ class Engine:
         for alert_id, press in list(self.presses.items()):
             if now - press["at"] > PRESS_KEEP:
                 del self.presses[alert_id]
-        if self.state is None:
-            return
         live = [asdict(a) for a in self.alerts.values() if a.state == OPEN]
+        self.counters.set("open_alerts", float(len(live)))
         topics = [asdict(t) for t in self.topics.values()]
         presses = [{"alert_id": k, **v} for k, v in sorted(self.presses.items())]
+        self.store(json.dumps({"alerts": live, "topics": topics, "presses": presses}))
+
+    def store(self, data: str) -> None:
+        if self.state is None or data == self.saved:
+            return
         temporary = self.state.with_suffix(".tmp")
-        data = {"alerts": live, "topics": topics, "presses": presses}
-        temporary.write_text(json.dumps(data), "utf-8")
-        temporary.replace(self.state)
-        self.counters.set("open_alerts", float(len(live)))
+        try:
+            temporary.write_bytes(data.encode())
+            temporary.replace(self.state)
+        except OSError:
+            self.counters.add("failures_total", op="state")
+            return
+        self.saved = data
 
     def quiet_now(self, alert: Alert, now: float) -> bool:
         quiet = self.config.quiet
@@ -668,6 +686,22 @@ class Engine:
                 self.counters.add("failures_total", op="telegram")
         self.counters.add("finished_total", state=state)
 
+    def announce(self, payload: Mapping[str, Any]) -> None:
+        text = self.text("bundle", n=payload.get("Count"))
+        lines = [f"🚨 <b>{html.escape(text)}</b>"]
+        url = link(payload.get("GoAlertURL"))
+        if url:
+            lines.append(f'<a href="{html.escape(url)}">{html.escape(self.text("goalert"))}</a>')
+        message = {
+            "chat_id": self.config.chat_id,
+            "text": "\n".join(lines),
+            "parse_mode": "HTML",
+        }
+        try:
+            self.telegram("sendMessage", message)
+        except Exception:
+            self.counters.add("failures_total", op="telegram")
+
     def on_status(self, payload: Mapping[str, Any]) -> None:
         entry = str(payload.get("LogEntry") or "").lower()
         if "acknowledged" in entry:
@@ -749,7 +783,43 @@ class Engine:
             found.append(entry)
         return found
 
+    def follow(self, alert_ids: set[int], active: Callable[[], list[Mapping[str, Any]]]) -> None:
+        with self.lock:
+            self.active = active
+            self.followed |= alert_ids
+
+    def catch_up(self) -> None:
+        followed = self.followed
+        if not followed:
+            return
+        try:
+            states = {int(node["alertID"]): str(node["status"]) for node in self.active()}
+        except Exception:
+            self.counters.add("failures_total", op="bundle")
+            return
+        for alert_id in followed:
+            entry = states.get(alert_id, CLOSED)
+            if entry != WAITING:
+                self.on_status({"AlertID": alert_id, "LogEntry": entry})
+        with self.lock:
+            self.followed = frozenset(
+                alert_id
+                for alert_id in self.followed
+                if self.alerts[alert_id].state == OPEN or self.topic_of(alert_id)
+            )
+
     def tick(self) -> None:
+        try:
+            self.catch_up()
+            self.remind()
+        except Exception as error:
+            self.counters.add("failures_total", op="tick")
+            event = {"event": "oncall-tick-failed", "error": repr(error)}
+            print(json.dumps(event), flush=True)
+            return
+        self.counters.set("last_tick_timestamp_seconds", self.clock())
+
+    def remind(self) -> None:
         now = self.clock()
         with self.lock:
             self.topics_ready()
@@ -806,38 +876,39 @@ def goalert_ack(base: str, token: Callable[[], str]) -> Ack:
     return ack
 
 
+def read_alerts(
+    base: str, secret: str, search: Mapping[str, Any], opener: Callable[..., Any]
+) -> list[Mapping[str, Any]]:
+    if not secret:
+        raise NotReady("the alert log key is not created yet")
+    nodes: list[Mapping[str, Any]] = []
+    after = ""
+    for _ in range(READ_PAGES):
+        given = {**search, "first": READ_PAGE, "after": after}
+        request = urllib.request.Request(
+            base.removesuffix("/") + "/api/graphql",
+            data=json.dumps({"query": READ_QUERY, "variables": {"input": given}}).encode(),
+            headers={CONTENT_TYPE: "application/json", AUTHORIZATION: "Bearer " + secret},
+        )
+        with opener(request, timeout=15) as response:
+            answer = json.load(response)
+        if not isinstance(answer, Mapping) or answer.get("errors"):
+            raise RuntimeError("goalert refused the alert log query")
+        alerts = answer["data"]["alerts"]
+        nodes += [node for node in alerts["nodes"] if isinstance(node, Mapping)]
+        page = alerts["pageInfo"]
+        if not page["hasNextPage"]:
+            return nodes
+        after = str(page["endCursor"])
+    raise RuntimeError(f"more than {READ_PAGES * READ_PAGE} alerts in one window")
+
+
 def goalert_reader(
     base: str, token: Callable[[], str], opener: Callable[..., Any] = urllib.request.urlopen
 ) -> Reader:
     def read(start: float, end: float) -> list[Mapping[str, Any]]:
-        secret = token()
-        if not secret:
-            raise NotReady("the alert log key is not created yet")
-        nodes: list[Mapping[str, Any]] = []
-        after = ""
-        for _ in range(READ_PAGES):
-            search = {
-                "notCreatedBefore": iso_utc(start),
-                "createdBefore": iso_utc(end),
-                "first": READ_PAGE,
-                "after": after,
-            }
-            request = urllib.request.Request(
-                base.rstrip("/") + "/api/graphql",
-                data=json.dumps({"query": READ_QUERY, "variables": {"input": search}}).encode(),
-                headers={"Content-Type": "application/json", "Authorization": "Bearer " + secret},
-            )
-            with opener(request, timeout=15) as response:
-                answer = json.load(response)
-            if not isinstance(answer, Mapping) or answer.get("errors"):
-                raise RuntimeError("goalert refused the alert log query")
-            alerts = answer["data"]["alerts"]
-            nodes += [node for node in alerts["nodes"] if isinstance(node, Mapping)]
-            page = alerts["pageInfo"]
-            if not page["hasNextPage"]:
-                return nodes
-            after = str(page["endCursor"])
-        raise RuntimeError(f"more than {READ_PAGES * READ_PAGE} alerts in one window")
+        search = {"notCreatedBefore": iso_utc(start), "createdBefore": iso_utc(end)}
+        return read_alerts(base, token(), search, opener)
 
     return read
 
@@ -1047,6 +1118,61 @@ def acks_window(path: str) -> tuple[float, float] | None:
     return start, end
 
 
+def healthy(settings: Settings, engine: Engine, now: float) -> bool:
+    polled = now - engine.counters.get("last_poll_timestamp_seconds")
+    ticked = now - engine.counters.get("last_tick_timestamp_seconds")
+    ready = bool(read_setup(settings.state_dir).get("ok"))
+    return ready and polled < 4 * POLL_TIMEOUT and ticked < TICK_LIMIT
+
+
+def open_bundle(
+    settings: Settings,
+    engine: Engine,
+    payload: Mapping[str, Any],
+    opener: Callable[..., Any] = urllib.request.urlopen,
+) -> None:
+    def read(search: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+        secret = str(read_setup(settings.state_dir).get("read_token") or "")
+        return read_alerts(settings.goalert, secret, search, opener)
+
+    service = [payload.get("ServiceID")]
+    try:
+        nodes = read({"filterByStatus": [WAITING], "filterByServiceID": service})
+    except Exception:
+        engine.counters.add("failures_total", op="bundle")
+        engine.announce(payload)
+        return
+    for node in nodes:
+        alert = {
+            "AlertID": node["alertID"],
+            "Summary": node["summary"],
+            "Details": node["details"],
+            "GoAlertURL": f"{settings.public.removesuffix('/')}/alerts/{node['alertID']}",
+        }
+        engine.on_alert(alert)
+    open_alerts = {"filterByStatus": [WAITING, TAKEN]}
+    engine.follow({int(node["alertID"]) for node in nodes}, lambda: read(open_alerts))
+
+
+def receive(settings: Settings, engine: Engine, payload: Mapping[str, Any]) -> None:
+    kind = payload.get("Type")
+    if kind == "Alert":
+        engine.on_alert(payload)
+    elif kind == "AlertStatus":
+        engine.on_status(payload)
+    elif kind == "AlertBundle":
+        open_bundle(settings, engine, payload)
+    elif kind == "Verification":
+        path = settings.state_dir / "verification.json"
+        path.write_bytes(json.dumps({"code": str(payload.get("Code") or "")}).encode())
+    elif kind == "Test":
+        engine.telegram(
+            "sendMessage", {"chat_id": engine.config.chat_id, "text": engine.text("test")}
+        )
+    else:
+        engine.counters.add("failures_total", op="unknown")
+
+
 def make_handler(
     settings: Settings, engine: Engine, clock: Clock, reader: Reader | None = None
 ) -> type[BaseHTTPRequestHandler]:
@@ -1054,8 +1180,8 @@ def make_handler(
         def reply(self, code: int, body: str = "", kind: str = "text/plain") -> None:
             data = body.encode()
             self.send_response(code)
-            self.send_header("Content-Type", kind)
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header(CONTENT_TYPE, kind)
+            self.send_header(CONTENT_LENGTH, str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 
@@ -1067,12 +1193,10 @@ def make_handler(
                 self.reply(200, engine.counters.render(), "text/plain; version=0.0.4")
                 return
             if self.path == "/health":
-                ready = bool(read_setup(settings.state_dir).get("ok"))
-                polled = engine.counters.get("last_poll_timestamp_seconds")
-                fresh = clock() - polled < 4 * POLL_TIMEOUT
-                self.reply(
-                    200 if ready and fresh else 503, "ok" if ready and fresh else "not ready"
-                )
+                if healthy(settings, engine, clock()):
+                    self.reply(200, "ok")
+                else:
+                    self.reply(503, "not ready")
                 return
             if urllib.parse.urlsplit(self.path).path == "/acks" and settings.acks_secret:
                 self.answer_acks()
@@ -1080,7 +1204,7 @@ def make_handler(
             self.reply(404)
 
         def answer_acks(self) -> None:
-            given = self.headers.get("Authorization") or ""
+            given = str(self.headers.get(AUTHORIZATION))
             if not hmac.compare_digest(given, "Bearer " + settings.acks_secret):
                 self.reply(401)
                 return
@@ -1101,14 +1225,14 @@ def make_handler(
                 self.reply(502)
                 return
             engine.counters.add("acks_reads_total")
-            body = json.dumps({"alerts": engine.acks(nodes)}, sort_keys=True)
+            body = json.dumps({"alerts": engine.acks(nodes)})
             self.reply(200, body, "application/json")
 
         def do_POST(self) -> None:
-            length = min(int(self.headers.get("Content-Length") or 0), 1_000_000)
+            length = min(int(self.headers.get(CONTENT_LENGTH, "0")), BODY_LIMIT)
             body = self.rfile.read(length)
             if self.path == "/grafana":
-                given = self.headers.get("Authorization") or ""
+                given = str(self.headers.get(AUTHORIZATION))
                 if not hmac.compare_digest(given, "Bearer " + settings.secret):
                     self.reply(401)
                     return
@@ -1128,28 +1252,19 @@ def make_handler(
             except ValueError:
                 self.reply(400)
                 return
-            kind = payload.get("Type")
-            if kind == "Alert":
-                engine.on_alert(payload)
-            elif kind == "AlertStatus":
-                engine.on_status(payload)
-            elif kind == "Verification":
-                path = settings.state_dir / "verification.json"
-                path.write_text(json.dumps({"code": str(payload.get("Code") or "")}), "utf-8")
-            elif kind == "Test":
-                engine.telegram(
-                    "sendMessage", {"chat_id": engine.config.chat_id, "text": engine.text("test")}
-                )
+            receive(settings, engine, payload)
             self.reply(200)
 
     return Handler
 
 
-def setup_reporter(counters: Counters) -> Callable[[bool], None]:
-    def report(ok: bool) -> None:
+def setup_reporter(counters: Counters) -> Callable[..., None]:
+    def report(ok: bool, disabled: Mapping[str, bool] | None = None) -> None:
         counters.set("setup_ok", 1.0 if ok else 0.0)
         if not ok:
             counters.add("failures_total", op="setup")
+        for method, off in (disabled or {}).items():
+            counters.set("contact_method_disabled", 1.0 if off else 0.0, method=method)
 
     return report
 

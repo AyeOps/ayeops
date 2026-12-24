@@ -1,5 +1,5 @@
 name: offsite
-summary: Encrypted, deduplicated off-site copies of a host's newest backup file with restic, pushed to a store on another host or provider, with retention (left to the store when it is append-only), a weekly restore test and textfile metrics.
+summary: Encrypted, deduplicated off-site copies of the newest backup file of every dump job of a host with restic, pushed to a store on another host or provider, with retention (left to the store when it is append-only), a weekly restore test and textfile metrics.
 requires:
   metrics: {}
   node: {}
@@ -28,8 +28,26 @@ settings_schema:
     provider:
       enum: [restic]
     source:
-      type: string
-      pattern: '^/[^:\s]*[^/:\s]$'
+      oneOf:
+        - type: string
+          pattern: '^/[^:\s]*[^/:\s]$'
+        - type: object
+          minProperties: 1
+          propertyNames:
+            pattern: '^[a-z][a-z0-9_-]{0,39}$'
+          additionalProperties:
+            oneOf:
+              - type: string
+                pattern: '^/[^:\s]*[^/:\s]$'
+              - type: object
+                additionalProperties: false
+                required: [files]
+                properties:
+                  files:
+                    type: string
+                    pattern: '^/[^:\s]*[^/:\s]$'
+                  verify:
+                    enum: [pg_dump, none]
     target:
       oneOf:
         - type: object
@@ -93,6 +111,9 @@ settings_schema:
       properties:
         engine:
           enum: [postgres]
+        backup:
+          type: string
+          pattern: '^[a-z][a-z0-9_-]{0,39}$'
         version:
           enum: [14, 15, 16, 17, 18, 19]
         every_days:
@@ -126,10 +147,10 @@ settings_schema:
                 minLength: 1
 services:
   offsite:
-    description: Once a day after the dump, backs up the newest settled file matching source into the restic repository on the target, tagged with its sha256, applies the retention and prunes unless the target is append-only; once a week streams the newest snapshot back and compares its sha256 and pg_dump header.
+    description: Once a day after the dumps, backs up the newest settled file of every source into one snapshot of the restic repository on the target, tagged with their sha256, and tries again until each dump due is there; applies the retention and prunes unless the target is append-only; once a week streams the newest snapshot back and compares every sha256 and pg_dump header.
     memory: 512m
     cpus: 1.0
-    metrics: [ayeops_offsite_last_success_timestamp_seconds, ayeops_offsite_max_age_seconds, ayeops_offsite_snapshots, ayeops_offsite_repo_size_bytes, ayeops_offsite_last_added_bytes, ayeops_offsite_last_duration_seconds, ayeops_offsite_restore_test_last_success_timestamp_seconds, ayeops_offsite_restore_test_ok]
+    metrics: [ayeops_offsite_last_success_timestamp_seconds, ayeops_offsite_file_timestamp_seconds, ayeops_offsite_max_age_seconds, ayeops_offsite_snapshots, ayeops_offsite_repo_size_bytes, ayeops_offsite_last_added_bytes, ayeops_offsite_last_duration_seconds, ayeops_offsite_restore_test_last_success_timestamp_seconds, ayeops_offsite_restore_test_ok]
     alerts: [offsite-stale, offsite-restore-test, offsite-quota, offsite-retention]
     logs: docker
     status:
@@ -150,7 +171,7 @@ alerts:
     expr: time() - max by (host, project, group) (ayeops_offsite_last_success_timestamp_seconds) > bool on (host, project, group) (max by (host, project, group) (ayeops_offsite_max_age_seconds) or max by (host, project, group) (ayeops_offsite_last_success_timestamp_seconds) * 0 + 93600)
     for: 10m
     severity: critical
-    summary: "The newest off-site snapshot of {{ .Labels.host }} is older than 26 hours, or than the rpo of a service whose dump it copies"
+    summary: "The off-site copy of {{ .Labels.host }} has not held every dump due for 26 hours, or for the rpo of a service whose dump it copies"
     runbook: offsite-stale
     no_data: alerting
   - name: offsite-restore-test
@@ -211,11 +232,11 @@ generated:
   - env: [AYE_OFFSITE_ACCESS_KEY_ID]
     when: "settings.target.host"
     format: copy
-    from: "AYE_OBJECTSTORE_ACCESS_KEY_ID on {{ settings.target.host }}, when it runs Garage"
+    from: "AYE_OBJECTSTORE_ACCESS_KEY_ID on {{ settings.target.host }}, when it runs Garage (one key for every client, it can delete the copies of all)"
   - env: [AYE_OFFSITE_SECRET_ACCESS_KEY]
     when: "settings.target.host"
     format: copy
-    from: "AYE_OBJECTSTORE_SECRET_ACCESS_KEY on {{ settings.target.host }}, when it runs Garage"
+    from: "AYE_OBJECTSTORE_SECRET_ACCESS_KEY on {{ settings.target.host }}, when it runs Garage (one key for every client, it can delete the copies of all)"
   - env: [AYE_OFFSITE_REST_PASSWORD]
     when: "settings.target.host"
     format: copy

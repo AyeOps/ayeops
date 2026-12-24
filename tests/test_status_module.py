@@ -159,3 +159,10 @@ def test_the_push_failing_alert_fires_on_silence_and_links_its_runbook(
     assert failing["noDataState"] == "Alerting"
     assert failing["annotations"]["runbook_url"].endswith("/docs/runbooks/status-push-failing.md")
     assert "aye-status-query-failing" in rules
+    notices = rules["aye-status-notices-failing"]
+    assert notices["for"] == "15m"
+    assert notices["labels"]["severity"] == "warning"
+    assert notices["noDataState"] == "OK"
+    assert notices["annotations"]["runbook_url"].endswith(
+        "/docs/runbooks/status-notices-failing.md"
+    )

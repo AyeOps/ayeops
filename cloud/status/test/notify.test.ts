@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { runMinute } from "../src/cron";
-import type { Database, Statement } from "../src/db";
-import { MAX_NOTICE_LINES, TELEGRAM_API, changeOf, noticeText, type Watched } from "../src/notify";
-import { FakeNet, acmeDatabase, addGlobex, type FakeSite } from "./helpers";
+import { MAX_NOTICE_LINES, changeOf, noticeText, type Watched } from "../src/notify";
+import { TELEGRAM_API } from "../src/telegram";
+import { CountedD1, FakeNet, acmeDatabase, addGlobex, type FakeSite } from "./helpers";
 
 const TOKEN = "123456:test-token";
 const TELEGRAM = `${TELEGRAM_API}/bot${TOKEN}/sendMessage`;
+const CHAT_CHECK = `${TELEGRAM_API}/bot${TOKEN}/getChat`;
 const START = 1_792_742_400 + 600;
 const WEBSITE = "https://acme.example";
 const DOCS = "https://docs.acme.example";
@@ -62,7 +63,7 @@ class Watch {
 
   sends(): { chat_id: string; text: string; link_preview_options: unknown }[] {
     return this.net.bodies
-      .filter((call) => call.url.startsWith(TELEGRAM_API))
+      .filter((call) => call.url === TELEGRAM)
       .map((call) => JSON.parse(call.body ?? "{}") as { chat_id: string; text: string; link_preview_options: unknown });
   }
 
@@ -287,52 +288,9 @@ describe("severity filter", () => {
   });
 });
 
-class CountedStatement implements Statement {
-  constructor(
-    readonly inner: Statement,
-    private readonly counts: { queries: number; batched: number },
-  ) {}
-
-  bind(...values: unknown[]): Statement {
-    return new CountedStatement(this.inner.bind(...values), this.counts);
-  }
-
-  all<T>(): Promise<{ results: T[] }> {
-    this.counts.queries += 1;
-    return this.inner.all<T>();
-  }
-
-  first<T>(): Promise<T | null> {
-    this.counts.queries += 1;
-    return this.inner.first<T>();
-  }
-
-  run(): Promise<unknown> {
-    this.counts.queries += 1;
-    return this.inner.run();
-  }
-}
-
-class CountedD1 implements Database {
-  readonly counts = { queries: 0, batched: 0 };
-
-  constructor(private readonly inner: Database) {}
-
-  prepare(query: string): Statement {
-    return new CountedStatement(this.inner.prepare(query), this.counts);
-  }
-
-  batch(statements: Statement[]): Promise<unknown[]> {
-    this.counts.queries += 1;
-    this.counts.batched += statements.length;
-    return this.inner.batch(statements.map((statement) => (statement as CountedStatement).inner));
-  }
-}
-
 describe("budget", () => {
-  it("adds one read to a quiet minute and two queries and one subrequest per tenant to a minute that announces", async () => {
+  it("needs the same few queries for any number of components and one Telegram call per tenant", async () => {
     const watch = new Watch();
-    const components = watch.db.rows("SELECT id FROM components").length;
     const counted = new CountedD1(watch.db);
     const run = async () => {
       watch.sites[WEBSITE] = { status: [...DOWN] };
@@ -344,11 +302,15 @@ describe("budget", () => {
       watch.minute += 60;
       return { ...counted.counts, fetches: watch.net.calls.slice(before) };
     };
-    const quiet = await run();
-    expect(quiet).toMatchObject({ queries: 6 + 1, batched: 2 * components + 1 });
+    const checking = await run();
+    expect(checking).toMatchObject({ queries: 6 + 1 + 3 + 1, batched: 3 });
+    expect(checking.fetches.filter((url) => url.startsWith(TELEGRAM_API))).toEqual([CHAT_CHECK]);
     const announcing = await run();
-    expect(announcing).toMatchObject({ queries: 6 + 1 + 2, batched: 2 * components + 1 });
-    expect(announcing.fetches.filter((url) => url.startsWith(TELEGRAM_API))).toHaveLength(1);
+    expect(announcing).toMatchObject({ queries: 6 + 1 + 3 + 3, batched: 3 });
+    expect(announcing.fetches.filter((url) => url.startsWith(TELEGRAM_API))).toEqual([TELEGRAM]);
+    const quiet = await run();
+    expect(quiet).toMatchObject({ queries: 6 + 1 + 3, batched: 3 });
+    expect(quiet.fetches.filter((url) => url.startsWith(TELEGRAM_API))).toEqual([]);
   });
 });
 

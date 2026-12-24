@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -12,7 +13,6 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 LABEL = "io.ayeops.image-updates"
 DEFAULT_REGISTRY = "docker.io"
@@ -321,7 +321,7 @@ def settings_from(environ: Mapping[str, str]) -> Settings:
     if interval < 10:
         raise ValueError("AYE_IMAGES_INTERVAL must be at least 10 seconds")
     return Settings(
-        docker=environ.get("AYE_IMAGES_DOCKER", "http://image-updates-proxy:2375"),
+        docker=environ.get("AYE_IMAGES_DOCKER", "unix:///run/image-updates/docker.sock"),
         listen=address(environ.get("AYE_IMAGES_LISTEN", "0.0.0.0:8098")),
         state=Path(environ.get("AYE_IMAGES_STATE", "/data/agent-state.json")),
         images=Path(environ.get("AYE_IMAGES_FILE", "/data/images.json")),
@@ -330,19 +330,30 @@ def settings_from(environ: Mapping[str, str]) -> Settings:
     )
 
 
+class UnixConnection(http.client.HTTPConnection):
+    def __init__(self, socket_path: str, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self.socket_path = socket_path
+
+    def connect(self) -> None:
+        if sys.platform == "win32":
+            raise OSError("a unix socket needs a unix host")
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.socket_path)
+
+
 def docker_api(
     base: str,
     timeout: float = API_TIMEOUT,
-    connect: Callable[[str, int, float], Any] | None = None,
+    connect: Callable[[str, float], Any] = UnixConnection,
 ) -> Api:
-    parts = urlsplit(base)
-    if parts.scheme != "http" or not parts.hostname:
-        raise ValueError(f"the docker API must be http://host:port, not {base!r}")
-    host, port = parts.hostname, parts.port or 2375
-    opener = connect or (lambda h, p, t: http.client.HTTPConnection(h, p, timeout=t))
+    socket_path = base.removeprefix("unix://")
+    if socket_path == base or not socket_path.startswith("/"):
+        raise ValueError(f"the docker API must be unix:///path, not {base!r}")
 
     def call(path: str) -> Any:
-        connection = opener(host, port, timeout)
+        connection = connect(socket_path, timeout)
         try:
             connection.request("GET", path)
             response = connection.getresponse()

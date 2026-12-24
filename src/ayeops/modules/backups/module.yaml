@@ -30,6 +30,11 @@ settings_schema:
           keep_days: [database]
           user: [database]
           password_env: [user]
+        dependentSchemas:
+          min_bytes:
+            anyOf:
+              - required: [command]
+              - required: [database]
         not:
           required: [command, database]
         properties:
@@ -65,6 +70,9 @@ settings_schema:
           password_env:
             type: string
             pattern: "^[A-Z][A-Z0-9_]*$"
+          min_bytes:
+            type: integer
+            minimum: 1
     timezone:
       type: string
       pattern: '^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$'

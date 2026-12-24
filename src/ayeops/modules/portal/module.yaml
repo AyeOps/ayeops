@@ -19,8 +19,8 @@ services:
     memory: 32m
     cpus: 0.25
     metrics:
-      none: static files without an exporter; the ingress probe and the traefik metrics cover it
-    alerts: [target-down, probe-failing]
+      none: static files without an exporter; the connection probe behind its ingress route covers it
+    alerts: [route-backend-down, probe-failing]
     logs: docker
     status:
       internal: operator map of the fleet, not a user-facing component

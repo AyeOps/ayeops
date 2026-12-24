@@ -1,5 +1,5 @@
 name: objectstore
-summary: Self-hosted store for the off-site backups of other hosts, either Garage (S3, one bucket with a size quota) or an append-only restic REST server whose clients cannot delete what they wrote.
+summary: Self-hosted store for the off-site backups of other hosts, either Garage (S3, one bucket with a size quota and one key that every client shares) or an append-only restic REST server whose clients cannot delete what they wrote.
 requires:
   metrics: {}
 defaults:
@@ -69,11 +69,11 @@ services:
     status:
       internal: stores the off-site backup copies; users never see it until a restore needs it
   reststore-admin:
-    description: Applies each client's retention with restic forget and prune straight on the repository directory once a day, measures the store against its quota, and serves its own metrics with rest-server's on 9133.
+    description: Applies each client's retention with restic forget and prune straight on the repository directory once a day, refuses it when the snapshots a client added look forged, measures the store against its quota, and serves its own metrics with rest-server's on 9133.
     memory: 512m
     cpus: 1.0
-    metrics: [ayeops_reststore_maintenance_last_success_timestamp_seconds, ayeops_reststore_maintenance_ok, ayeops_reststore_snapshots, ayeops_reststore_data_bytes]
-    alerts: [reststore-maintenance, reststore-quota, target-down]
+    metrics: [ayeops_reststore_maintenance_last_success_timestamp_seconds, ayeops_reststore_maintenance_ok, ayeops_reststore_snapshots, ayeops_reststore_suspect_snapshots, ayeops_reststore_data_bytes]
+    alerts: [reststore-maintenance, reststore-suspect-snapshots, reststore-quota, target-down]
     logs: docker
     status:
       internal: retention and usage reporting of the append-only store
@@ -148,6 +148,14 @@ alerts:
     severity: warning
     summary: "forget and prune of the repository {{ .Labels.repo }} on {{ .Labels.host }} failed or has not passed for 50 hours"
     runbook: reststore-maintenance
+  - name: reststore-suspect-snapshots
+    provider: rest-server
+    title: Off-site snapshots on the store look forged
+    expr: max by (host, project, group, repo) (ayeops_reststore_suspect_snapshots) > bool 0
+    for: 5m
+    severity: critical
+    summary: "{{ .Labels.repo }} added snapshots to the store on {{ .Labels.host }} that are back-dated, in the future or too many; the store removes nothing until someone reviews them"
+    runbook: reststore-suspect-snapshots
   - name: reststore-quota
     provider: rest-server
     title: Append-only store above 80 % of its quota

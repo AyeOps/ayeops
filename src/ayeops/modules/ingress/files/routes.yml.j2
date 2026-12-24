@@ -14,6 +14,16 @@ http:
         certResolver: letsencrypt
         domains:
           - main: {{ ("*." ~ settings.domain) | tojson }}
+{% if target.split(":")[0] == "goalert" and "sso" in middlewares[name] and modules.get("oncall", {}).get("twilio") %}
+    {{ name }}_twilio:
+      rule: {{ ("Host(`" ~ name ~ "." ~ settings.domain ~ "`) && Method(`POST`) && (Path(`/api/v2/twilio/call`) || Path(`/api/v2/twilio/call/status`))") | tojson }}
+      entryPoints: [websecure]
+      service: {{ name | tojson }}
+      tls:
+        certResolver: letsencrypt
+        domains:
+          - main: {{ ("*." ~ settings.domain) | tojson }}
+{% endif %}
 {% if gated and target.split(":")[0] == "grafana" %}
     {{ name }}_metrics:
       rule: {{ ("Host(`" ~ name ~ "." ~ settings.domain ~ "`) && PathPrefix(`/metrics`)") | tojson }}

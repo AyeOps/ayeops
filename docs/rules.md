@@ -45,9 +45,12 @@ or an external kept while its last client moves, is work in progress, not a brok
 | `service-status` | `public: <component>` or `internal: <reason>` ([a waiver](#waivers-end)) | decides up front whether users hear about an outage |
 | `cloud-limit` | each cloud dependency has `limit` and `on_exceed` | free tiers and quotas end in throttling or bills; both should be known before they happen |
 | `service-provided` | a module, a compose file or a declared unit on the service's host provides it | dead entries make the catalog lie |
+| `service-catalogued` | every service of a compose file listed under a host's [`compose`](manifest.md#host) has an entry under `services` with that `host`, or a reason in the host's `uncatalogued: {<service>: <reason>}` ([a waiver](#waivers-end)); a reason for a service that has an entry or is in no listed file fails too. A name belongs to one container of the host: two compose projects with a service of the same name, or a compose service named like a service a module runs there, fail until the compose service is renamed, e.g. to `<project>-<service>` with the old name as a network alias; a base file and its override are one container when both are listed with one project: give an override without a `name:` of its own the project of the base, as `{file: compose.override.yaml, name: shop}`, instead of renaming its service | a container somebody added and forgot to declare has no metric, alert or runbook, and nothing would say so |
+| `compose-include` | every file a listed compose file pulls in with `include` is a local file listed under `compose` too, with the same project `name`; a file with services that two projects of a host include needs a copy for each project, with service names of its own | `aye` reads the `services` of the listed files only, so an included one would stay unseen, and under another project the portal and the logs would look for containers that do not exist |
 | `alert-dashboard` | an alert's `dashboard` names a dashboard uid, and a panel id, that a module or project dashboard has | a link to a dashboard that does not exist sends whoever is paged to an empty page |
 | `alert-unique` | alert names are unique across modules and services, and none is `duty-overdue` while the manifest has [duties](manifest.md#duties), nor `alert-drill` while grafana has a [drill](modules.md#alert-drill) | the name is the rule uid |
 | `baseline-skip`, `baseline-quiet`, `baseline-empty` | a [baseline alert](modules.md#flow-baselines) skips only on labels of its series (`by`, with `host` also `project` and `group`), has no quiet window that starts where it ends, and counts empty answers only on a counter; a skip is a [waiver](#waivers-end) | an opt-out on a label the rule never groups by, or an empty window, matches nothing and looks like it works |
+| `baseline-retention` | the metrics server Grafana reads keeps at least 2 weeks plus the `window` of every [baseline alert](modules.md#flow-baselines) (`15d` for windows up to a day); it also **warns**, without failing, under 4 weeks plus the window (`29d`) | a baseline with fewer than 2 earlier weeks in the store is learning forever and never fires |
 | `alert-filter-nodata` | an alert whose no data counts as firing (every service alert, and a module alert with `no_data: alerting`) does not filter at the top level: `> 120` must be `> bool 120`, unless an `or` branch always returns a series | a filtering comparison returns no series while healthy, so with no data as firing the alert fires exactly when everything is fine; `bool` yields 0 or 1 and keeps the series |
 | `service-cost` | a [`cost`](manifest.md#cost) has one of `monthly_revenue` and `value_query`, not both; a `monthly_revenue` above 0; a `value_query` that parses as PromQL; its shape (an object, a number, a non-empty string) is checked by the `schema` | two prices for one minute, a price of 0 or less, or a query VictoriaMetrics refuses would put money on the dashboards that nobody can trust, or none at all, without a word |
 | `status-component` | a public component has an id (a slug of its title, or an explicit `id`), and one id carries one title | the [status page](status.md) shows ids and titles only, so they must be stable and unambiguous |
@@ -145,18 +148,22 @@ once, at the anchor. The same loader reads:
 | `backup-name` | a `backups` job is not named like a built-in dump of a module on the same host (`secrets`, `errors`, `metrics` with `backup: true`), whose metrics carry the same `backup` label |
 | `backup-database` | a `backups` job's `database` is the `uid` of a datasource under `grafana.datasources` of some host, of type `postgres`, whose `url` the job's host reaches as written: not `localhost` or `127.x` (the dump container itself), and a bare name without a dot (a service on the compose network of the Grafana host) only for a job on the Grafana host; and the database jobs of one host share one `version`, since they dump in one `backup-dumps` container ([database jobs](modules.md#database-jobs)) |
 | `metrics-backup` | a `metrics` with `backup: true` has `role: server` and `backups` on its host, which declares the job `metrics` and alerts on it; it also **warns**, without failing, for a `role: server` without `backup: true` on a host that runs `backups`: its dumps are backed up and the store's history is not ([backup of the store](modules.md#backup-of-the-store)) |
-| `metrics-ingest-auth` | `ingest_auth` is set on `role: server` only; it also **warns**, without failing, for a `role: server` that exposes `8428` on a `public_bind` that is not a loopback address without `ingest_auth`, where anyone on that network may write, delete and snapshot the store, unless it states `without_auth: <why>` ([a waiver](#waivers-end), [authenticated ingest](modules.md#authenticated-ingest)) |
+| `scrape-interval` | the `scrape_interval` of `metrics` and the `internet_interval` of `probes` are `1s` to `2m`: `host-down` and the hold on the other alerts judge a host by a sample younger than three minutes, and rates look back five, so on a longer interval the host counts as down between two scrapes and its alerts never get through their `for` |
+| `alert-query-length` | no rendered alert query is longer than the 262144 bytes the `metrics` module lets the store read (`-search.maxQueryLen`); a longer one would be refused and never fire. The usual cause is a maintenance window of its own on every host of a very large fleet: share them through a [profile](manifest.md#profiles) |
+| `metrics-ingest-auth` | `ingest_auth` is set on `role: server` only, and an `ingest_hosts` entry needs `ingest_auth` and is neither the server itself nor a host that already has a token through its `remote_write` or `mirror`; it also **warns**, without failing, for a URL target with a `token_env` on a host that reports to no store of the manifest while another host runs `ingest_auth`, since that URL may lead to a server that has no token for the host, and for a `role: server` that exposes `8428` on a `public_bind` that is not a loopback address without `ingest_auth`, where anyone on that network may write, delete and snapshot the store, unless it states `without_auth: <why>` ([a waiver](#waivers-end), [authenticated ingest](modules.md#authenticated-ingest)) |
+| `logs-ingest-auth` | `ingest_auth` of `logs` is set on `role: server` only; it also **warns**, without failing, for a `role: server` that exposes `3100` on a `public_bind` that is not a loopback address without `ingest_auth`, where anyone on that network may read every log line and push lines as any host, unless it states `without_auth: <why>` ([a waiver](#waivers-end), [authenticated logs](modules.md#authenticated-logs)) |
 | `metrics-budget` | a `metrics` `budget` is set on `role: server` only: an agent keeps no store to measure ([store budget](modules.md#store-budget-and-drop-list)) |
 | `metrics-drop` | every `metrics` `drop` entry is a regular expression that RE2, the engine of VictoriaMetrics and vmagent, reads the same way (no lookaround, atomic group or backreference), and drops nothing that is read: a pattern matches, in full, no metric name of a rendered alert (of a module or a service), of a panel of a rendered Grafana dashboard (module or project, Prometheus queries only) or of a portal query; a `labels` entry names no label such a query reads (by, without, on, ignoring, a matcher, a quoted argument such as that of `label_replace`, or `.Labels.<name>` in an alert summary) among the metrics its `metric` matches, or among all of them without one ([drop list](modules.md#store-budget-and-drop-list)) |
-| `offsite-source` | the directory of an offsite `source` is a real directory below `/`, without wildcards |
+| `offsite-source` | the directory of every offsite `source` is a real directory below `/`, without wildcards; a `source` per job names jobs of the host's `backups`, and no two of its globs can match one file. It also **warns**, without failing, when the dumps of two jobs match one glob or a job's `output` is the directory of its glob, since only the newest file is copied, and when a single glob is not known to be written by any job, since `offsite-stale` then expects a new file every 24 hours ([sources](modules.md#sources)) |
 | `offsite-retention` | an offsite policy keeps at least one snapshot |
-| `offsite-drill` | a `restore_drill` has a `target: {host}` running a rest-server objectstore with `node`, a `verify: pg_dump` source, read-only checks with unique names, the same `version` as the other drills on that store, and a window from `schedule` for `max_minutes` that does not hold the store's `prune_schedule` |
+| `offsite-drill` | a `restore_drill` has a `target: {host}` running a rest-server objectstore with `node`, a `verify: pg_dump` source, named by `backup` when `source` has more than one, read-only checks with unique names, the same `version` as the other drills on that store, and a window from `schedule` for `max_minutes` that does not hold the store's `prune_schedule` |
 | `incidents-host-alert` | every entry of the incidents module's `host_alerts`, a name or the `alert:` of an entry with labels, is an alert of a module |
 | `sentinel-watch` | a sentinel's `watch` names a host of the manifest other than its own, in another `zone` when both hosts name one: one outage must not silence both |
 | `probe-links` | each host in a `probes.links` list is another host of the manifest with an `address` and not `volatile`; `links: true` finds at least one such host, see [probes](modules.md#probes) |
-| `sentinel-checks` | a sentinel has at least one check after the defaults and overrides, and each has a known kind with its `url` or `host` |
+| `sentinel-checks` | a sentinel has at least one check after the defaults and overrides, and each has a known kind with its `url` or `host`; when the watched host runs grafana, a check named `grafana` is derived, listed or dropped on purpose with `enabled: false` |
 | `sentinel-digest` | a sentinel with `digest` knows where to read the backup metrics: its `digest.url`, or a `samples` check of kind `fresh` to take the url from |
 | `check-smtp` | an [`smtp` check](checks.md#smtp) has no `tls: tls` on 25 or 587, which greet in plain text, no `starttls` or `none` on 465, which speaks TLS from the first byte, and a name for `EHLO`: `ehlo`, or `mail.from` to take its domain |
+| `check-route` | an [`http` check](checks.md#http) does not ask the URL of an ingress route behind the sign-in: it would follow the redirect and report the identity provider; `/metrics` of a Grafana route counts as behind it when the host has `auth`; a `POST` of a Twilio callback path of the GoAlert route passes while oncall has `twilio: true` |
 | `status-reporter` | the `status` module has a `status_page.hostname` to push to and at least one public component without a `probe`, which waits for its pushes |
 | `host-volatile` | a host's `volatile` is `true` or a duration from `1h` to `7d`, and the host runs `node`, whose `host-down` it softens, see [volatile hosts](manifest.md#volatile-hosts-and-maintenance-windows) |
 | `maintenance-window` | a host's `maintenance` window lasts longer than 0 and at most 24 hours, and is not 24 hours on every day, which would never close; its `start` (`"HH:MM"`) and `days` (`mon` to `sun`) are checked by the `schema` |
@@ -167,12 +174,16 @@ once, at the anchor. The same loader reads:
 | `registry-keys` | a registry's `user` and `token` are two different keys, and no compose project of a host reads the credential keys of a registry it logs in to (`${AYE_REGISTRY_...}`): the pull-only token is for `docker login` on the host, not for a container |
 | `ingress-host` | a host with ingress has an IPv4 `address` (its A records point there) and `public_bind` (443 binds there) |
 | `ingress-route` | every route targets a service a module renders on the same host, on a port that service listens on |
-| `ingress-probe` | `probes.http` on the same host probes at least one route over HTTPS, so `tls-expiring` watches the certificate |
+| `ingress-probe` | `probes.http` on the same host probes at least one route over HTTPS, at any path, so `tls-expiring` watches the certificate, and no host probes an ingress name over `http://`, which Traefik answers with its redirect to HTTPS, see [probes of ingress routes](modules.md#probes-of-ingress-routes) |
 | `ingress-unique` | a name below an ingress domain is routed on one host only |
 | `ingress-auth` | a host with ingress runs `auth` too, or its ingress states `without_auth: <why>` ([a waiver](#waivers-end)) |
 | `waiver-until` | the `until` of a [waiver](#waivers-end) is a day as `YYYY-MM-DD`; with `rules.waivers_need_until: true` every waiver has one |
 | `duty-every` | a [duty](manifest.md#duties) recurs at most every `3660d`, ten years |
 | `duty-done` | the `last_done` of a duty is a real day, `YYYY-MM-DD`, and not after today in the manifest's `timezone` (`aye check --today` moves today); a duty that is overdue is not an error of the manifest, it fires `duty-overdue` and fails `aye duties` |
+| `oncall-fallback` | [oncall](modules.md#oncall) has an ops channel, `alerting.contact` other than `none` |
+| `oncall-person` | an `oncall.escalation` has a step with `notify: person` |
+| `oncall-phone` | `oncall.twilio` has `person.phone` |
+| `oncall-twilio` | with `oncall.twilio`, the ingress that serves `oncall.url` is on a host with a public `address`, since Twilio fetches every call from it |
 | `auth-route` | no ingress route is named `auth`; that name is the sign-in callback |
 | `auth-open` | every name in `auth.open` is an ingress route on the same host |
 | `auth-admins` | every address in `auth.admins` is in `auth.emails` |
@@ -197,9 +208,9 @@ hold the backups, offsite and objectstore settings of the manifest to it. All pa
 | Rule | Requirement | Why |
 |---|---|---|
 | `data-backup` | `backup` names a job of the `backups` module on the service's host: one of its `jobs` or a built-in dump (`secrets`, `errors`, `metrics`) | a promise about a dump nobody runs is a promise nobody keeps |
-| `backup-rpo` | with an `rpo`: the job's longest gap between two scheduled runs plus `grace`, the age after which `backup-missing` fires, is at most the `rpo`; with `offsite` in `copies` also the age of the off-site copy, the longest gap between two daily copies in the offsite `timezone` (25 hours on the night the clocks go back) plus one `retry_minutes` | the threshold that pages someone must lie inside what the service may lose, or the backups can be healthy by every alert and still lose more than promised |
+| `backup-rpo` | with an `rpo`: the job's longest gap between two scheduled runs plus `grace`, the age after which `backup-missing` fires, is at most the `rpo`; with `offsite` in `copies` also the age of the off-site copy, the longest gap between two daily copies in the offsite `timezone` (25 hours on the night the clocks go back) plus one `retry_minutes` plus the longest time from the start of the dump to its copy | the threshold that pages someone must lie inside what the service may lose, or the backups can be healthy by every alert and still lose more than promised |
 | `backup-rto` | with an `rto` and a [restore drill](modules.md#restore-drill) on the off-site copy: the drill's `max_minutes` is at most the `rto` | a drill killed only after it ran longer than the `rto` passes while proving the restore too slow; with the limit, a restore slower than the `rto` fails the drill and fires `offsite-drill`. Without a drill the `rto` is documentation |
-| `backup-placement` | every entry of `copies` exists: `offsite` needs the offsite module on the host, and its `source` directory is where the job writes its `output` (not compared when the output's directory holds a `$(...)`); for a `criticality: critical` service also: at least two copies in different zones, one copy with another provider than the service's host when every copy's host names its `provider`, and at least one append-only copy | see below |
+| `backup-placement` | every entry of `copies` exists: `offsite` needs the offsite module on the host, and a glob of its `source` matches the job's `output` and the dumps of no other job; the `output` is a file and not the directory of the glob, of which only one file would be copied; with one glob for the host, no second job has a service with `offsite` in `copies` (an `output` whose directory holds a `$(...)`, or a job without one, is not compared; see [sources](modules.md#sources)); for a `criticality: critical` service also: at least two copies in different zones, one copy with another provider than the service's host when every copy's host names its `provider`, and at least one append-only copy | see below |
 
 A critical service's copies must survive what takes its host: a fire in the room, a provider
 that closes the account, and an attacker with root on the host.
@@ -213,20 +224,22 @@ that closes the account, and an attacker with root on the host.
   provider; when a host names none, the manifest cannot tell and the rule says nothing.
 - **Append-only.** At least one copy that the service's host cannot delete: an off-site copy to an
   [objectstore](modules.md#rest-server-append-only) with `provider: rest-server`, or to a `url`
-  target with `append_only: true`. That copy is off-site, so its weekly
+  target with `append_only: true`. A Garage store never counts, whatever else the manifest
+  says: every client holds the same key, and it can delete the copies of all of them. That copy is off-site, so its weekly
   [restore test](modules.md#offsite) is always configured (`restore_test_days` is 1 to 60); a
   restore drill on it adds the database check.
 
 ```text
-error [backup-rpo] services.acme-db.data.rpo: the daily off-site copy of edge at 05:30 can be 26h old (the longest gap between two copies plus retry_minutes), longer than the rpo 25h
+error [backup-rpo] services.acme-db.data.rpo: the daily off-site copy of edge at 05:30 can be 27h old (the longest gap between two copies plus retry_minutes, and 1h from the start of the dump to its copy), longer than the rpo 26h
 error [backup-placement] services.acme-db.data.copies: no copy is append-only, so whoever takes over edge can delete them all: copy off-site to an objectstore with provider rest-server, or to a url target with append_only: true
 ```
 
-One warning belongs here, printed by `aye check` without failing it:
+Two warnings belong here, printed by `aye check` without failing it:
 
 | Rule | Warns when |
 |---|---|
 | `data-declared` | a `criticality: critical` service has no `data` and runs on a database: its compose image or its `units` entry is `postgres`, `postgresql`, `mysql`, `mariadb`, `mongo`, `mongodb` or `mongod` (registry, tag, digest and unit suffix aside, so `postgres:18.1-alpine` and `postgresql@16-main.service` count, `postgres-exporter` does not) |
+| `offsite-shared-key` | an objectstore with provider `garage` is the `target` of more than one host: they share one key, so whoever takes over one host can delete the off-site copies of all of them |
 
 ## Replication rules
 
@@ -249,9 +262,11 @@ error [replication-metrics] services.orders.metrics: the replication alerts of o
 ## Waivers end
 
 Some rules accept a written reason instead of the real thing: `metrics: {none: <reason>}`,
-`status: {internal: <reason>}`, the `reason` of a baseline `skip`, the ingress
-`without_auth: <reason>` and the metrics `without_auth: <reason>`. A reason written once stays forever, long after the exporter was
-promised or the last client of a retired tool moved. So each of them also takes an end:
+`status: {internal: <reason>}`, the `reason` of a baseline `skip`, a host's
+`uncatalogued: {<service>: <reason>}`, the ingress `without_auth: <reason>` and that of
+`metrics` and `logs`. A reason written once stays forever,
+long after the exporter was promised or the last client of a retired tool moved. So each of them
+also takes an end:
 
 ```yaml
 services:
@@ -273,6 +288,8 @@ services:
               until: 2027-03-31
 hosts:
   central:
+    uncatalogued:
+      db-migrate: {reason: runs once per deploy and the deploy fails with it, until: 2027-06-30}
     modules:
       ingress:
         without_auth: {reason: reachable over the VPN only, until: 2027-01-31}
@@ -312,8 +329,8 @@ the page opens. A card turns amber inside the fourteen days and red after the en
 
 `aye portal` checks only the `ayeops` pin, the schema and the module settings, so the gaps the catalog rules
 reject still get a page: a service without a description, alerts, runbooks or a status mark, a
-compose service missing from `services`, a host without the node module, an ingress route to
-nothing, and whatever `aye discover` found on a host that the manifest does not declare. Each
+compose service missing from `services`, an ingress route to nothing. So do two gaps `aye check`
+lets pass: a host without the node module, and whatever `aye discover` found on a host that the manifest does not declare. Each
 shows red with its reason, and the summary at the top counts red first. Drift between the
 pages and the manifest (an edge to an unknown node, an unknown flow or dependency endpoint)
 still fails the build.

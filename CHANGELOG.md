@@ -13,14 +13,441 @@ tagged.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-24
+
+### Upgrading from 0.5
+
+1. Move the pin of the manifest to `ayeops: ">=0.6,<0.7"` and run `aye check` before anything
+   else: several new rules refuse manifests that passed in 0.5, and `aye render` and `aye deploy`
+   stop with them. The next four items name the ways out.
+2. **Your own compose files** (`service-catalogued`, `compose-include`): give every service of a
+   file listed under `compose` an entry under `services`, or a reason in the host's
+   `uncatalogued`. Rename a service whose name another compose project or a module of the host
+   uses, and keep the old name as a network alias. List a base file and its override with one
+   project, `{file: compose.override.yaml, name: shop}`, and list every included file too, with
+   the project of the file that includes it.
+3. **Probes and checks of ingress routes** (`ingress-probe`, `check-route`): change an `http://`
+   URL of an ingress name in `probes.http` to `https://`, and point an `http` check of a route
+   behind the sign-in at `http://<service>:<port>` on the host of the ingress. Where a route
+   without the sign-in redirects at its root, probe the page it leads to, such as
+   `https://grafana.<domain>/login`: a redirect or a 401 counts as an answer.
+4. **Backups and off-site copies** (`backup-rpo`, `backup-placement`): raise an `rpo` that left no
+   room for the time from the start of the dump to its off-site copy. For a service with `offsite`
+   in `copies`, the pattern in `offsite.source` has to match the `output` of its job, the file name
+   included, and the dumps of no other job: where jobs share a pattern, give each its own entry in
+   `offsite.source`. Let a job that writes a directory write one file and set its `output` to that
+   file, or declare one job per dump.
+5. **Intervals, retention, on-call and sentinel**: keep `metrics.scrape_interval` and
+   `probes.internet_interval` within `1s` to `2m` (`scrape-interval`), and `metrics.retention` at
+   `15d` or more with a baseline alert, better `29d` (`baseline-retention`). Give an
+   `oncall.escalation` a step with `notify: person` (`oncall-person`), and set `twilio: false` or
+   publish GoAlert on a public address when its ingress has a private one (`oncall-twilio`). Give
+   a sentinel a `grafana` check, or drop it with `{name: grafana, enabled: false}`
+   (`sentinel-checks`). When `root_url` is not set and the host of Grafana runs `auth`, that check
+   asks `https://<route>.<domain>` of the ingress route, so the host of the sentinel has to resolve
+   and reach that name. Without `auth` it needs an https `root_url` or an exposed port 3000.
+6. A pipeline with `aye check --strict` also stops at the new warnings: `logs-ingest-auth`,
+   `offsite-source`, `offsite-shared-key`, `baseline-retention` under `29d` and
+   `metrics-ingest-auth` for a URL target with `token_env`, on a host that reports to no store of
+   the manifest while another host runs `ingest_auth`. For the last one name the host in the
+   `ingest_hosts` of the server the URL leads to, or, when it leads to another store, write
+   `without_auth: <why>` in the `metrics` of the host that ships. `offsite-source` also comes for a
+   daily dump of your own cron: declare its job, with its `schedule`, in `backups`, name it in
+   `offsite.source`, such as `{acme-db: /var/backups/acme/*.dump}`, and let the cron line run the
+   dump through `backup_run.sh`, or `backup-missing` (critical) fires. Such a job has no `output`:
+   that key goes only with `command`, and then a timer of the kit runs the dump, so the cron line
+   has to go. `offsite-shared-key` has no waiver: the way out is `provider: rest-server` or one
+   client per Garage store.
+7. Install `setsid` and `flock` (util-linux or busybox) where they are missing: **a deploy to a
+   host without them is refused** before any file moves. `aye doctor` names such hosts in its
+   `tools` row.
+8. Run the `aye host-init` script again on every host deployed with `--helper`. Until then the
+   deploy goes through and says that a lost connection can stop `docker compose up` half way.
+9. Self-hosted Infisical: **`aye secrets pull` stops when the folder holds other values of the
+   keys that open Infisical** than the `.env` of its host. Delete `AYE_SECRETS_ENCRYPTION_KEY`,
+   `AYE_SECRETS_AUTH_SECRET`, `AYE_SECRETS_DB_PASSWORD` and `AYE_SECRETS_CACHE_PASSWORD` from the
+   folder, and keep them in that `.env` and in a copy outside the host. A host that starts
+   Infisical through `aye secrets run` needs them in its `.env` first. Take a dump before the
+   deploy, since the migrations of the new version go only forward, and do not rotate the
+   encryption key in the server console while you may still go back: the old version does not start
+   with the longer key. Give hosts that share a project
+   [one each](docs/runbooks/infisical.md#what-separates-the-hosts).
+10. Off-site copies: **a source that is not a `pg_dump --format=custom` file is no longer copied
+    until it sets `verify: none`**. A dump made less often than daily needs its job, with its
+    `schedule`, in `backups`, and a key of its own in `offsite.source` unless the single pattern
+    matches the `output` of that job alone. Otherwise a new file is expected every 24 hours and
+    `offsite-stale` (critical) fires on the days between; `aye check` warns about such a pattern
+    (`offsite-source`).
+11. Backup commands with a pipe fail when any stage fails, `| head` included (code 141). Join the
+    steps with `&&`, and install `bash` where `/bin/sh` has no `pipefail`.
+12. Metrics servers with `ingest_auth: true`: **the shared `AYE_METRICS_INGEST_TOKEN` opens nothing
+    any more.** Name hosts that ship through another URL or from another manifest in
+    `ingest_hosts`, and set one `AYE_METRICS_INGEST_TOKEN_<HOST>` per agent on the server before
+    the first agent is deployed. `aye secrets gen` makes them; do not copy the old value into them,
+    since vmauth does not start with the same token twice. Put the copy of its own token into
+    `AYE_METRICS_WRITE_TOKEN` of each agent, into `AYE_METRICS_MIRROR_TOKEN` where `mirror` names
+    the server, and into the `token_env` variable of a URL target. Deploy the server last: until
+    then every updated agent gets `401` and queues its samples. For the rollout silence, by the
+    titles of the rules, `host-down` and the critical alerts that fire too when only such agents
+    feed them: `backup-missing`, `offsite-stale`, `objectstore-down`, `reststore-down`
+    ([steps](docs/modules.md#authenticated-ingest)) and those of your own `services`, which all
+    fire on missing data.
+13. Mark a host with the `node` module that is in the manifest but not installed yet
+    `volatile: true` until it is, or `host-down` (critical) fires for it; a volatile one raises only
+    `host-gone` (warning). A host without `node` needs nothing: `aye check` refuses `volatile`
+    there.
+14. `hygiene` with `volumes: true` needs Docker Engine 23: upgrade an older engine or set
+    `volumes: false`, or `hygiene-stale` fires.
+15. Allow more time for the rollout. `aye deploy` waits until no container is `starting`, up to
+    `--health-timeout` (600 seconds) per host, and about 5 minutes on a host where a service with
+    a 5 minute healthcheck is recreated. Raise the time limit of the CI job or `--parallel`.
+    Grafana, the PostgreSQL and Valkey containers, Infisical and most agents and exporters of the
+    kit are recreated once on new images. VictoriaMetrics, vmagent, vmauth, the vmalert of
+    `delivery`, Loki and the Alloy of the log server are recreated on the same images with new flags
+    or a new config, so the metrics and the log store restart once too. PostgreSQL needs no dump and
+    restore; its [release notes](https://www.postgresql.org/docs/release/18.7/) name the kinds of
+    index to `REINDEX`.
+16. Status page: run `aye status deploy` once. It applies the migration `0004_snapshots.sql`, which
+    the new Worker needs. With `status_page.notify` it ends by asking Telegram for the chat from
+    the machine that deploys, and fails when Telegram refuses the bot or the chat; the Worker is
+    deployed by then. On the free plan compare your components with the
+    [budget](docs/status.md#free-tier-budget): each tenant writes about 1,464 more D1 rows a day.
+17. Deploys that report from a GitHub-hosted runner on a tag or a release count under the tag and
+    leave `deploy-failed`, `deploy-slow` and `delivery.expect`: run them on a branch of
+    `delivery.branches`, or push the report from a runner on the private network
+    ([delivery](docs/delivery.md#deploys-from-a-tag)).
+18. On-call: open your GoAlert profile and verify the email and voice methods. The alert
+    `oncall-method-disabled` fires 30 minutes after the upgrade for each one that is still
+    disabled; `email: false` drops the email method.
+19. Expect alerts that could not fire before, each on a fault that may be there already:
+    `route-backend-down`, `status-notices-failing`, `ai-spend-spike`, `oncall-repeats-stalled` and
+    the four `*-exporter-stale` alerts.
+
+### Added
+
+- `aye check` rule `service-catalogued`: every service of a compose file listed under a host's
+  `compose` has an entry under `services` with that `host`, or a reason in the host's new
+  `uncatalogued: {<service>: <reason>}` map, a waiver that can end like the others and that the
+  portal shows. The rule also refuses one name for two containers of a host: the same service in
+  two compose projects, or a compose service named like one of a module.
+- `aye check` rule `compose-include`: a file that a listed compose file pulls in with `include` is
+  a local file listed under `compose` too, with the same project `name`. `aye` reads the services
+  of listed files only, so an included one stayed unseen.
+- `aye check` rule `check-route`: an `http` check may not ask the URL of an ingress route behind
+  the sign-in, where it reported the identity provider instead of the service. The check goes to
+  `<service>:<port>` over the compose network ([checks](docs/checks.md)).
+- `aye check` rules `scrape-interval` (`metrics.scrape_interval` and `probes.internet_interval`
+  between `1s` and `2m`: with a longer one a host counts as down between two scrapes and its alerts
+  never fire), `baseline-retention` (the store keeps at least 2 weeks plus the `window` of a
+  baseline alert, with a warning under 4 weeks plus the window) and `alert-query-length` (no
+  rendered alert query is longer than the 262144 bytes the store reads).
+- `aye check` rules `oncall-person` (an `oncall.escalation` has a step with `notify: person`) and
+  `oncall-twilio` (with `twilio: true` the ingress that serves `oncall.url` has a public address,
+  since Twilio fetches every call from it).
+- `logs`: `ingest_auth: true` on a `role: server` puts vmauth in front of Loki on port 3100, as the
+  service `loki-auth`. Agents push with `AYE_LOGS_WRITE_TOKEN`, a copy of the server's
+  `AYE_LOGS_INGEST_TOKEN`; Grafana and the autopilot on another host query with
+  `AYE_LOGS_READ_TOKEN`, a copy of `AYE_LOGS_QUERY_TOKEN`; `aye report` pushes with
+  `AYE_LOGS_TOKEN`, and `push: {url}` takes a `token_env`. Without a token only `/ready` answers.
+  To turn it on, set the tokens, deploy the agents first and the server last: Alloy drops lines
+  that are refused with `401`. It is off by default, and `aye check` warns (rule
+  `logs-ingest-auth`) when 3100 is exposed on a non-loopback address without it, unless
+  `without_auth: <why>` says why ([authenticated logs](docs/modules.md#authenticated-logs)).
+- `offsite`: `source` takes a map of backup job to pattern, `{acme-db: /var/backups/acme/*.dump}`,
+  each with its own `verify` when needed. One snapshot a day holds the newest dump of every job,
+  the restore test reads each of them back, and `restore_drill.backup` names the one to drill.
+  `ayeops_offsite_file_timestamp_seconds{backup}` is the time of the copied dump
+  ([sources](docs/modules.md#sources)).
+- `aye check` rule `offsite-source` also refuses a key that is no job of the host and two patterns
+  that can match one file. It warns when the dumps of two jobs match one pattern, when a job writes
+  a directory of which one file would be copied, and when no declared job is known to write the
+  single pattern, since the agent then expects a new dump every 24 hours.
+- `aye check` warning `offsite-shared-key`: more than one host copies to a Garage `objectstore`.
+  They share one key, so whoever takes over one host can delete the off-site copies of all of
+  them. `provider: rest-server` gives each host its own user and repository. `aye permissions`
+  says the same next to the key.
+- `backups`: `min_bytes` of a job is the smallest size of a good dump; a run that leaves less
+  fails, whatever its command exits with. A script that your own cron runs through `backup_run.sh`
+  passes it as `-m <bytes>`.
+- Alert `reststore-suspect-snapshots` (critical, 5m): a client of the append-only store added
+  snapshots that are older than the newest one seen before, more than an hour in the future, or
+  more than one a day and two spare. The store removes nothing from that repository until every
+  listed snapshot is removed or accepted
+  ([runbook](docs/runbooks/reststore-suspect-snapshots.md)).
+- Alert `route-backend-down` (warning, 5m): the service of an ingress route accepts no TCP
+  connection. It covers the routes behind the sign-in and those to VictoriaMetrics, where Traefik
+  answers a probe with a redirect whether the service runs or not, and needs a blackbox-exporter of
+  `probes` on the host of the ingress ([probes](docs/modules.md#probes-of-ingress-routes)).
+- Alerts `github-exporter-stale`, `cloudflare-exporter-stale`, `ai-usage-exporter-stale` and
+  `rdap-exporter-stale` (warning, 10m): the exporter has completed no poll for three intervals and
+  ten minutes, so its numbers are frozen. `/health` answers 503 in the same state.
+- Alert `oncall-method-disabled` (warning, 30m): GoAlert keeps a contact method of the person on
+  call disabled, so it notifies nobody until its code is entered. Alert `oncall-repeats-stalled`
+  (warning, 5m): the bridge has not finished its repeat loop for 5 minutes, and its `/health`
+  answers 503.
+- Alert `status-notices-failing` (warning, 15m): Telegram refuses the bot or the chat of the
+  status page notices, or no check has got through for 3 hours. The Worker asks for the chat once
+  an hour, follows a group that became a supergroup, and gives the state to the reporter
+  (`ayeops_status_notices_ok`) and in `GET /api/admin/notices`. A refused notice counts until a
+  message gets through or the manifest names another chat ([notices](docs/status.md#notices)).
+- `aye status deploy` ends with a check of the Telegram chat. `--test-notice` sends a real message,
+  the only proof that the bot may write there; run it after every change of the chat. An accepted
+  one also clears a refusal the Worker holds.
+- `aye deploy --health-timeout <seconds>` (default `600`): how long the containers of a host may
+  stay `starting` before the deploy fails.
+- `aye doctor`: a `tools` row that fails a host without `setsid` or `flock`, and a warning for
+  Docker older than 23, whose volume prune deletes named volumes.
+- `generated` in `module.yaml` takes `each`, for one variable per item of a list, and `local: true`,
+  for a value that stays in the host's `.env` because the secrets manager needs it to start. In a
+  module of your own only `aye permissions` and `aye secrets gen --manifest` know that mark:
+  `aye secrets push` stores such a key, and `pull` drops it when the folder lacks it
+  ([write your own module](docs/modules.md#write-your-own-module)).
+
+### Changed
+
+- `host-down` names the hosts of the manifest that run `node` and ship to the store Grafana reads.
+  It fires for a host that never reported and lasts until the host reports or leaves the manifest;
+  in 0.5 it resolved by itself a day after the last sample. `host-gone` does the same for volatile
+  hosts. The series of a declared host carry `host`, `project` and `group` and no `job` or
+  `instance`, so a silence that matches on those two stops matching. The other hosts are judged as
+  in 0.5, by the samples of the last day: one of another manifest, one removed from the manifest,
+  and one that ships through a `url` other than the server's own address (a DNS name, a proxy, a
+  tunnel). With `ingest_auth` on the server, naming a host of the manifest in `ingest_hosts` makes
+  it count as declared.
+- `aye deploy` calls a host deployed only when every container has left the health state
+  `starting`; before, a service that had just been recreated passed unseen. The
+  [deploy record](docs/deploy.md#deploy-record) keeps the time `docker compose up` returned, not
+  the end of the wait.
+- Probes of ingress routes do not follow redirects: 200, 204, a redirect and 401 count as an
+  answer. For a route behind the sign-in `probe-failing` means that Traefik or the sign-in does not
+  answer, `route-backend-down` watches the service, and the history of `probe_success` changes its
+  meaning. A route to Grafana, one in `auth.open` or one of an ingress without `auth` still answers
+  for its service, except at the root of a VictoriaMetrics route
+  ([probes](docs/modules.md#probes-of-ingress-routes)). `ingress-probe` is satisfied by any
+  `https://` page of a route, no longer only by its root, and refuses an `http://` URL of an
+  ingress name, which Traefik answers with its redirect whatever the service does.
+- `backup-rpo` adds the time from the start of the dump to its off-site copy, so an `rpo` that
+  only just passed can fail; the example moved from `26h` to `27h`. `offsite-stale` fires at the
+  `rpo` minus the age the dump already has when it is copied, when that is less than 26 hours.
+- `backup-placement` compares the file name of a job's `output` with the pattern of
+  `offsite.source`, not only the directory: a service with `offsite` in `copies` whose job writes
+  `acme.sql.gz` next to a source of `*.dump` passed in 0.5, although its dump never left the host,
+  and is refused. Correct the pattern or the `output`.
+- `aye check` prints no warnings while an error stops it before the other rules run: an unknown
+  profile or module, a module without the one it needs on the same host, or an error in a module of
+  your own, in the YAML of a compose file or in the settings of a module. 0.5 printed them next to
+  such an error; now they appear once it is fixed.
+- `sentinel`: on a host with `auth` the default `grafana` check also comes from the ingress route
+  when `root_url` is not set, and then uses HTTPS even when port 3000 is exposed. `sentinel-checks`
+  refuses a sentinel whose watched host runs Grafana when no check named `grafana` comes out of the
+  defaults or is listed; `{name: grafana, enabled: false}` drops it on purpose.
+- `oncall-failing` also covers a bridge that cannot write its state (`op="state"`, usually a full
+  disk), a failed run of the repeat loop (`tick`), a bundle whose alerts could not be read
+  (`bundle`) and a GoAlert message of an unknown kind (`unknown`). The
+  [runbook](docs/runbooks/oncall-failing.md) has rows for each; read those of `bundle` before you
+  restart the bridge.
+- `metrics`: with `ingest_auth` vmauth names its users `agent-<host>` instead of one `agents`, so
+  `vmauth_user_requests_total` counts the writes of each host under its own `username`. Change a
+  panel or an alert of your own that selects `username="agents"`.
+- `github`: an imported report carries the branch or tag of its workflow run. `AYE_BRANCH` and a
+  `branch` label in the report change nothing there, except for the `aye_pr_*` series, whose
+  branch is the base of the pull request.
+- `aye secrets pull` names every key whose value it changed or dropped and keeps the old file as
+  `.env.previous`, mode 600, until a later pull changes or drops a value. That copy holds secrets:
+  keep it out of git and delete it once the old values are not needed. `pull` also reads the old
+  `.env` first and stops when that file is not UTF-8.
+- `objectstore` with `provider: rest-server` keeps every snapshot of the last week, or of
+  `keep_daily` days when that is more, not only the newest of each day, and counts days, weeks and
+  months in UTC. The first pass that finds snapshots records them and removes none.
+- Status page: the page and `GET /api/status` come from Cloudflare's edge cache for up to
+  30 seconds, so a new state, an incident or a maintenance window can show that much later than it
+  is saved. A changed title or component is on the page after the next cron minute and those
+  30 seconds, no longer at once ([caching](docs/status.md#caching)).
+- Status page: a cron run makes at most 18 D1 queries for all tenants and components together. It
+  made two more per component before, so about 20 components reached the 50 queries a run that the
+  free plan allows; the rows written a day are the limit that is left, about 22 probe-only or
+  16 pushed components ([budget](docs/status.md#free-tier-budget)).
+- `image-updates-proxy` is a small Python service of the kit with 48 MB and 0.25 CPU (was 32 MB and
+  0.1); raise a `resources` override that is lower.
+- Images: Infisical v0.167.14 -> v0.167.23, mcp-grafana 2.3.0 -> 2.5.0, Garage v2.5.0 -> v2.6.0,
+  Trivy 0.76.2 -> 0.77.0, and Python 3.13.18 of the agents and exporters from Alpine 3.23 to
+  Alpine 3.25, each pinned by the digest of its multi-arch index. Infisical also answers MCP
+  clients at `<url>/api/mcp`, on by default; an organization admin can
+  [turn it off](docs/runbooks/infisical.md#upgrades).
+- `updates`: the documentation asks for a bot user behind `AYE_UPDATES_TOKEN`. The token of a
+  GitHub App expires after an hour and the module does not renew it. It also names two exceptions a
+  `minimumReleaseAge` over container images needs in the `renovate.json` of your own repositories:
+  without them updates of GHCR and Quay images, which give no push date, and of official images,
+  whose wait starts again with every rebuild, stay out without a pull request or an alert
+  ([updates](docs/modules.md#updates)).
+- `renovate.json` of this repository offers updates from GHCR and Quay, which give no push date,
+  and those of the official images at once instead of holding them back without a word. A host that
+  runs Renovate for this repository replaces its `allowed_commands` entry with the
+  [two in the documentation](docs/modules.md#post-upgrade-commands), which install locked wheels
+  and build no package next to the token.
+
+### Fixed
+
+- `aye deploy`: a cancelled CI job, Ctrl-C or a lost connection during `docker compose up` left a
+  host between its old and its new containers. Compose runs detached from the ssh session and
+  finishes on the host, the deploy connects again up to three times, and a second deploy waits up
+  to 10 minutes for an earlier one ([a lost connection](docs/deploy.md#a-lost-connection)). A host
+  whose logind has `KillUserProcesses=yes`, which is not the default, still ends Compose with the
+  ssh session.
+- `hygiene`: with `volumes: true` on a Docker Engine older than 23 the nightly prune deleted every
+  volume without a container, named ones included. The runner refuses that step there, prunes the
+  rest, sets `ayeops_hygiene_volume_prune_refused` and counts the run as failed. The dry run also
+  counts the anonymous volumes of the containers it would prune.
+- `backups`: a command with a pipe took the exit code of its last stage, so a refused `mysqldump`
+  piped into `gzip` counted as a good dump of 20 bytes. Such a command runs with `pipefail`
+  ([pipelines](docs/modules.md#pipelines)); a script that your own cron runs through the wrapper
+  sets it itself. When the output of the job is a file, the one a failed run wrote moves to
+  `<job>.failed` in the same directory, over the one of the failure before, and `offsite` does not
+  copy it. That includes a good dump whose command failed in a later step, such as deleting old
+  dumps: rename it back. A directory stays as it is: `offsite` may copy half a dump from it, and the
+  [runbook](docs/runbooks/backup-failed.md) says how to tell that file from the last good dump.
+- `offsite`: when dumps stopped, the agent sent yesterday's file again and called it a success, so
+  `offsite-stale` never fired. A run counts only when the repository holds every dump due by the
+  schedule of its job, and is tried again every `retry_minutes` until it does.
+- `offsite`: only the newest file of one pattern left the host, so a second dump job had no
+  off-site copy while its service claimed one. `backup-placement` refuses such a claim, and that of
+  a job whose `output` is the directory of the pattern. A job that makes a new directory every run
+  is not recognised: there the agent fails with `no settled file matches`
+  ([sources](docs/modules.md#sources)).
+- `offsite`: the agent copied the file of a failed dump. It passes over files that are empty,
+  smaller than the job's `min_bytes` or, with `verify: pg_dump` (the default), not in the custom
+  format, and over names that end in `.tmp` or `.failed`, and takes the newest good one. Let the
+  `command` of a job dump into a `.tmp` name and rename it to `$AYE_BACKUP_OUTPUT` with `&& mv`, as
+  the example does: a dump written straight to its final name stays there half done when the host
+  goes down in the middle.
+- `objectstore` with `provider: rest-server` did not start: `htpasswd` found no writable temporary
+  directory in the read-only container.
+- `oncall`: critical alerts that started together sent the person on call no Telegram message; only
+  the ops channel got them. GoAlert merged them into one bundle, which the bridge dropped. The setup
+  switches bundles off, so each alert gets its own message, button and repeats, and a bundle that
+  still arrives is opened into its alerts. GoAlert's own limits, one email a minute, and one call a
+  minute and three in 15 minutes, delay those two in a large outage.
+- `oncall`: an escalation step with `webhook:` was refused by GoAlert's list of allowed addresses,
+  and the setup took the policy left half-made for a good one when it tried again seconds later, so
+  that step and those after it were missing. The setup allows the addresses of the steps, creates a
+  policy with all its steps at once, repairs one that differs, and fails when no step notifies the
+  person.
+- `oncall`: a full disk ended the repeats of unacknowledged alerts until the bridge was restarted.
+  It goes on from memory and writes its state again once it can. A GoAlert answer that is cut
+  short no longer ends the setup.
+- `oncall`: with GoAlert behind the sign-in, Twilio could not fetch what a voice call says. The
+  ingress lets `POST` to the two callback paths of Twilio through without the sign-in, and GoAlert
+  refuses a request without Twilio's signature.
+- Telegram dropped a whole alert message over one `<` in a title, a summary or a label. Names,
+  scopes, summaries, host names and link addresses are escaped, and long texts are shortened inside
+  the text and below Telegram's limit, never inside a tag.
+- Maintenance windows on several dozen hosts could make the alert queries longer than the 16384
+  bytes VictoriaMetrics reads. Module alerts with such a query never fired, and those of `services`
+  fired with nothing wrong. The rules name each window once, and the `metrics` module starts the
+  store with `-search.maxQueryLen=262144`.
+- `tls-expiring` watched the certificate of the identity provider for a route behind the sign-in,
+  because the probe followed the redirect. It reads the certificate Traefik serves.
+- `ai-spend-spike` could not fire: its expression compared the spend of the day with an empty
+  result. A provider without cost on most of the last seven days raises it on any day above
+  `spike_floor_usd`.
+- A cut response ended the polls of the `cloudflare`, `ai-usage` and RDAP exporters,
+  `grafana-reader` and the admin of a Garage `objectstore`, and a cut response or a network error
+  froze the values of the `github` exporter, while `/health` stayed green and the last values were
+  scraped as fresh. The failed query reports 0 and the next poll runs.
+- `github`: an encrypted or damaged report archive could stop every later poll of the exporter, and
+  an oversized one was downloaded and refused again at every poll. Such an archive is skipped for
+  good, counted in `ayeops_github_reports_unreadable_total`, and keeps
+  `ayeops_github_report_import_success` at 0 until a report made after it is imported or the
+  archive is older than `lookback_hours`.
+- `github`: one failed request for the visibility of a public repository counted its free Actions
+  minutes against the included ones for a day, so `github-minutes-limit` could fire for nothing.
+  The exporter keeps the visibility it knew and asks again on the next poll; only a 403 or 404 is
+  remembered as unknown.
+- Status page: every view read the history from D1, so page views could use up the daily quota
+  that the pushes, the cron and the Telegram notices need. A view reads one stored row per tenant
+  behind Cloudflare's edge cache. Anonymous traffic can still use up the 100,000 requests a day of
+  the free plan; [status](docs/status.md#free-tier-budget) describes a rate limiting rule.
+- `secrets`: `aye secrets gen --manifest` stored fresh values of the four keys that open a
+  self-hosted Infisical, and the next `aye secrets pull` wrote them over the live ones. `gen`,
+  `push` and `run` leave these keys out, and `pull` keeps those of the old `.env`, refuses other
+  values, and warns when it takes one that the old file lacks. `aye permissions` lists them first
+  and gives the order: `aye secrets push .env` before `gen` without `--env-file` and before `pull`
+  ([runbook](docs/runbooks/infisical.md#first-run)).
+- Portal: `aye render` stopped with `KeyError: 'n'` when a host probed a single URL.
+
 ### Security
 
-- `busybox:1.38.0`, `busybox:1.38.0-musl` and `postgres:19.0-alpine3.24` are pinned to the
-  digests their tags point to after the official-images rebuilds of 2026-12-14 (busybox) and
-  2026-12-16 (postgres).
-- `ci/image_vulns_waivers.json`: CVE-2026-132092 in the Django of GlitchTip (6.1.1; no release
-  carries 6.1.4 yet) and CVE-2026-137827 in the `apache2-utils` of `restic/rest-server`
-  (`mod_http2` of a server the image does not have).
+- Grafana 13.2.7 -> 13.2.9 fixes CVE-2026-142621, through which a user with the role Viewer, or an
+  anonymous visitor where that is enabled, could run code as the Grafana process, and the other
+  vulnerabilities of 13.2.8 and 13.2.9. Deploy the Grafana host soon.
+- PostgreSQL 18.6 -> 18.7, 17.11 -> 17.12, 16.15 -> 16.16, 15.19 -> 15.20, and 14.24 -> 14.25 for
+  the dumps of `backups`: the security releases of 2026-11-12. Valkey 9.2.0 -> 9.2.2 in `errors`
+  and `secrets` fixes eight vulnerabilities.
+- `metrics`: with `ingest_auth` every agent host has its own write token,
+  `AYE_METRICS_INGEST_TOKEN_<HOST>` on the server, and vmauth forces the `host` and `project` of
+  its samples, and the `group` when the host has one. With the shared token, one host could write
+  series of any other, its `host-down` and backup metrics included. `ingest_hosts` gives a token to
+  a host of another manifest, whose `host` alone is forced, or to one of this manifest that ships
+  through a DNS name, a proxy or a tunnel. `aye check` warns (rule `metrics-ingest-auth`) about a
+  URL target with `token_env` that may need it, on a host that reports to no store of the manifest.
+  No token limits how many series a host sends
+  ([authenticated ingest](docs/modules.md#authenticated-ingest)).
+- `probes`: only the hosts that declare `links` in the manifest can hold back `host-down` of a zone
+  that does not answer. Before, the `blackbox-link` samples of any host that writes to the store
+  could mute the alert of another host.
+- `metrics`: vmagent reads the credentials of `remote_write` and `mirror` from its environment;
+  they stood on its command line, where the process list of the host showed them. The profiler
+  under `/debug/pprof/` of VictoriaMetrics, vmagent, vmauth and vmalert is closed to everyone.
+- `logs`: Loki refuses delete requests in every install, which anyone who reached its port could
+  send before; `retention` still removes old lines. Alloy on the log server drops the lines Loki
+  logs about it for every query.
+- `github`: the exporter imports report artifacts only from runs of the repository itself. A pull
+  request from a fork could write samples, and a label `__name__` could rename a line to any
+  series. Labels that start with `__` are rejected, and an artifact may add 1000 series, a branch
+  10 000 new ones a day and a repository 50 000. Refused runs are counted in
+  `ayeops_github_reports_refused_total`, and the lines past a limit, which are lost, in
+  `ayeops_github_report_lines_rejected_total`. A repository that loses lines to its 50 000 also
+  fires `github-report-import-failing` until the next UTC day or a restart of the exporter
+  ([runbook](docs/runbooks/github-report-import-failing.md)).
+- `image-updates`: the docker proxy answers the container list, an image inspect by id and a ping
+  over a unix socket that only the agent shares. The TCP proxy it replaces let a process on the
+  host read the environment, logs and files of containers.
+- `objectstore` with `provider: rest-server`: a client that was taken over could add back-dated or
+  excess snapshots until the retention dropped the real ones. The store checks what is new before it
+  removes anything and removes exactly the snapshots it has checked. Good copies still age out by
+  the policy, 29 to 62 days after the first bad one with the defaults
+  ([append-only copies](docs/runbooks/offsite-append-only.md)).
+- `secrets`: the runbook and `aye permissions` give each host an Infisical project of its own. It is
+  the only boundary between hosts that Infisical keeps without a licence, so hosts that share a
+  project can read each other's secrets. The trusted IPs that both asked for in 0.5 need a licence,
+  as do a read-only custom role and the audit log: a client id and secret work from any
+  address that reaches the `url`, and the role *Viewer* reads every environment and folder of its
+  project. Keep the identity file at mode 600 and delete the client secret of a host you retire
+  ([what separates the hosts](docs/runbooks/infisical.md#what-separates-the-hosts)).
+- A label value could put a link into the Telegram or Slack alert chat; host names and summaries
+  are escaped in both.
+- `busybox:1.38.0`, `busybox:1.38.0-musl`, `postgres:19.0-alpine3.24` and `python:3.13.18-slim` are
+  pinned to the digests their tags point to after the official-images rebuilds of 2026-12-14
+  (busybox), 2026-12-16 (postgres) and 2026-12-23 (python).
+- `ci/image_vulns_waivers.json`: CVE-2026-132092 in the Django of GlitchTip (the pinned 7.0.0 has
+  6.1.1; 7.0.2 of 2026-12-20 is the first release with the fixed 6.1.4, too new for the two-week
+  wait) and CVE-2026-137827 in the `apache2-utils` of `restic/rest-server` (`mod_http2` of a server
+  the image does not have).
+- The locked `vite` of the status Worker's tests moves from 8.3.4 to 8.4.1, out of the range of
+  GHSA-p4f5-76q4-ffq7. The Worker itself does not ship it.
+- Releases are built by a uv of a fixed version and checksum, with the build backend and its
+  dependencies locked by hash, in a job that can only read the repository; a second job signs and
+  publishes. An install with `uv tool install git+...` uses the same versions of the backend
+  ([releasing](docs/releasing.md#what-the-workflow-does)).
+- Every workflow that installs uv takes version 0.13.9 and checks its checksum, no longer the
+  version `setup-uv` picks that day. Renovate proposes a new one after 30 days in a pull request
+  named `uv`, where the uv image of `tests/e2e/box.sh` is moved by hand; a test fails while the two
+  differ ([the box](docs/e2e.md#the-box)).
+- The `image-tags` workflow fails every Monday when a pinned image has had a later patch release for
+  more than four weeks, of the same variant or on one of the next two Alpine versions. Renovate
+  never changes the suffix of a tag, so a move to a newer Alpine is made by hand.
+  `ci/image_digest.py --overdue` runs the same check
+  ([CONTRIBUTING](CONTRIBUTING.md#known-vulnerabilities)).
 
 ## [0.5.0] - 2026-12-10
 

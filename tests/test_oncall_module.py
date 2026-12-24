@@ -288,6 +288,94 @@ def test_twilio_without_a_phone_is_refused(data: dict[str, Any]) -> None:
     assert rules_hit(data) == {"oncall-phone"}
 
 
+def with_voice(data: dict[str, Any], address: str) -> None:
+    central(data)["oncall"]["twilio"] = True
+    central(data)["oncall"]["person"]["phone"] = "+380501234567"
+    data["hosts"]["central"]["address"] = address
+
+
+@pytest.mark.parametrize(
+    ("address", "refused"),
+    [("10.8.0.1", True), ("100.64.0.7", True), ("192.168.1.5", True), ("9.9.9.9", False)],
+)
+def test_twilio_needs_an_ingress_address_that_twilio_can_reach(
+    data: dict[str, Any], address: str, refused: bool
+) -> None:
+    with_voice(data, address)
+    assert ("oncall-twilio" in rules_hit(data)) is refused
+
+
+def test_the_twilio_rule_leaves_an_address_the_ingress_does_not_serve_to_its_owner(
+    data: dict[str, Any],
+) -> None:
+    with_voice(data, "10.8.0.1")
+    central(data)["oncall"]["url"] = "https://goalert.acme.example"
+    assert "oncall-twilio" not in rules_hit(data)
+
+
+def test_an_escalation_that_never_reaches_the_person_is_refused(data: dict[str, Any]) -> None:
+    central(data)["oncall"]["escalation"] = [{"webhook": "http://responder.example:8080/x"}]
+    assert rules_hit(data) == {"oncall-person"}
+    central(data)["oncall"]["escalation"].append({"notify": "person"})
+    assert rules_hit(data) == set()
+
+
+def routers(data: dict[str, Any], modules: dict[str, Module]) -> dict[str, Any]:
+    tree = render_once(manifest_from(data), modules)
+    found: dict[str, Any] = yaml.safe_load(tree["central/ingress/dynamic/routes.yml"])
+    return dict(found["http"]["routers"])
+
+
+def test_only_the_two_twilio_callbacks_of_goalert_pass_without_the_sign_in(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    before = routers(data, modules)
+    assert "oncall_twilio" not in before
+    with_voice(data, "9.9.9.9")
+    after = routers(data, modules)
+    callback = after.pop("oncall_twilio")
+    assert after == before
+    assert after["oncall"]["middlewares"] == ["sso"]
+    assert callback == {
+        "rule": "Host(`oncall.ops.acme.example`) && Method(`POST`) && "
+        "(Path(`/api/v2/twilio/call`) || Path(`/api/v2/twilio/call/status`))",
+        "entryPoints": ["websecure"],
+        "service": "oncall",
+        "tls": after["oncall"]["tls"],
+    }
+
+
+def test_an_ungated_goalert_route_needs_no_callback_router(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    with_voice(data, "9.9.9.9")
+    central(data)["auth"]["open"] = ["oncall"]
+    assert "oncall_twilio" not in routers(data, modules)
+
+
+@pytest.mark.parametrize(
+    ("name", "expression"),
+    [
+        (
+            "oncall-repeats-stalled",
+            "time() - max by (host, project, group) (ayeops_oncall_last_tick_timestamp_seconds)"
+            " > bool 300",
+        ),
+        (
+            "oncall-method-disabled",
+            "max by (host, project, group, method) (ayeops_oncall_contact_method_disabled)"
+            " == bool 1",
+        ),
+    ],
+)
+def test_the_alerts_on_the_bridge_watch_the_gauges_it_writes(
+    modules: dict[str, Module], name: str, expression: str
+) -> None:
+    alert = next(a for a in modules["oncall"].alerts if a["name"] == name)
+    assert alert["expr"] == expression
+    assert alert["severity"] == "warning"
+
+
 @pytest.mark.parametrize(
     "change",
     [

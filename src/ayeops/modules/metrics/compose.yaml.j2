@@ -5,6 +5,8 @@ services:
     command:
       - {{ ("-retentionPeriod=" ~ settings.retention) | tojson }}
       - "-storageDataPath=/storage"
+      - "-pprofAuthKey=file:///proc/sys/kernel/random/uuid"
+      - {{ ("-search.maxQueryLen=" ~ metrics_store.query_bytes) | tojson }}
       - "-httpListenAddr=:8428"
 {% if settings.drop %}
       - "-relabelConfig=/etc/victoriametrics/relabel.yaml"
@@ -29,8 +31,11 @@ services:
       - "-auth.config=/etc/vmauth/auth.yaml"
       - "-httpListenAddr=:8428"
       - "-httpInternalListenAddr=:8426"
+      - "-pprofAuthKey=file:///proc/sys/kernel/random/uuid"
     environment:
-      AYE_METRICS_INGEST_TOKEN: "${AYE_METRICS_INGEST_TOKEN:?set AYE_METRICS_INGEST_TOKEN}"
+{% for agent in metrics_ingest %}
+      {{ agent.env }}: "${ {{- agent.env }}:?set {{ agent.env }}}"
+{% endfor %}
       AYE_METRICS_REPORT_TOKEN: "${AYE_METRICS_REPORT_TOKEN:?set AYE_METRICS_REPORT_TOKEN}"
     volumes:
       - "./metrics/vmauth.yaml:/etc/vmauth/auth.yaml:ro"
@@ -93,12 +98,19 @@ services:
 {% if host.group %}
       - {{ ("-remoteWrite.label=group=" ~ host.group) | tojson }}
 {% endif %}
+      - "-pprofAuthKey=file:///proc/sys/kernel/random/uuid"
       - "-remoteWrite.tmpDataPath=/vmagent-data"
       - {{ ("-remoteWrite.maxDiskUsagePerURL=" ~ settings.queue_max) | tojson }}
       - "-remoteWrite.inmemoryQueues=1"
       - "-httpListenAddr=:8429"
 {% if settings.drop and (settings.role == "agent" or settings.remote_write or settings.mirror) %}
       - "-remoteWrite.relabelConfig=/etc/vmagent/relabel.yaml"
+{% endif %}
+{% if metrics_ship_env %}
+    environment:
+{% for name in metrics_ship_env %}
+      {{ name }}: "${ {{- name }}:?set {{ name }}}"
+{% endfor %}
 {% endif %}
     volumes:
       - "./vmagent/scrape.yaml:/etc/vmagent/scrape.yaml:ro"

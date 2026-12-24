@@ -3,7 +3,7 @@ set -eu
 
 box="${AYE_E2E_BOX:-aye-e2e}"
 image="docker.io/library/docker:29.9.1-dind@sha256:3e5756e2b6dad6a5f1f5deacf0a19f9eaa2581b76ae092b2d4a118162e1d4d4e"
-uv_image="ghcr.io/astral-sh/uv:0.13.1@sha256:4a1f3666816dafadd20ceb71eac9a7d56d7ef30279f7d64048519ab901ada336"
+uv_image="ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d"
 memory=8g
 lifetime=1800
 render=/tmp/aye-e2e

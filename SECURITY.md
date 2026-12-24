@@ -59,8 +59,12 @@ advisories) in what it ships:
   already scans; a dependency review fails a pull request that adds a dependency with a high or
   critical advisory;
 - Renovate opens a fix for a vulnerable dependency as soon as GitHub or OSV knows of one,
-  outside its weekly schedule and two-week wait, labelled `security`; Dependabot alerts and
-  secret scanning with push protection are on, and gitleaks scans the whole history in CI.
+  outside its weekly schedule and two-week wait, labelled `security`. It has no such source for
+  container images: their updates come weekly, and a check every Monday fails when a later patch
+  release of a pinned image has been out for more than four weeks. For an image that does not
+  say where its Dockerfile is (busybox), the weeks count from the last change of its source.
+  Dependabot alerts and secret scanning with push protection are on, and gitleaks scans the
+  whole history in CI.
 
 The details are in [CONTRIBUTING.md](CONTRIBUTING.md#known-vulnerabilities). On a host, the
 [`vulns` module](docs/modules.md#vulns) does the same for the images you run.
@@ -69,7 +73,7 @@ The details are in [CONTRIBUTING.md](CONTRIBUTING.md#known-vulnerabilities). On 
 
 | Version | Supported |
 |---|---|
-| `0.5.x` | yes, until 1.0 |
+| `0.6.x` | yes, until 1.0 |
 | `main` | yes, fixes land here first |
 | anything older | no |
 

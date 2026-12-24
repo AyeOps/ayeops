@@ -2,15 +2,17 @@
 set -u
 
 usage() {
-  echo "usage: backup_run.sh [-d textfile_dir] -o output name command [argument...]" >&2
+  echo "usage: backup_run.sh [-d textfile_dir] [-m min_bytes] -o output name command [argument...]" >&2
   exit 64
 }
 
 dir="${AYE_TEXTFILE_DIR:-/var/lib/ayeops/textfile}"
 output=""
-while getopts d:o: flag; do
+least=1
+while getopts d:m:o: flag; do
   case "$flag" in
     d) dir=$OPTARG ;;
+    m) least=$OPTARG ;;
     o) output=$OPTARG ;;
     *) usage ;;
   esac
@@ -19,6 +21,12 @@ shift $((OPTIND - 1))
 if [ $# -lt 2 ] || [ -z "$output" ]; then
   usage
 fi
+case "$least" in
+  *[!0-9]* | [!1-9]* | "")
+    echo "backup_run.sh: the smallest size $least is not a number of bytes above 0" >&2
+    exit 64
+    ;;
+esac
 name=$1
 shift
 case "$name" in
@@ -77,6 +85,22 @@ fresh() {
   [ -n "$(find "$output" -newer "$marker" 2>/dev/null | head -n 1)" ]
 }
 
+listed() {
+  ls -ldin "$output" 2>/dev/null
+}
+
+set_aside() {
+  if [ ! -f "$output" ] || [ "$(listed)" = "$before" ] || ! fresh; then
+    return 0
+  fi
+  failed="$(dirname "$output")/$name.failed"
+  if mv -f "$output" "$failed"; then
+    echo "backup_run.sh: moved $output of the failed run to $failed" >&2
+  else
+    echo "backup_run.sh: cannot move $output of the failed run to $failed" >&2
+  fi
+}
+
 started() {
   kept
   echo "ayeops_backup_last_start_timestamp_seconds{$label} $start"
@@ -101,6 +125,7 @@ start=$(date +%s)
 if [ -n "$marker" ]; then
   touch -d "@$((start - 1))" "$marker" 2>/dev/null || true
 fi
+before=$(listed)
 publish started
 if "$@"; then
   status=0
@@ -110,8 +135,10 @@ fi
 end=$(date +%s)
 size=$(size_of "$output")
 success=0
-if [ "$status" -eq 0 ] && [ "$size" -gt 0 ] && fresh; then
+if [ "$status" -eq 0 ] && [ "$size" -ge "$least" ] && fresh; then
   success=1
+else
+  set_aside
 fi
 if [ -n "$marker" ]; then
   rm -f "$marker"
@@ -126,7 +153,11 @@ if [ "$status" -ne 0 ]; then
   exit "$status"
 fi
 if [ "$success" != 1 ]; then
-  echo "backup_run.sh: $name exited 0 but left no fresh, non-empty $output" >&2
+  if [ "$size" -gt 0 ] && [ "$size" -lt "$least" ]; then
+    echo "backup_run.sh: $name exited 0 but left $size bytes at $output, less than $least" >&2
+  else
+    echo "backup_run.sh: $name exited 0 but left no fresh, non-empty $output" >&2
+  fi
   exit 1
 fi
 if [ "$writable" != 1 ]; then

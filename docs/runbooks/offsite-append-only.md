@@ -3,7 +3,8 @@
 Operating the [objectstore](../modules.md#rest-server-append-only) with
 `provider: rest-server`: first run, the store's own key, moving from Garage, and what to check.
 The alert pages are [reststore-down](reststore-down.md),
-[reststore-maintenance](reststore-maintenance.md) and
+[reststore-maintenance](reststore-maintenance.md),
+[reststore-suspect-snapshots](reststore-suspect-snapshots.md) and
 [objectstore-quota](objectstore-quota.md) (`reststore-quota`). The client side is the same
 [offsite](offsite.md) agent.
 
@@ -15,9 +16,15 @@ name is the client's host name upper-cased, `-` written as `_`.
 
 With Garage the agent's S3 key can delete. Whoever takes over `edge` (ransomware, a stolen
 deploy key) runs `restic forget --keep-last 0 --prune`, or deletes the bucket's objects, and
-the local dumps and the off-site copy are gone together. With rest-server in `--append-only`
-mode the same attacker can add snapshots and fill the quota, and every old snapshot stays.
-Deleting moves to `central`, which never takes orders from `edge`.
+the local dumps and the off-site copy are gone together, and with them the copies of every other
+host on the store, since they all hold the same key. With rest-server in `--append-only` mode the
+same attacker can add snapshots and fill the quota, and cannot delete one. Deleting moves to
+`central`, which applies the policy and refuses it when the snapshots `edge` added look forged
+([how](../modules.md#rest-server-append-only)). Good copies still age out by the policy, so a
+taken-over `edge` has to be noticed in time: with the default policy the last good copy goes 29 to
+62 days after the first bad one, in general after `keep_monthly - 2` to `keep_monthly - 1` months,
+since the current month and the month of the first bad copy use one count each. Raise
+`keep_monthly` of the client's `offsite` for more time.
 
 ## First run
 
@@ -138,7 +145,11 @@ off-site copy beyond one day.
 
 6. [Prove it is append-only](#prove-it-is-append-only), then step 6 of the first run.
 7. Wait for the first `reststore-admin` run at `prune_schedule`:
-   `docker compose logs reststore-admin` on `central` shows `edge: forget and prune passed`.
+   `docker compose logs reststore-admin` on `central` shows `edge: first pass, N snapshots
+   recorded and none removed`, and `edge: forget and prune passed` a day later. A `restic copy`
+   of the old history has to finish before the first pass that finds a snapshot: later it brings
+   old dates and fires
+   [reststore-suspect-snapshots](reststore-suspect-snapshots.md).
 8. Retire Garage once `edge` reports `restore test passed` against the new repository:
    remove `AYE_OFFSITE_ACCESS_KEY_ID` and `AYE_OFFSITE_SECRET_ACCESS_KEY` from `edge`'s `.env`
    and the four `AYE_OBJECTSTORE_*` variables from `central`'s, then

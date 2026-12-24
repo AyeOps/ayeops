@@ -1,7 +1,7 @@
 {% set db_url = "postgres://goalert:${AYE_ONCALL_DB_PASSWORD:?set AYE_ONCALL_DB_PASSWORD}@goalert-db:5432/goalert?sslmode=disable" %}
 services:
   goalert-db:
-    image: postgres:18.6-alpine3.24@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+    image: postgres:18.7-alpine3.24@sha256:35e905948140421ac0f2eb620a4c387d3d9de12d20e6654f14917dbd2851e0df
     command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=40"]
     environment:
       POSTGRES_USER: goalert
@@ -39,7 +39,7 @@ services:
       retries: 5
       start_period: 120s
   oncall-bridge:
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     command: ["python", "-I", "/app/oncall_bridge.py"]
     user: "65534:65534"
     read_only: true

@@ -41,7 +41,14 @@ from ayeops.diff import (
 )
 from ayeops.registry import load_modules
 from ayeops.retire import RULES
-from tests.conftest import EXAMPLE, EXAMPLE_STAMP, example_data, manifest_from, render_once
+from tests.conftest import (
+    EXAMPLE,
+    EXAMPLE_STAMP,
+    example_data,
+    manifest_from,
+    on_a_host,
+    render_once,
+)
 from tests.test_host_init import fake_bin, helper_run, patched_helper, posix, shell_env
 
 TOOLS = ("sh", "tar", "cmp", "grep", "sha256sum", "base64")
@@ -486,7 +493,9 @@ def test_the_cli_passes_every_option_through(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def sh(script: str, stdin: bytes) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(["sh", "-c", script], input=stdin, capture_output=True, check=False)
+    return subprocess.run(
+        ["sh", "-c", on_a_host(script)], input=stdin, capture_output=True, check=False
+    )
 
 
 @needs_shell
@@ -795,7 +804,7 @@ def test_a_host_without_env_misses_every_required_key(capsys: pytest.CaptureFixt
     host = FakeHost(dict(rendered("edge")), env={}, base={}, env_file="absent")
     assert diff(EXAMPLE, ["edge"], runner=host, **STAMP) == 1
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0].endswith("; .env 0 changed, 8 missing, 0 unused")
+    assert lines[0].endswith("; .env 0 changed, 9 missing, 0 unused")
     assert [line.split()[0] for line in lines[2:]] == sorted(edge_env())
 
 

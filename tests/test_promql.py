@@ -7,6 +7,7 @@ from ayeops.promql import (
     Query,
     Selector,
     filtering_comparisons,
+    labelled,
     may_be_empty,
     parse,
     split_or,
@@ -14,6 +15,14 @@ from ayeops.promql import (
     top_level,
     unwrap,
 )
+
+
+def test_values_with_the_same_series_share_one_template_in_order() -> None:
+    assert labelled("host", {"a": "1"}) == 'WITH (v1(x) = label_set(1, "host", x)) union(v1("a"))'
+    assert labelled("peer", {"b": "(y)", "a": "(z)", "c": "(y)"}) == (
+        'WITH (v1(x) = label_set((y), "peer", x), v2(x) = label_set((z), "peer", x))'
+        ' union(v1("b"), v2("a"), v1("c"))'
+    )
 
 
 @pytest.mark.parametrize(

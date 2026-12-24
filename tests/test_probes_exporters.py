@@ -4,12 +4,17 @@ import importlib.util
 import os
 import shutil
 import subprocess
+import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
 
+from ayeops.registry import Module
+from tests.broken_http import BROKEN, answering, refused
 from tests.conftest import WAIT
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +39,10 @@ def load_rdap() -> ModuleType:
 
 
 rdap = load_rdap()
+
+
+def offline(url: str) -> Any:
+    raise OSError("offline")
 
 
 def test_bootstrap_lookup_prefers_https_and_the_longest_suffix() -> None:
@@ -98,11 +107,124 @@ def test_metrics_report_days_until_expiry() -> None:
 
 
 def test_exporter_serves_the_last_refresh() -> None:
-    exporter = rdap.Exporter(
-        ["acme.com"], "bootstrap", lambda url: (_ for _ in ()).throw(OSError("offline"))
-    )
+    clock = iter([5.0, 7.0])
+    exporter = rdap.Exporter(["acme.com"], "bootstrap", offline, clock=lambda: next(clock))
+    failed = 'ayeops_domain_rdap_success{domain="acme.com"} 0\n'
+    limit = "ayeops_rdap_poll_max_age_seconds 65400\n"
+    assert exporter.metrics(0.0) == f"{failed}ayeops_rdap_poll_timestamp_seconds 5\n{limit}"
     exporter.refresh()
-    assert exporter.metrics(0.0) == 'ayeops_domain_rdap_success{domain="acme.com"} 0\n'
+    assert exporter.metrics(0.0) == f"{failed}ayeops_rdap_poll_timestamp_seconds 7\n{limit}"
+
+
+@pytest.mark.parametrize("raw", BROKEN.values(), ids=BROKEN)
+def test_a_broken_registry_response_marks_only_its_domain_unknown(raw: bytes) -> None:
+    good = {"events": [{"eventAction": "expiration", "eventDate": "2030-01-01T00:00:00Z"}]}
+    with answering(raw) as url:
+
+        def fetch(asked: str) -> Any:
+            if asked == "bootstrap":
+                return BOOTSTRAP
+            return rdap.fetch_json(url) if asked.endswith("bad.com") else good
+
+        results = rdap.lookup(["bad.com", "acme.com"], "bootstrap", fetch)
+        assert results == {"bad.com": None, "acme.com": 1893456000.0}
+        assert rdap.lookup(["acme.com"], url, rdap.fetch_json) == {"acme.com": None}
+    assert rdap.lookup(["acme.com"], refused(), rdap.fetch_json) == {"acme.com": None}
+
+
+@pytest.mark.parametrize("bootstrap", [[], "text", {"services": [[["com"]]]}, {"services": 3}])
+def test_a_malformed_bootstrap_marks_the_domains_unknown(bootstrap: Any) -> None:
+    assert rdap.lookup(["acme.com"], "bootstrap", lambda url: bootstrap) == {"acme.com": None}
+
+
+class Stop(Exception):
+    pass
+
+
+def test_a_poll_that_raises_is_logged_and_the_next_one_still_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logs: list[Any] = []
+    ex = rdap.Exporter(["acme.com"], "bootstrap", offline, log=logs.append)
+    polls: list[int] = []
+    naps: list[float] = []
+
+    def refresh() -> None:
+        polls.append(1)
+        raise RuntimeError("boom")
+
+    def sleep(seconds: float) -> None:
+        naps.append(seconds)
+        if len(naps) == 2:
+            raise Stop
+
+    monkeypatch.setattr(ex, "refresh", refresh)
+    with pytest.raises(Stop):
+        rdap.run_forever(ex, sleep)
+    assert len(polls) == 2
+    assert naps == [21600, 21600]
+    assert logs == [{"event": "poll_crashed", "error": "RuntimeError('boom')"}] * 2
+
+
+def test_health_fails_once_the_last_complete_poll_is_older_than_three_intervals() -> None:
+    now = [1000.0]
+    logs: list[Any] = []
+    ex = rdap.Exporter(["acme.com"], "bootstrap", offline, log=logs.append)
+    ex.clock = lambda: now[0]
+    ex.polled = 1000.0
+    server = rdap.make_server(ex, 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        now[0] = 1000.0 + 3 * 21600 + 600
+        with urllib.request.urlopen(f"{base}/health", timeout=WAIT) as response:
+            assert (response.status, response.read()) == (200, b"ok\n")
+        now[0] += 1
+        with pytest.raises(urllib.error.HTTPError) as stale:
+            urllib.request.urlopen(f"{base}/health", timeout=WAIT)
+        assert (stale.value.code, stale.value.read()) == (503, b"stale\n")
+        with urllib.request.urlopen(f"{base}/metrics", timeout=WAIT) as response:
+            text = response.read().decode()
+        assert "ayeops_rdap_poll_timestamp_seconds 1000\n" in text
+        assert "ayeops_rdap_poll_max_age_seconds 65400\n" in text
+        with pytest.raises(urllib.error.HTTPError) as missing:
+            urllib.request.urlopen(f"{base}/other", timeout=WAIT)
+        assert missing.value.code == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_poll_that_raises_does_not_renew_the_poll_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    logs: list[Any] = []
+    ex = rdap.Exporter(["acme.com"], "bootstrap", offline, log=logs.append)
+    ex.polled = 1.0
+
+    def crash(*args: Any) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ex, "fetch", crash)
+    rdap.poll_once(ex)
+    assert ex.polled == 1.0
+    monkeypatch.undo()
+    rdap.poll_once(ex)
+    assert ex.polled > 1.0
+
+
+def test_the_stale_alert_compares_the_poll_time_with_the_exported_limit(
+    modules: dict[str, Module],
+) -> None:
+    name = "rdap-exporter-stale"
+    (alert,) = [a for a in modules["probes"].alerts if a["name"] == name]
+    assert alert["expr"] == (
+        "time() - max by (host, project, group) (ayeops_rdap_poll_timestamp_seconds)"
+        " > bool max by (host, project, group) (ayeops_rdap_poll_max_age_seconds)"
+    )
+    assert (alert["for"], alert["severity"], alert["runbook"]) == (
+        "10m",
+        "warning",
+        "rdap-exporter-stale",
+    )
 
 
 def write(path: Path, text: str) -> None:

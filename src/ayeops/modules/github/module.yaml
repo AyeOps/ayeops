@@ -64,11 +64,15 @@ services:
       - ayeops_github_included_minutes_used
       - ayeops_github_query_success
       - ayeops_github_report_import_success
+      - ayeops_github_reports_refused_total
+      - ayeops_github_reports_unreadable_total
+      - ayeops_github_poll_timestamp_seconds
     alerts:
       - target-down
       - github-minutes-limit
       - github-query-failing
       - github-report-import-failing
+      - github-exporter-stale
     logs: docker
     status:
       internal: billing and CI telemetry for the team, not a user-facing component
@@ -93,9 +97,17 @@ alerts:
     expr: ayeops_github_report_import_success == bool 0
     for: 30m
     severity: warning
-    summary: "The aye report artifacts of {{ .Labels.repo }} have not been imported for 30 minutes"
+    summary: "The aye report artifacts of {{ .Labels.repo }} have not been imported, or only in part, for 30 minutes"
     runbook: github-report-import-failing
     dashboard: {uid: ayeops-delivery, panel: 20}
+  - name: github-exporter-stale
+    title: GitHub exporter stopped polling
+    expr: time() - max by (host, project, group) (ayeops_github_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_github_poll_max_age_seconds)
+    for: 10m
+    severity: warning
+    summary: "The GitHub exporter on {{ .Labels.host }} has not finished a poll for more than three intervals, its numbers are frozen"
+    runbook: github-exporter-stale
+    dashboard: {uid: ayeops-delivery, panel: 18}
 dashboards: []
 files:
   - src: files/github_exporter.py

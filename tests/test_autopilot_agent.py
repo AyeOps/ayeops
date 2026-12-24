@@ -4,6 +4,7 @@ import importlib.util
 import json
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -942,3 +943,30 @@ def test_an_alert_without_a_host_reads_no_host_deploys(tmp_path: Path) -> None:
     h.http.host_deploys = [host_deploy(NOON - 100, result="ok")]
     found = h.engine.collector.deploys(NOON - 40, NOON + 30)
     assert [item.get("host") for item in found] == [None]
+
+
+@pytest.mark.parametrize("token", ["", "query-token"])
+def test_only_loki_gets_the_log_token(tmp_path: Path, token: str) -> None:
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text("{}", encoding="utf-8")
+    environ = {
+        "AYE_AUTOPILOT_WEBHOOK_SECRET": "s",
+        "AYE_AUTOPILOT_RUNNER": "none",
+        "AYE_AUTOPILOT_STATE": str(tmp_path),
+        "AYE_AUTOPILOT_CATALOG": str(catalog),
+        "AYE_AUTOPILOT_METRICS_URL": "http://vm:8428",
+        "AYE_AUTOPILOT_LOKI_URL": "http://10.8.0.2:3100/",
+        "AYE_AUTOPILOT_LOKI_TOKEN": token,
+    }
+    asked: dict[str, str | None] = {}
+
+    def http(url: str, body: bytes | None, headers: Mapping[str, str], timeout: float) -> bytes:
+        assert headers["Accept"] == "application/json"
+        asked[urllib.parse.urlparse(url).netloc] = headers.get("Authorization")
+        return b'{"status": "success", "data": {"result": []}}'
+
+    engine = autopilot.engine_from(autopilot.settings_from(environ), environ, http)
+    now = time.time()
+    engine.collector.reconciler_fix("edge", now - 60, now, now + 60)
+    expected = f"Bearer {token}" if token else None
+    assert asked == {"vm:8428": None, "10.8.0.2:3100": expected}

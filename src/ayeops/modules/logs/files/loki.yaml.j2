@@ -31,6 +31,7 @@ limits_config:
   ingestion_burst_size_mb: 16
   max_query_series: 5000
   allow_structured_metadata: true
+  deletion_mode: disabled
 compactor:
   working_directory: /loki/compactor
   retention_enabled: true

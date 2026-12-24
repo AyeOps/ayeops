@@ -251,6 +251,7 @@ def test_merged_checks_keep_inherited_fields_when_the_kind_is_repeated() -> None
     ("settings", "url"),
     [
         ({"root_url": "https://g.example/"}, "https://g.example/api/health"),
+        ({"root_url": "https://g.example/GFX/"}, "https://g.example/GFX/api/health"),
         ({"root_url": "https://g.example", "expose": [3000]}, "https://g.example/api/health"),
         ({"root_url": "http://g.example", "expose": [3000]}, "http://10.0.0.1:3000/api/health"),
         ({"expose": [3000]}, "http://10.0.0.1:3000/api/health"),
@@ -259,7 +260,63 @@ def test_merged_checks_keep_inherited_fields_when_the_kind_is_repeated() -> None
     ],
 )
 def test_grafana_health(settings: dict[str, Any], url: str | None) -> None:
+    assert grafana_health("10.0.0.1", {"grafana": settings}) == url
+
+
+ROUTED = {"ingress": {"domain": "ops.example", "routes": {"dash": "grafana:3000"}}}
+
+
+@pytest.mark.parametrize(
+    ("settings", "url"),
+    [
+        ({"grafana": {}, "auth": {"emails": []}, **ROUTED}, "https://dash.ops.example/api/health"),
+        ({"grafana": {}, **ROUTED}, None),
+        ({"auth": {"emails": []}, **ROUTED}, None),
+        ({"grafana": {}, "auth": {"emails": []}}, None),
+        ({}, None),
+    ],
+)
+def test_grafana_health_follows_the_ingress_route(
+    settings: dict[str, Any], url: str | None
+) -> None:
     assert grafana_health("10.0.0.1", settings) == url
+
+
+def test_the_grafana_check_stays_when_root_url_comes_from_the_route(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    before = rendered_checks(data, modules)
+    del data["hosts"]["central"]["modules"]["grafana"]["root_url"]
+    assert rendered_checks(data, modules) == before
+    assert before[0]["url"] == "https://grafana.ops.acme.example/api/health"
+
+
+UNWATCHED = (
+    "hosts.edge.modules.sentinel.checks",
+    "sentinel-checks",
+    "central runs grafana, which sends every alert, and nothing here checks it: it has no https"
+    " root_url, no ingress route with auth and no exposed 3000. Give it one of them, or list a"
+    " check named grafana with kind and url (enabled: false when that is a decision)",
+)
+
+
+@pytest.mark.parametrize(
+    ("checks", "found"),
+    [
+        (None, [UNWATCHED]),
+        ([{"name": "samples", "max_age_seconds": 300}], [UNWATCHED]),
+        ([{"name": "grafana", "enabled": False}], []),
+        ([{"name": "grafana", "kind": "http", "url": "http://10.8.0.1:3000/"}], []),
+    ],
+)
+def test_a_watched_grafana_without_a_check_is_an_error(
+    data: dict[str, Any],
+    checks: list[dict[str, Any]] | None,
+    found: list[tuple[str, str, str]],
+) -> None:
+    data["hosts"]["central"]["modules"]["grafana"]["root_url"] = "http://grafana.example"
+    acme_with_sentinel(data, **({} if checks is None else {"checks": checks}))
+    assert findings(data) == found
 
 
 @pytest.mark.parametrize(
@@ -332,8 +389,8 @@ def test_sentinel_finding_for_a_host_without_defaults(data: dict[str, Any]) -> N
         (
             "hosts.central.modules.sentinel.checks",
             "sentinel-checks",
-            "edge runs no grafana with root_url or exposed 3000 and no metrics server exposing"
-            " 8428, so there is nothing to check by default: list checks",
+            "edge runs no grafana with an https root_url or exposed 3000 and no metrics server"
+            " exposing 8428, so there is nothing to check by default: list checks",
         )
     ]
 

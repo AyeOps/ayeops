@@ -59,27 +59,25 @@ policies:
 templates:
 - name: aye
   orgId: 1
-  template: '{{ define "aye.host" }}{{ if .Labels.host }}{{ .Labels.host }}{{ else }}{{ .Labels.instance }}{{ end }}{{ end }}{{ define "aye.hosts" }}{{ template "aye.host" index . 0 }}{{ range slice . 1 }}, {{ template "aye.host" . }}{{ end }}{{ end }}{{ define "aye.links" }}{{ if .Annotations.runbook_url }} · <a href="{{ .Annotations.runbook_url }}">runbook</a>{{ end }}{{ if .PanelURL }} · <a href="{{ .PanelURL }}">dashboard</a>{{ else if .DashboardURL }} · <a href="{{ .DashboardURL }}">dashboard</a>{{ end }}{{ end }}{{ define "aye.telegram" }}{{ if gt (len .Alerts) 1 }}{{ if .Alerts.Firing }}🔴 <b>{{ len .Alerts.Firing }} x {{ .CommonLabels.alertname }}</b>{{ if .GroupLabels.scope }} · {{ .GroupLabels.scope }}{{ end }}{{ template "aye.links" index .Alerts.Firing 0 }}
+  template: '{{ define "aye.escape" }}{{ . | reReplaceAll "&" "&amp;" | reReplaceAll "<" "&lt;" | reReplaceAll ">" "&gt;" | reReplaceAll "\"" "&quot;" }}{{ end }}{{ define "aye.host" }}{{ if .Labels.host }}{{ template "aye.escape" .Labels.host }}{{ else if .Labels.instance }}{{ template "aye.escape" .Labels.instance }}{{ end }}{{ end }}{{ define "aye.summaries" }}{{ range . }}{{ if .Annotations.summary }}{{ template "aye.escape" .Annotations.summary }}{{ end }}
 
-    {{ if .CommonLabels.host }}{{ range .Alerts.Firing }}{{ .Annotations.summary }}
+    {{ end }}{{ end }}{{ define "aye.hosts" }}{{ template "aye.host" index . 0 }}{{ range slice . 1 }}, {{ template "aye.host" . }}{{ end }}{{ end }}{{ define "aye.links" }}{{ if .Annotations.runbook_url }} · <a href="{{ template "aye.escape" .Annotations.runbook_url }}">runbook</a>{{ end }}{{ if .PanelURL }} · <a href="{{ template "aye.escape" .PanelURL }}">dashboard</a>{{ else if .DashboardURL }} · <a href="{{ template "aye.escape" .DashboardURL }}">dashboard</a>{{ end }}{{ end }}{{ define "aye.telegram" }}{{ if gt (len .Alerts) 1 }}{{ if .Alerts.Firing }}🔴 <b>{{ len .Alerts.Firing }} x {{ tmpl.Exec "aye.escape" .CommonLabels.alertname | printf "%.200s" }}</b>{{ if .GroupLabels.scope }} · {{ tmpl.Exec "aye.escape" .GroupLabels.scope | printf "%.100s" }}{{ end }}{{ template "aye.links" index .Alerts.Firing 0 }}
 
-    {{ end }}{{ else }}{{ template "aye.hosts" .Alerts.Firing }}
-
-    {{ end }}
-
-    {{ end }}{{ if .Alerts.Resolved }}✅ <b>{{ len .Alerts.Resolved }} x {{ .CommonLabels.alertname }}</b>{{ if .GroupLabels.scope }} · {{ .GroupLabels.scope }}{{ end }}{{ template "aye.links" index .Alerts.Resolved 0 }}
-
-    {{ if .CommonLabels.host }}{{ range .Alerts.Resolved }}{{ .Annotations.summary }}
-
-    {{ end }}{{ else }}{{ template "aye.hosts" .Alerts.Resolved }}
+    {{ if .CommonLabels.host }}{{ tmpl.Exec "aye.summaries" .Alerts.Firing | printf "%.1800s" }}{{ else }}{{ tmpl.Exec "aye.hosts" .Alerts.Firing | printf "%.1800s" }}
 
     {{ end }}
 
-    {{ end }}{{ else }}{{ range .Alerts }}{{ if eq .Status "firing" }}🔴{{ else }}✅{{ end }} <b>{{ .Labels.alertname }}</b>
+    {{ end }}{{ if .Alerts.Resolved }}✅ <b>{{ len .Alerts.Resolved }} x {{ tmpl.Exec "aye.escape" .CommonLabels.alertname | printf "%.200s" }}</b>{{ if .GroupLabels.scope }} · {{ tmpl.Exec "aye.escape" .GroupLabels.scope | printf "%.100s" }}{{ end }}{{ template "aye.links" index .Alerts.Resolved 0 }}
 
-    {{ .Annotations.summary }}
+    {{ if .CommonLabels.host }}{{ tmpl.Exec "aye.summaries" .Alerts.Resolved | printf "%.600s" }}{{ else }}{{ tmpl.Exec "aye.hosts" .Alerts.Resolved | printf "%.600s" }}
 
-    {{ .Labels.host }}{{ template "aye.links" . }}
+    {{ end }}
+
+    {{ end }}{{ else }}{{ range .Alerts }}{{ if eq .Status "firing" }}🔴{{ else }}✅{{ end }} <b>{{ tmpl.Exec "aye.escape" .Labels.alertname | printf "%.200s" }}</b>
+
+    {{ tmpl.Exec "aye.escape" .Annotations.summary | printf "%.2400s" }}
+
+    {{ tmpl.Exec "aye.escape" .Labels.host | printf "%.200s" }}{{ template "aye.links" . }}
 
 
     {{ end }}{{ end }}{{ end }}'

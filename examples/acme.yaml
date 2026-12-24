@@ -1,5 +1,5 @@
 version: 1
-ayeops: ">=0.5,<0.6"
+ayeops: ">=0.6,<0.7"
 project: acme
 runbook_base_url: https://runbooks.acme.example
 timezone: Europe/Kyiv
@@ -47,6 +47,7 @@ hosts:
         role: server
         retention: 30d
         expose: [3100]
+        ingest_auth: true
       node: {}
       probes:
         http:
@@ -180,7 +181,8 @@ hosts:
             grace: 1h
             output: /var/backups/acme/acme-$(date -u +%Y%m%dT%H%MZ).dump
             command: >-
-              runuser -u postgres -- pg_dump --format=custom --file="$AYE_BACKUP_OUTPUT" acme
+              runuser -u postgres -- pg_dump --format=custom --file=/var/backups/acme/acme.tmp acme
+              && mv /var/backups/acme/acme.tmp "$AYE_BACKUP_OUTPUT"
               && find /var/backups/acme -name 'acme-*.dump' -mtime +14 -delete
       offsite:
         source: /var/backups/acme/*.dump
@@ -243,7 +245,7 @@ services:
     data:
       engine: postgres
       backup: acme-db
-      rpo: 26h
+      rpo: 27h
       rto: 4h
       copies: [host, offsite]
     metrics:

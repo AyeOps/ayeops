@@ -216,7 +216,7 @@ How the fragment is built:
 | `reserved` | resident memory of well-known applications running on the host itself, outside containers, rounded up; replace it with what they are configured to take (a buffer pool, `pm.max_children` times the worker size) |
 | `modules` | `metrics` and `node` always; `battery: true` with a battery; `containers` with docker; `smart` with a physical drive whose SMART is not known to be missing; `disk-forecast` with filesystems; `gpu` with an NVIDIA card; `network` with the wired and Wi-Fi interfaces that are up, `wifi: true` with a Wi-Fi one; `probes` with `internet: true` and the found `gateway` |
 | `compose` | `<project>/<file name>` for every compose file; copy the files there, next to the manifest, so `aye check` can read their services |
-| `services` | one stub per compose service that no AyeOps module runs, under its compose name; a name the manifest cannot hold, or a second service of the same name, becomes `<project>-<service>` |
+| `services` | one stub per compose service that no AyeOps module runs, under its compose name; a name the manifest cannot hold, or a second service of the same name, becomes `<project>-<service>`; rename the service in its compose file too |
 | `suggested` | what was seen but is not enabled: exporters for the detected applications, the original compose paths, standalone containers, custom systemd services and timers, GPUs of other vendors and the probe notes |
 
 `suggested` is not a manifest key, and the schema rejects it on purpose: copy `hosts` and

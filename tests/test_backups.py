@@ -21,6 +21,7 @@ from ayeops.backups import (
     backups_context,
     backups_problems,
     builtin_jobs,
+    copy_lag,
     database_problems,
     dumps_context,
     grace_seconds,
@@ -34,6 +35,7 @@ from ayeops.backups import (
     metrics_settings,
     on_calendar,
     parse_cron,
+    shell_command,
     unit_files,
 )
 from ayeops.deploy import REMOTE_ROOT
@@ -56,6 +58,11 @@ UTC = ZoneInfo("UTC")
 BERLIN = ZoneInfo("Europe/Berlin")
 HOUR = 3600
 DAY = 86400
+
+
+@pytest.fixture(autouse=True)
+def fresh_copy_lag() -> None:
+    copy_lag.cache_clear()
 
 
 def backups(data: dict[str, Any]) -> dict[str, Any]:
@@ -168,6 +175,39 @@ def test_a_schedule_that_fires_less_than_twice_in_four_years_has_no_gap() -> Non
     assert gap("0 0 31 12 *") == 366 * DAY
 
 
+@pytest.mark.parametrize(
+    ("schedule", "zone", "settle", "seconds"),
+    [
+        ("30 4 * * *", "UTC", 900, HOUR),
+        ("0 6 * * *", "UTC", 900, 23 * HOUR + 1800),
+        ("30 5 * * *", "UTC", 0, 0),
+        ("30 5 * * *", "UTC", 60, DAY),
+        ("0 */6 * * *", "UTC", 0, 5 * HOUR + 1800),
+        ("0,20 5 * * *", "UTC", 900, 1800),
+        ("0 5 * * 1-5", "UTC", 0, 2 * DAY + 1800),
+        ("0 5 * * 0", "UTC", 0, 6 * DAY + 1800),
+        ("0 5 1 * *", "UTC", 0, 30 * DAY + 1800),
+        ("0 0 1 1 *", "UTC", 0, 365 * DAY + 5 * HOUR + 1800),
+        ("30 4 * * *", "Asia/Tokyo", 0, 10 * HOUR),
+        ("30 22 * * *", "America/New_York", 0, 3 * HOUR),
+        ("30 4 * * *", "Europe/Berlin", 0, 3 * HOUR),
+    ],
+)
+def test_the_oldest_a_dump_gets_until_its_daily_copy(
+    schedule: str, zone: str, settle: int, seconds: int
+) -> None:
+    assert copy_lag(schedule, zone, 330, "UTC", settle) == seconds
+
+
+def test_a_job_that_never_starts_has_no_age_at_its_copy() -> None:
+    assert copy_lag("0 0 30 2 *", "UTC", 330, "UTC", 0) is None
+
+
+def test_the_copy_follows_its_own_zone() -> None:
+    assert copy_lag("0 0 * * *", "UTC", 330, "Asia/Tokyo", 0) == 20 * HOUR + 1800
+    assert copy_lag("30 4 * * *", "Europe/Berlin", 330, "Europe/Berlin", 900) == HOUR
+
+
 def test_the_age_is_the_longest_gap_plus_grace_two_hours_by_default() -> None:
     assert max_age({"schedule": "30 4 * * *"}, "UTC") == DAY + 2 * HOUR
     assert max_age({"schedule": "30 4 * * *", "grace": "1h"}, "Europe/Berlin") == 26 * HOUR
@@ -232,6 +272,11 @@ def test_the_example_declares_its_dump_and_passes_the_rules(data: dict[str, Any]
 @pytest.mark.parametrize(
     ("setting", "value"),
     [
+        ("jobs", {"acme-db": {"schedule": "0 4 * * *", "min_bytes": 1000}}),
+        (
+            "jobs",
+            {"a": {"schedule": "0 4 * * *", "command": "x", "output": "/a", "min_bytes": 0}},
+        ),
         ("jobs", {}),
         ("jobs", {"Acme": {"schedule": "0 4 * * *"}}),
         ("jobs", {"9db": {"schedule": "0 4 * * *"}}),
@@ -344,7 +389,7 @@ def test_the_declaration_service_writes_into_the_host_textfile_directory_without
     assert service["environment"] == {
         "AYE_TEXTFILE_DIR": "/textfile",
         "AYE_BACKUP_JOBS": f"acme-db={26 * HOUR}",
-        "AYE_BACKUP_RPO": f"acme-db={26 * HOUR}",
+        "AYE_BACKUP_RPO": f"acme-db={27 * HOUR}",
         "AYE_BACKUP_INTERVAL": "300",
     }
     assert "/var/lib/ayeops/textfile:/textfile" in service["volumes"]
@@ -497,6 +542,41 @@ def test_exit_zero_without_output_is_a_failed_run(tmp_path: Path) -> None:
     assert metrics(job_file(tmp_path))[key("last_run_success")] == "0"
 
 
+def test_an_output_below_the_smallest_size_is_a_failed_run(tmp_path: Path) -> None:
+    out = tmp_path / "acme.dump"
+    textfile = tmp_path / "textfile"
+    textfile.mkdir()
+    base = [shell(), str(RUN), "-d", textfile.as_posix(), "-o", out.as_posix()]
+
+    def run(least: str, text: str) -> subprocess.CompletedProcess[str]:
+        argv = [*base, "-m", least, "acme-db", *writes(out, text)]
+        return subprocess.run(argv, capture_output=True, text=True, timeout=WAIT, check=False)
+
+    small = run("11", "PGDMP-dump")
+    assert small.returncode == 1
+    assert f"left 10 bytes at {out.as_posix()}, less than 11" in small.stderr
+    assert metrics(job_file(tmp_path))[key("last_run_success")] == "0"
+    assert metrics(job_file(tmp_path))[key("last_size_bytes")] == "10"
+    empty = run("11", "")
+    assert empty.returncode == 1
+    assert "left no fresh, non-empty" in empty.stderr
+    assert not out.exists()
+    assert (tmp_path / "acme-db.failed").is_file()
+    enough = run("10", "PGDMP-dump")
+    assert enough.returncode == 0, enough.stderr
+    assert metrics(job_file(tmp_path))[key("last_run_success")] == "1"
+
+
+@pytest.mark.parametrize("least", ["0", "-1", "1k", "", "010"])
+def test_a_smallest_size_that_is_not_a_number_of_bytes_is_refused(
+    tmp_path: Path, least: str
+) -> None:
+    argv = [shell(), str(RUN), "-m", least, "-o", (tmp_path / "a").as_posix(), "acme-db", "true"]
+    result = subprocess.run(argv, capture_output=True, text=True, timeout=WAIT, check=False)
+    assert result.returncode == 64
+    assert f"the smallest size {least} is not a number of bytes above 0" in result.stderr
+
+
 def test_an_empty_output_is_a_failed_run(tmp_path: Path) -> None:
     out = tmp_path / "acme.dump"
     result = wrapped(tmp_path, shell(), "-c", ': > "$1"', "dump", out.as_posix())
@@ -516,6 +596,61 @@ def test_an_old_output_left_from_an_earlier_run_is_not_a_success(tmp_path: Path)
     found = metrics(job_file(tmp_path))
     assert found[key("last_run_success")] == "0"
     assert found[key("last_size_bytes")] == "9"
+
+
+def failing(path: Path, text: str) -> list[str]:
+    script = f'printf %s "{text}" > "$1"; exit 3'
+    return [shell(), "-c", script, "dump", path.as_posix()]
+
+
+def test_a_failed_run_sets_the_file_it_left_aside_and_keeps_only_the_last_one(
+    tmp_path: Path,
+) -> None:
+    aside = tmp_path / "acme-db.failed"
+    for name, text in (("acme-1.dump", "PGDMP-half"), ("acme-2.dump", "")):
+        out = tmp_path / name
+        result = wrapped(tmp_path, *failing(out, text), output=out)
+        assert result.returncode == 3
+        assert f"moved {out.as_posix()} of the failed run to {aside.as_posix()}" in result.stderr
+        assert not out.exists()
+        assert aside.read_text(encoding="utf-8") == text
+    assert metrics(job_file(tmp_path))[key("last_run_success")] == "0"
+
+
+def test_a_failed_run_that_wrote_nothing_leaves_the_last_dump_where_it_is(tmp_path: Path) -> None:
+    out = tmp_path / "acme.dump"
+    assert wrapped(tmp_path, *writes(out)).returncode == 0
+    assert wrapped(tmp_path, shell(), "-c", "exit 3").returncode == 3
+    past = time.time() - 3600
+    os.utime(out, (past, past))
+    assert wrapped(tmp_path, shell(), "-c", "exit 3").returncode == 3
+    assert wrapped(tmp_path, shell(), "-c", "true").returncode == 1
+    assert out.read_text(encoding="utf-8") == "PGDMP-dump"
+    assert not (tmp_path / "acme-db.failed").exists()
+
+
+def test_a_failed_run_sets_its_file_aside_when_another_run_wrote_a_different_one(
+    tmp_path: Path,
+) -> None:
+    half, good = tmp_path / "acme-1.dump", tmp_path / "acme-2.dump"
+    (tmp_path / "textfile").mkdir()
+    inner = [shell(), str(RUN), "-d", (tmp_path / "textfile").as_posix(), "-o", good.as_posix()]
+    inner += ["acme-db", *writes(good)]
+    script = 'printf PGDMP-half > "$1"; shift; "$@" || exit 9; exit 3'
+    result = wrapped(tmp_path, shell(), "-c", script, "outer", half.as_posix(), *inner, output=half)
+    assert result.returncode == 3, result.stderr
+    assert not half.exists()
+    assert (tmp_path / "acme-db.failed").read_text(encoding="utf-8") == "PGDMP-half"
+    assert good.read_text(encoding="utf-8") == "PGDMP-dump"
+
+
+def test_a_failed_run_leaves_a_directory_output_where_it_is(tmp_path: Path) -> None:
+    out = tmp_path / "base"
+    out.mkdir()
+    result = wrapped(tmp_path, *failing(out / "new.tar", "half"), output=out)
+    assert result.returncode == 3
+    assert (out / "new.tar").is_file()
+    assert not (tmp_path / "acme-db.failed").exists()
 
 
 def test_a_directory_output_counts_its_files_and_any_new_file_in_it(tmp_path: Path) -> None:
@@ -903,6 +1038,74 @@ def test_the_rendered_job_script_runs_the_command_through_the_wrapper(
     found = metrics(job_file(tmp_path))
     assert found[key("last_run_success")] == "1"
     assert found[key("last_size_bytes")] == str(len("PG\"DMP it's"))
+
+
+def run_job(
+    tmp_path: Path, data: dict[str, Any], modules: dict[str, Module], probe: str = ""
+) -> subprocess.CompletedProcess[str]:
+    data["hosts"]["edge"]["modules"]["node"]["textfile_dir"] = (tmp_path / "textfile").as_posix()
+    (tmp_path / "textfile").mkdir(exist_ok=True)
+    script = units(data, modules)["backups/jobs/acme-db.sh"]
+    script = script.replace(f"{HOST_ROOT}/edge/backups/backup_run.sh", RUN.as_posix())
+    if probe:
+        assert "(set -o pipefail) 2>/dev/null" in script
+        script = script.replace("(set -o pipefail) 2>/dev/null", probe)
+    path = tmp_path / "acme-db.sh"
+    path.write_text(script, encoding="utf-8", newline="\n")
+    return subprocess.run(
+        [shell(), path.as_posix()], capture_output=True, text=True, timeout=WAIT, check=False
+    )
+
+
+@pytest.mark.parametrize("probe", ["", "false"])
+def test_a_pipeline_whose_first_stage_fails_is_a_failed_run_and_deletes_nothing(
+    tmp_path: Path, data: dict[str, Any], modules: dict[str, Module], probe: str
+) -> None:
+    if probe and shutil.which("bash") is None:
+        pytest.skip("no bash")
+    old = tmp_path / "old.gz"
+    old.write_bytes(b"last good dump")
+    job(data)["output"] = f"{tmp_path.as_posix()}/acme.gz"
+    job(data)["command"] = f"(exit 3) | gzip > \"$AYE_BACKUP_OUTPUT\" && rm -f '{old.as_posix()}'"
+    result = run_job(tmp_path, data, modules, probe)
+    assert result.returncode == 3, result.stderr
+    assert old.is_file()
+    assert not (tmp_path / "acme.gz").exists()
+    assert (tmp_path / "acme-db.failed").stat().st_size > 0
+    found = metrics(job_file(tmp_path))
+    assert found[key("last_run_success")] == "0"
+    assert found[key("last_exit_code")] == "3"
+    job(data)["command"] = 'printf "it\'s %s" dump | cat > "$AYE_BACKUP_OUTPUT"'
+    result = run_job(tmp_path, data, modules, probe)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "acme.gz").read_text(encoding="utf-8") == "it's dump"
+
+
+def test_only_a_command_with_a_pipe_needs_a_shell_with_pipefail() -> None:
+    plain = Job("a", "0 1 * * *", "UTC", command="dump > /o && true", output="/o")
+    assert shell_command(plain) == ["/bin/sh", "-c", "'dump > /o && true'"]
+    piped = Job("a", "0 1 * * *", "UTC", command="dump | gzip", output="/o")
+    assert shell_command(piped) == [
+        "/bin/sh",
+        "-c",
+        '\'if (set -o pipefail) 2>/dev/null; then exec /bin/sh -o pipefail -c "$1"; fi;'
+        ' exec bash -o pipefail -c "$1"\'',
+        "sh",
+        "'dump | gzip'",
+    ]
+
+
+def test_the_smallest_size_of_a_job_reaches_the_wrapper(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    assert " -m " not in units(data, modules)["backups/jobs/acme-db.sh"]
+    job(data)["min_bytes"] = 1048576
+    assert rules_hit(data) == set()
+    script = units(data, modules)["backups/jobs/acme-db.sh"]
+    assert ' -d /var/lib/ayeops/textfile -m 1048576 -o "$AYE_BACKUP_OUTPUT" acme-db ' in script
+    database = {"schedule": "0 1 * * *", "database": "orders", "version": 18, "min_bytes": 7}
+    (dump,) = manifest_jobs({"jobs": {"a": database}})
+    assert dump.min_bytes == 7
 
 
 def test_a_failing_command_fails_the_unit_and_reports_the_run(

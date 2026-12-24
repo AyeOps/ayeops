@@ -6,6 +6,7 @@ import subprocess
 import sys
 import urllib.parse
 import urllib.request
+from http.client import IncompleteRead
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -47,6 +48,10 @@ def raw(request: urllib.request.Request) -> bytes:
     return request.data if isinstance(request.data, bytes) else b""
 
 
+class Refused(Exception):
+    pass
+
+
 class FakeGoAlert:
     def __init__(self, state_dir: Path, deliver_code: bool = True) -> None:
         self.state_dir = state_dir
@@ -73,8 +78,24 @@ class FakeGoAlert:
         assert request.get_header("Authorization") == "Bearer session-token"
         body = json.loads(raw(request) or b"{}")
         query, variables = body["query"], body.get("variables") or {}
-        data = self.answer(query, variables)
+        try:
+            data = self.answer(query, variables)
+        except Refused as error:
+            return 200, json.dumps({"errors": [{"message": str(error)}]}).encode()
         return 200, json.dumps({"data": data}).encode()
+
+    def held(self, given: dict[str, Any]) -> dict[str, Any]:
+        for action in given["actions"]:
+            url = action["args"].get("webhook_url", "")
+            if url and not any(
+                url.startswith(base) for base in self.config["Webhook.AllowedURLs"].split("\n")
+            ):
+                raise Refused("url is not allowed by administator")
+        return {
+            "id": self.uid("st"),
+            "delayMinutes": given["delayMinutes"],
+            "actions": given["actions"],
+        }
 
     def answer(self, query: str, v: dict[str, Any]) -> dict[str, Any]:
         name = next(
@@ -97,11 +118,10 @@ class FakeGoAlert:
             self.methods = [m for m in self.methods if m["id"] not in gone]
             return {name: True}
         if name == "createUserContactMethod":
-            disabled = given["dest"]["type"] in ("builtin-webhook", "builtin-smtp-email")
             method = {
                 "id": self.uid("cm"),
                 "name": given["name"],
-                "disabled": disabled,
+                "disabled": True,
                 "dest": given["dest"],
             }
             self.methods.append(method)
@@ -120,19 +140,26 @@ class FakeGoAlert:
             return {name: True}
         if name == "escalationPolicies":
             return {name: {"nodes": [dict(p) for p in self.policies if v["s"] in p["name"]]}}
+        if name == "escalationPolicy":
+            return {name: next(dict(p) for p in self.policies if p["id"] == v["id"])}
+        if name == "updateEscalationPolicy":
+            policy = next(p for p in self.policies if p["id"] == given["id"])
+            held = {step["id"]: step for step in policy["steps"]}
+            policy["steps"] = [held[step_id] for step_id in given["stepIDs"]]
+            return {name: True}
         if name == "createEscalationPolicy":
             policy = {
                 "id": self.uid("ep"),
                 "name": given["name"],
                 "repeat": given["repeat"],
-                "steps": [],
+                "steps": [self.held(step) for step in given["steps"]],
             }
             self.policies.append(policy)
             return {name: {"id": policy["id"]}}
         if name == "createEscalationPolicyStep":
             policy = next(p for p in self.policies if p["id"] == given["escalationPolicyID"])
-            policy["steps"].append({"delay": given["delayMinutes"], "actions": given["actions"]})
-            return {name: {"id": self.uid("st")}}
+            policy["steps"].append(self.held(given))
+            return {name: {"id": policy["steps"][-1]["id"]}}
         if name == "services":
             return {name: {"nodes": [dict(s) for s in self.services]}}
         if name == "createService":
@@ -187,7 +214,9 @@ OPS = {
     "sendContactMethodVerification",
     "verifyContactMethod",
     "escalationPolicies",
+    "escalationPolicy",
     "createEscalationPolicy",
+    "updateEscalationPolicy",
     "createEscalationPolicyStep",
     "services",
     "createService",
@@ -200,6 +229,16 @@ OPS = {
 
 def settings(tmp_path: Path, **overrides: str) -> Any:
     return setup.settings_from({**ENV, "AYE_ONCALL_STATE": str(tmp_path), **overrides})
+
+
+PERSON_STEP = {
+    "delayMinutes": 1,
+    "actions": [{"type": "builtin-user", "args": {"user_id": "u1"}}],
+}
+
+
+def steps_of(policy: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{k: v for k, v in step.items() if k != "id"} for step in policy["steps"]]
 
 
 def run(tmp_path: Path, fake: FakeGoAlert, **overrides: str) -> dict[str, Any]:
@@ -218,6 +257,7 @@ def test_a_first_run_writes_the_manifest_into_goalert(tmp_path: Path) -> None:
     ]
     assert fake.config["Webhook.Enable"] == "true"
     assert fake.config["Webhook.AllowedURLs"] == "http://oncall-bridge:8080/"
+    assert fake.config["General.DisableMessageBundles"] == "true"
     assert fake.config["SMTP.Enable"] == "true"
     assert fake.config["SMTP.Address"] == "smtp.acme.example:587"
     assert fake.config["Twilio.Enable"] == "false"
@@ -229,9 +269,7 @@ def test_a_first_run_writes_the_manifest_into_goalert(tmp_path: Path) -> None:
     }
     assert webhook["disabled"] is False
     assert [p["repeat"] for p in fake.policies] == [0]
-    assert fake.policies[0]["steps"] == [
-        {"delay": 1, "actions": [{"type": "builtin-user", "args": {"user_id": "u1"}}]}
-    ]
+    assert steps_of(fake.policies[0]) == [PERSON_STEP]
     saved = json.loads((tmp_path / "setup.json").read_text("utf-8"))
     assert saved["ok"] is True
     assert saved["grafana_url"].startswith(
@@ -284,6 +322,8 @@ def test_a_second_run_changes_nothing_and_keeps_the_acknowledge_key(tmp_path: Pa
     assert not {
         "createUserContactMethod",
         "createEscalationPolicy",
+        "createEscalationPolicyStep",
+        "updateEscalationPolicy",
         "createService",
         "createGQLAPIKey",
         "deleteAll",
@@ -310,9 +350,9 @@ def test_changed_escalation_steps_make_a_new_policy_and_move_the_service(tmp_pat
     run(tmp_path, fake, AYE_ONCALL_ESCALATION=json.dumps(steps))
     assert len(fake.policies) == 2
     newest = fake.policies[-1]
-    assert newest["steps"] == [
+    assert steps_of(newest) == [
         {
-            "delay": 5,
+            "delayMinutes": 5,
             "actions": [
                 {
                     "type": "builtin-webhook",
@@ -320,9 +360,12 @@ def test_changed_escalation_steps_make_a_new_policy_and_move_the_service(tmp_pat
                 }
             ],
         },
-        {"delay": 1, "actions": [{"type": "builtin-user", "args": {"user_id": "u1"}}]},
+        PERSON_STEP,
     ]
     assert fake.services[0]["escalationPolicyID"] == newest["id"]
+    assert fake.config["Webhook.AllowedURLs"] == (
+        "http://oncall-bridge:8080/\nhttp://autopilot:8080/diagnose"
+    )
 
 
 def test_a_moved_webhook_address_replaces_the_contact_method(tmp_path: Path) -> None:
@@ -409,7 +452,9 @@ def test_converge_retries_with_growing_pauses_until_goalert_answers(
     reports: list[bool] = []
     naps: list[float] = []
     env = {**ENV, "AYE_ONCALL_STATE": str(tmp_path)}
-    summary = setup.converge(env, reports.append, naps.append, pause=10.0, longest=60.0, http=flaky)
+    summary = setup.converge(
+        env, reports.append, naps.append, pause=10.0, longest=60.0, http=flaky, checks=0
+    )
     assert summary["verified_webhook"] is True
     assert reports == [False, False, False, False, True]
     assert naps == [10.0, 20.0, 40.0, 60.0]
@@ -470,3 +515,127 @@ def test_the_state_file_is_private(tmp_path: Path) -> None:
     assert json.loads(path.read_text("utf-8")) == {"ack_token": "x"}
     if sys.platform != "win32":
         assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_policy_is_made_with_all_its_steps_or_not_at_all(tmp_path: Path) -> None:
+    fake = FakeGoAlert(tmp_path)
+    run(tmp_path, fake)
+    assert "createEscalationPolicyStep" not in fake.ops
+    assert "updateEscalationPolicy" not in fake.ops
+
+
+@pytest.mark.parametrize("left", ["nothing", "one step of two", "a foreign step"])
+def test_a_policy_left_with_other_steps_is_repaired_and_never_stays_empty(
+    tmp_path: Path, left: str
+) -> None:
+    steps = [
+        {"delay_minutes": 5, "webhook": "http://responder.example:8080/diagnose"},
+        {"notify": "person"},
+    ]
+    escalation = json.dumps(steps)
+    fake = FakeGoAlert(tmp_path)
+    run(tmp_path, fake, AYE_ONCALL_ESCALATION=escalation)
+    (policy,) = fake.policies
+    wanted = steps_of(policy)
+    foreign = {**PERSON_STEP, "id": "x", "delayMinutes": 30}
+    policy["steps"] = {
+        "nothing": [],
+        "one step of two": policy["steps"][:1],
+        "a foreign step": [foreign, *policy["steps"]],
+    }[left]
+    run(tmp_path, fake, AYE_ONCALL_ESCALATION=escalation)
+    assert steps_of(policy) == wanted
+    assert len(fake.policies) == 1
+    assert fake.ops.index("createEscalationPolicyStep") < fake.ops.index("updateEscalationPolicy")
+
+
+def test_a_policy_that_never_notifies_the_person_fails_the_setup(tmp_path: Path) -> None:
+    fake = FakeGoAlert(tmp_path)
+    only = json.dumps([{"webhook": "http://responder.example:8080/diagnose"}])
+    with pytest.raises(setup.SetupError, match="notifies the person"):
+        run(tmp_path, fake, AYE_ONCALL_ESCALATION=only)
+    assert not (tmp_path / "setup.json").exists()
+
+
+def test_the_state_of_every_wanted_method_is_reported_until_it_is_verified(tmp_path: Path) -> None:
+    fake = FakeGoAlert(tmp_path)
+    reports: list[tuple[Any, ...]] = []
+    naps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        naps.append(seconds)
+        for method in fake.methods:
+            if method["name"] == "Voice Twilio":
+                method["disabled"] = False
+
+    env = {
+        **ENV,
+        "AYE_ONCALL_STATE": str(tmp_path),
+        "AYE_ONCALL_TWILIO_ACCOUNT_SID": "AC1",
+        "AYE_ONCALL_PERSON_PHONE": "+380501234567",
+    }
+    setup.converge(env, lambda *given: reports.append(given), sleep, http=fake, checks=2)
+    assert reports == [
+        (True,),
+        (True, {"Telegram oncall bridge": False, "Email": True, "Voice Twilio": True}),
+        (True, {"Telegram oncall bridge": False, "Email": True, "Voice Twilio": False}),
+    ]
+    assert naps == [300.0, 300.0]
+
+
+def test_an_expired_session_logs_in_again_and_an_absent_goalert_keeps_the_last_state(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeGoAlert(tmp_path)
+    run(tmp_path, fake)
+    parsed = settings(tmp_path)
+    answers = {"down": False, "logins": 0}
+
+    def http(request: urllib.request.Request) -> tuple[int, bytes]:
+        if answers["down"]:
+            raise OSError("connection refused")
+        if "identity" in request.full_url:
+            answers["logins"] += 1
+        elif not answers["logins"]:
+            return 401, b"unauthorized"
+        return fake(request)
+
+    api = setup.GoAlert(parsed, http)
+    reports: list[tuple[Any, ...]] = []
+
+    def sleep(seconds: float) -> None:
+        answers["down"] = True
+
+    setup.watch_methods(api, parsed, lambda *g: reports.append(g), sleep, 1.0, 2)
+    assert reports == [(True, {"Telegram oncall bridge": False, "Email": True})]
+    assert answers["logins"] == 1
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert line == {"event": "oncall-methods-unread", "error": "connection refused"}
+
+
+def test_an_answer_cut_short_does_not_end_the_setup_or_the_watch(tmp_path: Path) -> None:
+    fake = FakeGoAlert(tmp_path)
+    cut = {"run": 1, "watch": 2}
+    reports: list[tuple[Any, ...]] = []
+
+    def http(request: urllib.request.Request) -> tuple[int, bytes]:
+        part = "watch" if reports[-1:] and reports[-1][0] else "run"
+        if cut[part]:
+            cut[part] -= 1
+            raise IncompleteRead(b"{", 200)
+        return fake(request)
+
+    env = {**ENV, "AYE_ONCALL_STATE": str(tmp_path)}
+    setup.converge(env, lambda *g: reports.append(g), lambda _: None, http=http, checks=2)
+    states = {"Telegram oncall bridge": False, "Email": True}
+    assert reports == [(False,), (True,), (True, states)]
+
+
+def test_a_method_missing_in_goalert_counts_as_disabled(tmp_path: Path) -> None:
+    fake = FakeGoAlert(tmp_path)
+    run(tmp_path, fake)
+    fake.methods.clear()
+    parsed = settings(tmp_path)
+    api = setup.GoAlert(parsed, fake)
+    api.login()
+    assert setup.method_states(api, parsed) == {"Telegram oncall bridge": True, "Email": True}
