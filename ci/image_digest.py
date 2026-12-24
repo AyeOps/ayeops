@@ -11,8 +11,12 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
+from email.utils import parsedate_to_datetime
+from itertools import chain
 from pathlib import Path
+from typing import Any
 
 DOCKER_HUB = "docker.io"
 DOCKER_HUB_ALIASES = ("docker.io", "index.docker.io", "registry-1.docker.io")
@@ -22,11 +26,31 @@ INDEX_TYPES = (
     "application/vnd.docker.distribution.manifest.list.v2+json",
 )
 ACCEPT = ", ".join(INDEX_TYPES)
+MANIFEST_TYPES = (
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+)
 DIGEST = re.compile(r"^sha256:[a-f0-9]{64}$")
 TAG = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
 NAME = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$")
 CHALLENGE_FIELD = re.compile(r'(\w+)="([^"]*)"')
 IMAGE_LINE = re.compile(r"^(?P<lead>[ \t]*image:[ \t]*)(?P<ref>[^\s\"'{}$]+)[ \t]*$", re.M)
+PATCHED = re.compile(r"^(?P<line>v?(?:\d+\.)+)(?P<patch>\d+)(?P<variant>(?:-[A-Za-z].*)?)$")
+ALPINE = re.compile(r"^(?P<line>-(?:.+-)?alpine\d+\.)(?P<minor>\d+)$")
+COMMIT_DATE = re.compile(rb"^Date: (.+)$", re.M)
+GITHUB = re.compile(
+    r"^(?P<repository>https://github\.com/[\w.-]+/[\w-]+)(?:\.git)?"
+    r"(?:#(?:[^:]*:(?P<directory>[\w./-]+))?|$)"
+)
+FEED_COMMIT = re.compile(
+    rb"<id>[^<]*Commit/(?P<commit>[0-9a-f]{40})</id>.*?<updated>(?P<day>\d{4}-\d\d-\d\d)T",
+    re.S,
+)
+SOURCE = "org.opencontainers.image.source"
+REVISION = "org.opencontainers.image.revision"
+PATCHES_AHEAD = 3
+ALPINES_AHEAD = 2
+OVERDUE_DAYS = 28
 TRIES = 4
 TIMEOUT = 30
 WORKERS = 8
@@ -42,6 +66,10 @@ class DigestError(Exception):
 
 
 class Unavailable(DigestError):
+    pass
+
+
+class Missing(DigestError):
     pass
 
 
@@ -135,15 +163,17 @@ def failed(reference: Reference, status: int, what: str) -> DigestError:
     message = f"{reference.tagged}: the registry answered {status} to the {what}"
     if status == 429 or status >= 500:
         return Unavailable(message)
-    return DigestError(message)
+    return Missing(message) if status == 404 else DigestError(message)
 
 
-def head(reference: Reference, token: str | None) -> urllib.request.Request:
-    headers = {"Accept": ACCEPT}
+def ask(
+    reference: Reference, path: str, method: str, accept: str, token: str | None
+) -> urllib.request.Request:
+    url = f"https://{reference.api}/v2/{reference.repository}/{path}"
+    request = urllib.request.Request(url, method=method, headers={"Accept": accept})
     if token:
-        headers["Authorization"] = f"Bearer {token}"
-    url = f"https://{reference.api}/v2/{reference.repository}/manifests/{reference.tag}"
-    return urllib.request.Request(url, method="HEAD", headers=headers)
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    return request
 
 
 def index_digest(reference: Reference, headers: Headers) -> str:
@@ -159,31 +189,171 @@ def index_digest(reference: Reference, headers: Headers) -> str:
     return digest
 
 
-def resolve_once(reference: Reference, fetch: Fetch) -> str:
-    status, headers, _ = fetch(head(reference, None))
+def answered(
+    reference: Reference, path: str, method: str, accept: str, fetch: Fetch
+) -> tuple[Headers, bytes]:
+    status, headers, content = fetch(ask(reference, path, method, accept, None))
     if status == 401:
         url = token_url(headers.get("www-authenticate", ""), reference.repository)
         token_status, _, body = fetch(urllib.request.Request(url))
         if token_status != 200:
             raise failed(reference, token_status, "token request")
-        status, headers, _ = fetch(head(reference, token_from(body)))
+        token = token_from(body)
+        status, headers, content = fetch(ask(reference, path, method, accept, token))
     if status != 200:
-        raise failed(reference, status, "manifest request")
+        raise failed(reference, status, f"{path.split('/', 1)[0].rstrip('s')} request")
+    return headers, content
+
+
+def resolve_once(reference: Reference, fetch: Fetch) -> str:
+    headers, _ = answered(reference, f"manifests/{reference.tag}", "HEAD", ACCEPT, fetch)
     return index_digest(reference, headers)
 
 
-def resolve(
-    reference: Reference, fetch: Fetch = http_fetch, sleep: Sleep = time.sleep, tries: int = TRIES
-) -> str:
+def document(reference: Reference, path: str, accept: str, fetch: Fetch) -> dict[str, Any]:
+    found: dict[str, Any] = json.loads(answered(reference, path, "GET", accept, fetch)[1])
+    return found
+
+
+def amd64_image(reference: Reference, fetch: Fetch) -> dict[str, Any]:
+    index = document(reference, f"manifests/{reference.tag}", ACCEPT, fetch)
+    entry: dict[str, Any]
+    [entry] = [
+        entry
+        for entry in index["manifests"]
+        if (entry["platform"]["os"], entry["platform"]["architecture"]) == ("linux", "amd64")
+    ]
+    return entry
+
+
+def built_on(reference: Reference, image: Mapping[str, Any], fetch: Fetch) -> date:
+    accept = ", ".join(MANIFEST_TYPES)
+    manifest = document(reference, f"manifests/{image['digest']}", accept, fetch)
+    config = document(reference, f"blobs/{manifest['config']['digest']}", "*/*", fetch)
+    return date.fromisoformat(config["created"][:10])
+
+
+def from_github(url: str, fetch: Fetch) -> tuple[int, bytes]:
+    status, _, content = fetch(urllib.request.Request(url))
+    if status in (403, 429) or status >= 500:
+        raise Unavailable(f"{url}: GitHub answered {status}")
+    return status, content
+
+
+def names_version(dockerfile: bytes, tag: str) -> bool:
+    version = tag.removeprefix("v").partition("-")[0]
+    pattern = rf"(?<![\d.]){re.escape(version)}(?!\.?\d)"
+    return re.search(pattern, dockerfile.decode("utf-8", "replace")) is not None
+
+
+def introduced_on(
+    repository: str, directory: str, revision: str, tag: str, fetch: Fetch
+) -> date | None:
+    path = urllib.parse.quote(directory)
+    _, feed = from_github(f"{repository}/commits/{revision}/{path}.atom", fetch)
+    since = None
+    for match in FEED_COMMIT.finditer(feed):
+        commit, day = match["commit"].decode("ascii"), match["day"].decode("ascii")
+        url = f"{repository}/raw/{commit}/{path}/Dockerfile"
+        status, dockerfile = from_github(url, fetch)
+        if status != 200 or not names_version(dockerfile, tag):
+            break
+        since = date.fromisoformat(day)
+    return since
+
+
+def committed_on(tag: str, image: Mapping[str, Any], fetch: Fetch) -> date:
+    source, revision = image["annotations"][SOURCE], image["annotations"][REVISION]
+    match = GITHUB.match(source)
+    if match is None:
+        raise ValueError(f"{source} is not a GitHub repository")
+    repository, commit = match["repository"], urllib.parse.quote(revision, safe="")
+    if match["directory"]:
+        introduced = introduced_on(repository, match["directory"], commit, tag, fetch)
+        if introduced is not None:
+            return introduced
+    url = f"{repository}/commit/{commit}.patch"
+    status, patch = from_github(url, fetch)
+    found = COMMIT_DATE.search(patch)
+    if status != 200 or found is None:
+        raise ValueError(f"{url} answered {status} and no commit date")
+    return parsedate_to_datetime(found.group(1).decode("ascii")).astimezone(UTC).date()
+
+
+def is_official(reference: Reference) -> bool:
+    return reference.registry == DOCKER_HUB and reference.repository.startswith("library/")
+
+
+def out_since(reference: Reference, fetch: Fetch) -> date:
+    try:
+        image = amd64_image(reference, fetch)
+        if is_official(reference):
+            return committed_on(reference.tag, image, fetch)
+        return built_on(reference, image, fetch)
+    except (ValueError, KeyError, TypeError) as error:
+        raise DigestError(f"{reference.tagged}: no release date in the image: {error!r}") from error
+
+
+def variants(variant: str) -> list[str]:
+    match = ALPINE.match(variant)
+    if match is None:
+        return [variant]
+    line, minor = match["line"], int(match["minor"])
+    return [f"{line}{n}" for n in range(minor, minor + ALPINES_AHEAD + 1)]
+
+
+def later_patches(reference: Reference) -> list[list[Reference]]:
+    match = PATCHED.match(reference.tag)
+    if match is None:
+        return []
+    line, patch, variant = match.group("line", "patch", "variant")
+    ahead = range(int(patch) + 1, int(patch) + PATCHES_AHEAD + 1)
+    return [
+        [replace(reference, tag=f"{line}{n}{other}", digest=None) for other in variants(variant)]
+        for n in ahead
+    ]
+
+
+def published(reference: Reference, fetch: Fetch) -> bool:
+    try:
+        resolve_once(reference, fetch)
+    except Missing:
+        return False
+    return True
+
+
+def overdue(reference: Reference, today: date, fetch: Fetch) -> str | None:
+    patches = [
+        [later for later in patch if published(later, fetch)] for patch in later_patches(reference)
+    ]
+    found = [patch for patch in patches if patch]
+    for later in chain.from_iterable(found):
+        since = out_since(later, fetch)
+        if (today - since).days > OVERDUE_DAYS:
+            return (
+                f"{reference.tagged}: the patch release {later.tag} has been out since about "
+                f"{since}, more than {OVERDUE_DAYS} days; move the pin to {found[-1][0].tag} or "
+                "later and find out why no update was proposed"
+            )
+    return None
+
+
+def patiently[T](action: Callable[[], T], sleep: Sleep, tries: int = TRIES) -> T:
     for attempt in range(1, tries + 1):
         try:
-            return resolve_once(reference, fetch)
+            return action()
         except Unavailable as error:
             if attempt == tries:
                 raise
             print(f"{error}, attempt {attempt}", file=sys.stderr)
             sleep(attempt * 15)
     raise AssertionError("unreachable")
+
+
+def resolve(
+    reference: Reference, fetch: Fetch = http_fetch, sleep: Sleep = time.sleep, tries: int = TRIES
+) -> str:
+    return patiently(lambda: resolve_once(reference, fetch), sleep, tries)
 
 
 def check(reference: Reference, current: str) -> str | None:
@@ -225,6 +395,20 @@ def resolve_all(
     return dict(zip(unique, results, strict=True))
 
 
+def overdue_all(
+    references: Iterable[Reference], today: date, fetch: Fetch, sleep: Sleep
+) -> list[str]:
+    def one(reference: Reference) -> str | None:
+        try:
+            return patiently(lambda: overdue(reference, today, fetch), sleep)
+        except DigestError as error:
+            return str(error)
+
+    unique = {reference.tagged: reference for reference in references}
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        return [problem for problem in pool.map(one, unique.values()) if problem]
+
+
 def listed_reference(reference: Reference) -> str:
     return reference.pinned(reference.digest) if reference.digest else reference.tagged
 
@@ -240,13 +424,18 @@ def parsed(texts: Iterable[str]) -> tuple[list[Reference], list[str]]:
     return references, problems
 
 
-def run(args: argparse.Namespace, fetch: Fetch, sleep: Sleep) -> int:
+def run(args: argparse.Namespace, fetch: Fetch, sleep: Sleep, today: date) -> int:
     texts = {Path(path): Path(path).read_text(encoding="utf-8") for path in args.file}
     found = [reference for text in texts.values() for reference in references_in(text)]
     references, problems = parsed([*args.references, *found])
     if args.list:
         for listed in sorted({listed_reference(reference) for reference in references}):
             print(listed)
+        for problem in dict.fromkeys(problems):
+            print(problem, file=sys.stderr)
+        return 1 if problems else 0
+    if args.overdue:
+        problems += overdue_all(references, today, fetch, sleep)
         for problem in dict.fromkeys(problems):
             print(problem, file=sys.stderr)
         return 1 if problems else 0
@@ -278,7 +467,7 @@ def arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Print the multi-arch index digest of image references, check pins, repin files, "
-            "list the pins"
+            "list the pins, find the pins a patch release left behind"
         )
     )
     parser.add_argument("references", nargs="*", help="name:tag or name:tag@sha256:digest")
@@ -305,6 +494,11 @@ def arguments(argv: Sequence[str] | None) -> argparse.Namespace:
         action="store_true",
         help="print each distinct reference once, sorted, without asking a registry",
     )
+    mode.add_argument(
+        "--overdue",
+        action="store_true",
+        help=f"fail when a later patch release has been out for more than {OVERDUE_DAYS} days",
+    )
     args = parser.parse_args(argv)
     if args.write and not args.file:
         parser.error("--write needs at least one --file")
@@ -314,9 +508,12 @@ def arguments(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def main(
-    argv: Sequence[str] | None = None, fetch: Fetch = http_fetch, sleep: Sleep = time.sleep
+    argv: Sequence[str] | None = None,
+    fetch: Fetch = http_fetch,
+    sleep: Sleep = time.sleep,
+    today: date | None = None,
 ) -> int:
-    return run(arguments(argv), fetch, sleep)
+    return run(arguments(argv), fetch, sleep, today or datetime.now(UTC).date())
 
 
 if __name__ == "__main__":

@@ -20,7 +20,9 @@ Every sample carries the context `project`, `repo`, `branch`, `pipeline` and `jo
 the GitHub Actions or GitLab CI variables or from `AYE_PROJECT`, `AYE_REPO`, `AYE_BRANCH`,
 `AYE_PIPELINE`, `AYE_JOB`. Run ids, attempts, commits and links go only on
 `aye_report_info{report,name}`: a label that changes on every run would make every run its own
-series and turn a 30-day median into a median of one sample.
+series and turn a 30-day median into a median of one sample. A report imported from a
+GitHub-hosted runner ignores `AYE_REPO` and `AYE_BRANCH`, see
+[deploys from a tag](#deploys-from-a-tag).
 
 The formats it reads:
 
@@ -56,17 +58,41 @@ the private network. A URL with `user:password@` sends basic auth and `AYE_METRI
 `AYE_LOGS_TOKEN` a bearer token, for storage behind an authenticating proxy. A metrics server
 with [`ingest_auth: true`](modules.md#authenticated-ingest) is such a store: set
 `AYE_METRICS_TOKEN` of the runner to the server's `AYE_METRICS_REPORT_TOKEN`, which may import
-and nothing else.
+and nothing else. For a log server with [`ingest_auth: true`](modules.md#authenticated-logs) set
+`AYE_LOGS_TOKEN` to its `AYE_LOGS_INGEST_TOKEN`, which may push and nothing else.
 
-The artifact importer does not trust the artifact: it keeps only lines of `aye_*` series with a
-timestamp from the last `lookback_hours` (up to an hour ahead), sets `repo` to the repository it
-listed, refuses archives over 4 MiB, and downloads the archive from the storage redirect without
-the GitHub token. Imported artifact ids are kept in the `github-state` volume, so a restart does
-not import a report twice.
+Only artifacts of the repository's own runs are imported. A pull request from a fork runs the
+workflow as its author wrote it, so an artifact whose run belongs to another repository is skipped
+and counted in `ayeops_github_reports_refused_total`; its author can neither add samples nor
+overwrite yours. Report the pull requests of forks from a workflow you control, on a push to a
+branch of the repository.
+
+The importer does not trust the artifact either: it keeps only lines of `aye_*` series with a
+timestamp from the last `lookback_hours` (up to an hour ahead), rejects a line with a label name
+that starts with `__`, sets `repo` to the repository it listed and `branch` to the branch or tag
+of the run, so a run of a topic branch cannot report as `main`. Only the `aye_pr_*` series keep
+the `branch` of the report, because it names the base of the pull request. An artifact may add
+1000 series, a branch of a repository 10 000 new ones per UTC day and all its branches together
+50 000; the lines past that are counted as rejected. A repository that lost lines to its 50 000
+also has `ayeops_github_report_import_success` at 0 until the next UTC day. The exporter counts in
+memory, so its restart starts the day's count again. Archives over 4 MiB, with more than 100 files or that cannot be read are skipped for
+good and never stop the import of the others. The archive is downloaded from the storage redirect
+without the GitHub token. Ids of handled artifacts are kept in the `github-state` volume, so a
+restart does not import a report twice.
 
 A report that cannot be made or pushed is a warning and exit code 0, so telemetry never fails a
 build; `--strict` turns it into exit code 1. `aye report run` keeps the exit code of the command
 it timed.
+
+### Deploys from a tag
+
+An imported artifact always carries the branch or tag its run was started for; `AYE_BRANCH` and a
+`branch` label in the report change nothing there. A deploy that runs on a tag push or a release
+on a GitHub-hosted runner is therefore reported as `v1.2.3`, not as `main`: `deploy-failed` and
+`deploy-slow` do not see it, and `delivery-silent` fires for a step in `delivery.expect` that
+reports only this way. To keep such a deploy covered, run it on a branch in
+[`delivery.branches`](modules.md#delivery), or push its report from a runner on the private
+network with `AYE_METRICS_URL`, where `AYE_BRANCH=main` holds.
 
 ## Logs
 

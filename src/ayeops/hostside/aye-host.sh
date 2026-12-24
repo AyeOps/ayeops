@@ -53,7 +53,7 @@ step() {
     login) exec sh "$LIB/login.sh" "$1" ;;
     pull) exec sh "$LIB/pull.sh" "$1" ;;
     swap) exec sh "$LIB/swap.sh" "$1" ;;
-    up) exec docker compose up -d --remove-orphans ;;
+    up) exec sh "$LIB/up.sh" "$1" ;;
     ps) exec docker compose ps --all --format json ;;
     diff) exec sh "$LIB/diff.sh" "$1" ;;
     timers) exec sh "$LIB/timers.sh" "$1" ;;

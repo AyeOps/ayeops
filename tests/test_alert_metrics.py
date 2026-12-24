@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-from ayeops.promql import COMPARISON, Query, parse, top_level
+from ayeops.promql import COMPARISON, Query, parse, tokens, top_level
 from ayeops.registry import MODULES_DIR, Module
 from tests.conftest import RENDERED, ROOT
 from tests.test_dashboards import boards, exporter_metrics, exprs, metric_names, scrape_jobs
@@ -21,6 +21,7 @@ SCRIPT_PREFIX = re.compile(r"^PREFIX\s*=\s*\"?(ayeops_[a-z0-9_]+)\"?\s*$", re.M)
 SCRIPT_NAME = re.compile(r"\bayeops_[a-z0-9_]*[a-z0-9]\b")
 WORD = re.compile(r"\b[a-z][a-z0-9_]*\b")
 REMOTE_WRITE_LABEL = re.compile(r"-remoteWrite\.label=([a-z_]+)=")
+NUMBER = re.compile(r"[0-9.]+")
 SCRAPE_LABELS = frozenset({"job", "instance"})
 SET_OPERATOR = re.compile(r"(?<![A-Za-z0-9_:])(?:and|or|unless)(?![A-Za-z0-9_:])")
 CONSTANT = re.compile(r"\s*bool\s+(-?[0-9]+(?:\.[0-9]+)?)\s*")
@@ -128,6 +129,20 @@ def test_every_builtin_alert_expression_parses(modules: dict[str, Module]) -> No
     assert all(query.metrics for _, query in parsed)
 
 
+TEMPLATES = (
+    (re.compile(r"\bWITH \("), "("),
+    (re.compile(r"\b(?:declared|v[0-9]+\(x\)) = "), ""),
+    (re.compile(r"\b(?:union|v[0-9]+)\("), "("),
+    (re.compile(r"\blabel_set\("), "label_replace("),
+)
+
+
+def without_templates(expr: str) -> str:
+    for pattern, replacement in TEMPLATES:
+        expr = pattern.sub(replacement, expr)
+    return expr
+
+
 def test_every_rendered_rule_expression_parses() -> None:
     exprs = []
     for path in sorted(RENDERED.glob("*/grafana/provisioning/alerting/rules.yaml")):
@@ -139,7 +154,7 @@ def test_every_rendered_rule_expression_parses() -> None:
             exprs += [rule["expr"] for rule in group["rules"]]
     assert exprs
     for expr in exprs:
-        parse(expr)
+        parse(without_templates(expr))
 
 
 def unsourced(modules: dict[str, Module]) -> list[str]:
@@ -362,3 +377,32 @@ def test_threshold_rows_hold_only_the_reviewed_fields() -> None:
         assert set(row) - {"why"} == {"when", "healthy", "failing"}, name
         assert isinstance(row["healthy"], int | float), name
         assert isinstance(row["failing"], int | float), name
+
+
+def numbers_matched_by_label(expr: str) -> list[str]:
+    items = tokens(expr)
+    found = []
+    for index, (_, text) in enumerate(items):
+        if text not in ("on", "ignoring"):
+            continue
+        operator_at = index - 2 if items[index - 1][1] == "bool" else index - 1
+        closed = next(at for at in range(index, len(items)) if items[at][1] == ")")
+        sides = (items[operator_at - 1], items[min(closed + 1, len(items) - 1)])
+        found += [side[1] for side in sides if NUMBER.fullmatch(side[1])]
+    return found
+
+
+def test_the_lint_sees_a_number_on_either_side_of_a_label_match() -> None:
+    assert numbers_matched_by_label("a > bool 3 * on (x) b") == ["3"]
+    assert numbers_matched_by_label("a > bool on (x) 0.5") == ["0.5"]
+    assert numbers_matched_by_label("a * ignoring (x, y) 2") == ["2"]
+    assert numbers_matched_by_label("a > bool on (x) (3 * b) and a > on (x) c") == []
+
+
+def test_no_expression_matches_a_number_by_labels_because_a_number_has_none(
+    modules: dict[str, Module],
+) -> None:
+    found = [alert["expr"] for _, alert in builtin_alerts(modules)]
+    found += [expr for _, _, board in boards() for _, expr in exprs(board)]
+    assert len(found) > 200
+    assert [expr for expr in found if numbers_matched_by_label(expr)] == []

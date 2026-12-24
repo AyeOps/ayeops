@@ -981,7 +981,9 @@ def test_the_agent_gets_the_mapped_images_the_manual_entries_and_the_rest_as_unm
     assert {c["name"] for c in components} | set(unmapped) == images | {"acme web app"}
     python = pinned("eol", "python")
     assert {"name": python, "product": "python", "cycle": "3.13"} in components
-    assert {"name": python, "product": "alpine-linux", "cycle": "3.23"} in components
+    alpine = python.partition("-alpine")[2]
+    assert alpine.startswith("3.")
+    assert {"name": python, "product": "alpine-linux", "cycle": alpine} in components
     assert {"name": "acme web app", "product": "django", "cycle": "5.2"} in components
     assert pinned("node", "prom/node-exporter") in unmapped
     assert not {c["name"] for c in components} & set(unmapped)

@@ -17,7 +17,7 @@ services:
       retries: 3
       start_period: 30s
   offsite:
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     command: ["python", "-I", "/app/offsite_agent.py"]
     init: true
     read_only: true
@@ -25,7 +25,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
-      AYE_OFFSITE_SOURCE: {{ settings.source | tojson }}
+      AYE_OFFSITE_SOURCES: {{ offsite.sources | tojson }}
       AYE_OFFSITE_HOST: {{ host.name | tojson }}
       AYE_OFFSITE_SCHEDULE: {{ settings.schedule | tojson }}
       AYE_OFFSITE_TIMEZONE: {{ settings.timezone | tojson }}
@@ -36,7 +36,6 @@ services:
       AYE_OFFSITE_RESTORE_TEST_DAYS: {{ settings.restore_test_days | string | tojson }}
       AYE_OFFSITE_SETTLE_MINUTES: {{ settings.settle_minutes | string | tojson }}
       AYE_OFFSITE_RETRY_MINUTES: {{ settings.retry_minutes | string | tojson }}
-      AYE_OFFSITE_VERIFY: {{ settings.verify | tojson }}
       AYE_OFFSITE_MAX_AGE_SECONDS: {{ offsite.max_age | string | tojson }}
 {% if offsite.quota_bytes %}
       AYE_OFFSITE_QUOTA_BYTES: {{ offsite.quota_bytes | string | tojson }}
@@ -68,7 +67,9 @@ services:
       - "offsite-state:/state"
       - "offsite-cache:/cache"
       - {{ (textfile ~ ":/textfile") | tojson }}
-      - {{ (offsite.source_dir ~ ":" ~ offsite.source_dir ~ ":ro") | tojson }}
+{% for directory in offsite.source_dirs %}
+      - {{ (directory ~ ":" ~ directory ~ ":ro") | tojson }}
+{% endfor %}
     depends_on:
       offsite-restic:
         condition: service_healthy

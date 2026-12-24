@@ -12,6 +12,7 @@ import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,17 @@ Writer = Callable[[Path, str], None]
 
 class GrafanaError(Exception):
     pass
+
+
+READ_ERRORS = (
+    GrafanaError,
+    OSError,
+    HTTPException,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+)
 
 
 @dataclass(frozen=True)
@@ -339,7 +351,7 @@ class Reconciler:
         now = self.clock()
         try:
             verdicts, problems, rotated = self.check()
-        except (GrafanaError, OSError, ValueError, KeyError, TypeError) as error:
+        except READ_ERRORS as error:
             verdicts, problems, rotated = {}, str(error) or type(error).__name__, False
         ok = bool(verdicts) and all(verdicts.values()) and not problems
         report = Report(ok, verdicts, problems, now)
@@ -367,7 +379,7 @@ class Reconciler:
             answer = self.grafana.admin("GET", RECEIVERS, self.admin)
             found: list[tuple[float, bool]] | None = attempts(answer, self.delivery.receiver)
             problem = ""
-        except (GrafanaError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        except READ_ERRORS as error:
             found, problem = None, str(error) or type(error).__name__
         latest = delivered(record, found or [])
         if latest != record or not self.delivery.path.exists():
@@ -387,7 +399,7 @@ class Reconciler:
         try:
             unmanaged: int | None = count_unmanaged(self.grafana, self.admin)
             problem = ""
-        except (GrafanaError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        except READ_ERRORS as error:
             unmanaged, problem = None, str(error) or type(error).__name__
         with self.lock:
             previous = self.state.dashboards_error
@@ -485,13 +497,20 @@ def delivery_from(environ: Mapping[str, str]) -> Delivery | None:
     return Delivery(receiver, max_age, path)
 
 
+def refresh_once(reconciler: Reconciler) -> None:
+    try:
+        reconciler.refresh()
+    except Exception as error:
+        log(f"round failed: {error!r}")
+
+
 def main(environ: Mapping[str, str] = os.environ) -> None:
     reconciler = from_env(environ)
     interval = float(environ.get("AYE_GRAFANA_READER_INTERVAL", str(LOOP_SECONDS)))
 
     def refresh_forever() -> None:
         while True:
-            reconciler.refresh()
+            refresh_once(reconciler)
             time.sleep(interval)
 
     threading.Thread(target=refresh_forever, daemon=True).start()

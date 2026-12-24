@@ -14,11 +14,7 @@ export function isLocale(value: string | null | undefined): value is string {
   return typeof value === "string" && Object.hasOwn(LOCALES, value);
 }
 
-export function pickLocale(
-  requested: string | null,
-  acceptLanguage: string | null,
-  fallback: string,
-): string {
+export function askedLocale(requested: string | null, acceptLanguage: string | null): string | null {
   if (isLocale(requested)) {
     return requested;
   }
@@ -36,7 +32,15 @@ export function pickLocale(
       return entry.base;
     }
   }
-  return isLocale(fallback) ? fallback : DEFAULT_LOCALE;
+  return null;
+}
+
+export function pickLocale(
+  requested: string | null,
+  acceptLanguage: string | null,
+  fallback: string,
+): string {
+  return askedLocale(requested, acceptLanguage) ?? (isLocale(fallback) ? fallback : DEFAULT_LOCALE);
 }
 
 export function translate(

@@ -22,7 +22,7 @@ more per sample than it will later.
    high-cardinality exporter from more hosts.
 2. Lower the ingest: drop what nobody reads with `drop` of the metrics module
    ([metrics-store-budget](metrics-store-budget.md#what-to-do) shows how to find it), scrape
-   less often (`scrape_interval`), or remove scrape targets.
+   less often (`scrape_interval`, up to `2m`), or remove scrape targets.
 3. Or make room: a shorter `retention`, more disk under the store's volume, or a larger
    `budget.disk` when the disk has it. A shorter `retention` frees space as VictoriaMetrics
    deletes what falls outside it: parts during background merges, whole monthly partitions on

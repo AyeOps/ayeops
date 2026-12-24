@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -367,6 +368,96 @@ def test_volumes_are_pruned_only_when_enabled() -> None:
     assert api.calls[-2][:2] == ("POST", "/volumes/prune")
     assert api.calls[-2][2] == {}
     assert (report.bytes["volumes"], report.counts["volumes"]) == (7, 1)
+
+
+def engine_with_named_volumes(version: str) -> FakeApi:
+    api = docker(version=version)
+    if not version:
+        api.responses["GET /version"] = {}
+    return api
+
+
+@pytest.mark.parametrize(("version", "named"), [("1.41", "1.41"), ("1.9", "1.9"), ("", "1.24")])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_an_engine_whose_volume_prune_deletes_named_volumes_is_never_asked_for_one(
+    version: str, named: str, dry_run: bool
+) -> None:
+    api = engine_with_named_volumes(version)
+    chosen = settings(volumes=True, dry_run=dry_run)
+    report = runner.run_once(api, chosen, clock(NOW, NOW + 3))
+    assert not [path for _, path, _ in api.calls if path == "/volumes/prune"]
+    assert "volumes" not in report.counts and "volumes" not in report.bytes
+    assert {"containers", "images", "build_cache"} == set(report.bytes)
+    assert report.after == runner.Snapshot(images=3, build_cache=30 * GIB, disk_used=None)
+    assert report.volumes_refused is True
+    assert report.success is False
+    assert report.error == (
+        f"volumes not pruned: a volume prune of Docker API {named} deletes named volumes too, "
+        "volumes: true needs Docker Engine 23 (API 1.42)"
+    )
+    text = runner.render_metrics(report, chosen, NOW - 9)
+    assert "ayeops_hygiene_volume_prune_refused 1\n" in text
+    assert "ayeops_hygiene_last_run_success 0\n" in text
+
+
+def test_an_engine_from_api_1_42_prunes_anonymous_volumes_and_refuses_nothing() -> None:
+    api = docker(version="1.42")
+    report = runner.run_once(api, settings(volumes=True), clock(NOW, NOW))
+    assert ("POST", "/volumes/prune", {}) in api.calls
+    assert (report.success, report.error, report.volumes_refused) == (True, "", False)
+    text = runner.render_metrics(report, settings(volumes=True), NOW)
+    assert "ayeops_hygiene_volume_prune_refused 0\n" in text
+
+
+def test_an_old_engine_without_volumes_on_runs_as_before() -> None:
+    report = runner.run_once(docker(version="1.41"), settings(), clock(NOW, NOW))
+    assert (report.success, report.error, report.volumes_refused) == (True, "", False)
+    assert runner.Report(started=1, dry_run=False, finished=1).volumes_refused is False
+
+
+def test_the_log_line_names_a_refused_volume_prune(capsys: pytest.CaptureFixture[str]) -> None:
+    for version, refused in (("1.41", True), ("1.42", False)):
+        api = docker(version=version)
+        runner.log(runner.run_once(api, settings(volumes=True), clock(NOW, NOW)))
+        assert json.loads(capsys.readouterr().out)["volumes_refused"] is refused
+
+
+def test_a_dry_run_counts_the_volumes_of_the_containers_it_would_prune() -> None:
+    api = docker()
+    api.responses["GET /containers/json"][1]["Mounts"] = [{"Type": "volume", "Name": "db"}]
+    api.responses["GET /containers/json"][2]["Mounts"] = [{"Type": "volume", "Name": "fresh"}]
+    anonymous = {"com.docker.volume.anonymous": ""}
+    api.responses["GET /system/df"]["Volumes"] = [
+        {"Name": "db", "Labels": anonymous, "UsageData": {"RefCount": 1, "Size": 50}},
+        {"Name": "fresh", "Labels": anonymous, "UsageData": {"RefCount": 1, "Size": 900}},
+    ]
+    report = runner.run_once(api, settings(dry_run=True, volumes=True), clock(NOW, NOW))
+    assert (report.counts["volumes"], report.bytes["volumes"]) == (1, 50)
+
+
+def test_a_volume_goes_only_when_every_container_that_mounts_it_goes() -> None:
+    def volume(name: str, refs: int, labels: Any = None) -> dict[str, Any]:
+        chosen = {"com.docker.volume.anonymous": ""} if labels is None else labels
+        return {"Name": name, "Labels": chosen, "UsageData": {"RefCount": refs}}
+
+    pruned = [
+        {"Mounts": [{"Name": "one"}, {"Name": "one"}, {"Name": "shared"}, {"Type": "bind"}]},
+        {"Mounts": [{"Name": "two"}, {"Name": "named"}]},
+        {"Mounts": [{"Name": "two"}]},
+        {"Mounts": None},
+        {},
+    ]
+    volumes = [
+        volume("one", 1),
+        volume("two", 2),
+        volume("shared", 2),
+        volume("named", 1, {}),
+        volume("idle", 0),
+        volume("unknown", -1),
+    ]
+    found = runner.removable_volumes(volumes, pruned)
+    assert [v["Name"] for v in found] == ["one", "two", "idle"]
+    assert runner.mounted_volumes(pruned[0]) == {"one", "shared"}
 
 
 def test_an_old_daemon_gets_keep_storage() -> None:
@@ -961,7 +1052,34 @@ def test_log_prints_one_sorted_json_line(capsys: pytest.CaptureFixture[str]) -> 
         "journal_bytes": 9,
         "seconds": 2.3,
         "success": True,
+        "volumes_refused": False,
     }
+
+
+def test_log_names_the_state_after_a_run_apart_from_the_one_before(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    after = runner.Snapshot(images=1, build_cache=2, disk_used=None)
+    runner.log(runner.Report(started=1.0, dry_run=False, finished=2.0, after=after))
+    line = json.loads(capsys.readouterr().out)
+    assert line["before"] is None
+    assert line["after"] == {"build_cache": 2, "disk_used": None, "images": 1}
+
+
+def test_log_flushes_its_line_so_the_container_log_shows_a_run_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    flushed: list[str] = []
+
+    class Stream(io.StringIO):
+        def flush(self) -> None:
+            flushed.append(self.getvalue())
+
+    stream = Stream()
+    monkeypatch.setattr(sys, "stdout", stream)
+    runner.log(runner.Report(started=1.0, dry_run=False, finished=2.0))
+    assert flushed == [stream.getvalue()]
+    assert flushed[0].endswith("}\n")
 
 
 def test_log_seconds_round_to_tenths(capsys: pytest.CaptureFixture[str]) -> None:

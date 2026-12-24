@@ -176,6 +176,9 @@ all:
     service_loki:
       hosts:
         central: {}
+    service_loki_auth:
+      hosts:
+        central: {}
     service_mcp:
       hosts:
         central: {}

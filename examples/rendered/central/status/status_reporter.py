@@ -66,12 +66,19 @@ class Config:
 
 
 @dataclass(frozen=True)
+class Notices:
+    state: str
+    error: str = ""
+
+
+@dataclass(frozen=True)
 class Outcome:
     ok: bool
     reason: str = ""
     status: int = 0
     attempts: int = 0
     detail: str = ""
+    notices: Notices | None = None
 
 
 def parse_duration(text: str) -> int:
@@ -238,6 +245,14 @@ def shorten(text: str) -> str:
     return flat if len(flat) <= DETAIL_LIMIT else flat[: DETAIL_LIMIT - 1] + "…"
 
 
+def read_notices(answer: bytes) -> Notices | None:
+    try:
+        notices = json.loads(answer)["notices"]
+        return Notices(str(notices["state"]), shorten(notices.get("error") or ""))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def failure_detail(error: BaseException) -> str:
     if isinstance(error, urllib.error.URLError) and not isinstance(error, urllib.error.HTTPError):
         return shorten(f"{type(error).__name__}: {error.reason}")
@@ -301,6 +316,7 @@ class Reporter:
         self.decided: tuple[tuple[str, str], ...] = ()
         self.query_ok: int | None = None
         self.push_ok: int | None = None
+        self.notices: Notices | None = None
         self.last_push = clock()
         self.last_round = clock()
         self.pushes = 0
@@ -366,7 +382,7 @@ class Reporter:
                 outcome = Outcome(False, "transient", 0, attempt, failure_detail(error))
             else:
                 if 200 <= status < 300:
-                    return Outcome(True, "", status, attempt)
+                    return Outcome(True, "", status, attempt, notices=read_notices(answer))
                 detail = shorten(answer.decode("utf-8", "replace"))
                 if not transient(status):
                     return Outcome(False, "refused", status, attempt, detail)
@@ -391,6 +407,7 @@ class Reporter:
         if outcome.ok:
             if self.push_ok == 0:
                 log_json({"event": "push_ok", "attempts": outcome.attempts})
+            self.log_notices(outcome.notices)
         else:
             log_json(
                 {
@@ -407,10 +424,15 @@ class Reporter:
             if outcome.ok:
                 self.pushes += 1
                 self.last_push = now
+                self.notices = outcome.notices
             else:
                 self.failures[outcome.reason] = self.failures.get(outcome.reason, 0) + 1
             self.last_round = now
         return outcome
+
+    def log_notices(self, notices: Notices | None) -> None:
+        if notices is not None and notices != self.notices:
+            log_json({"event": "notices", "state": notices.state, "error": notices.error})
 
     def samples(self) -> list[Sample]:
         with self.lock:
@@ -425,6 +447,9 @@ class Reporter:
                 samples.append(("ayeops_status_push_success", (), self.push_ok))
             if self.query_ok is not None:
                 samples.append(("ayeops_status_query_success", (), self.query_ok))
+            if self.notices is not None:
+                delivered = int(self.notices.state == "ok")
+                samples.append(("ayeops_status_notices_ok", (), delivered))
             for ident, state in self.decided:
                 pair = labels(component=ident, state=state)
                 samples.append(("ayeops_status_component", pair, 1))

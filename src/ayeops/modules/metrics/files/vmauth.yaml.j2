@@ -1,9 +1,11 @@
 users:
-  - name: agents
-    bearer_token: "%{AYE_METRICS_INGEST_TOKEN}"
+{% for agent in metrics_ingest %}
+  - name: {{ ("agent-" ~ agent.host) | tojson }}
+    bearer_token: {{ ("%{" ~ agent.env ~ "}") | tojson }}
     url_map:
       - src_paths: ["/api/v1/write"]
-        url_prefix: "http://victoriametrics:8428"
+        url_prefix: {{ agent.url | tojson }}
+{% endfor %}
   - name: reports
     bearer_token: "%{AYE_METRICS_REPORT_TOKEN}"
     url_map:

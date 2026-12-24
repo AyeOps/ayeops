@@ -7,13 +7,41 @@ services:
     volumes:
       - "./logs/loki.yaml:/etc/loki/loki.yaml:ro"
       - "loki-data:/loki"
+{% if not settings.ingest_auth %}
     ports: [3100]
+{% endif %}
     healthcheck:
       test: ["CMD", "/usr/bin/loki", "-health", "-health.url=http://127.0.0.1:3100/ready"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 60s
+{% if settings.ingest_auth %}
+  loki-auth:
+    image: victoriametrics/vmauth:v1.157.0@sha256:f2691155bd12c39153ec26439e5d1b145f3bedc326d6b4c72965b06220f1c092
+    command:
+      - "-auth.config=/etc/vmauth/auth.yaml"
+      - "-httpListenAddr=:3100"
+      - "-httpInternalListenAddr=:8426"
+      - "-pprofAuthKey=file:///proc/sys/kernel/random/uuid"
+    environment:
+      AYE_LOGS_INGEST_TOKEN: "${AYE_LOGS_INGEST_TOKEN:?set AYE_LOGS_INGEST_TOKEN}"
+      AYE_LOGS_QUERY_TOKEN: "${AYE_LOGS_QUERY_TOKEN:?set AYE_LOGS_QUERY_TOKEN}"
+    volumes:
+      - "./logs/loki-auth.yaml:/etc/vmauth/auth.yaml:ro"
+    ports: [3100]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      loki:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8426/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+{% endif %}
 {% endif %}
   alloy:
     image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
@@ -23,6 +51,10 @@ services:
       - "--storage.path=/var/lib/alloy/data"
       - "--disable-reporting"
       - "/etc/alloy/config.alloy"
+{% if logs.push_token_env %}
+    environment:
+      {{ logs.push_token_env }}: "${ {{- logs.push_token_env }}:?set {{ logs.push_token_env }}}"
+{% endif %}
     volumes:
       - "./logs/config.alloy:/etc/alloy/config.alloy:ro"
       - "alloy-data:/var/lib/alloy/data"

@@ -9,6 +9,7 @@ defaults:
   remote_write: null
   mirror: null
   ingest_auth: false
+  ingest_hosts: []
   without_auth: null
   networks: []
   expose: []
@@ -95,6 +96,12 @@ settings_schema:
               pattern: "^[A-Z][A-Z0-9_]*$"
     ingest_auth:
       type: boolean
+    ingest_hosts:
+      type: array
+      uniqueItems: true
+      items:
+        type: string
+        pattern: "^[a-z][a-z0-9-]{0,39}$"
     without_auth:
       oneOf:
         - type: ["string", "null"]
@@ -189,7 +196,7 @@ services:
     status:
       internal: collection pipeline, failures surface as target-down, host-down and the metrics-shipping alerts
   vmauth:
-    description: With ingest_auth on, answers the store's port 8428 on the network in front of VictoriaMetrics; writes need the bearer token of their role (agents write remote_write, reports import Prometheus text), queries and health pass without one, deletes, snapshots and admin calls do not pass.
+    description: With ingest_auth on, answers the store's port 8428 on the network in front of VictoriaMetrics; writes need a bearer token (each agent host its own, which forces the host label of its samples; reports import Prometheus text), queries and health pass without one, deletes, snapshots and admin calls do not pass.
     memory: 128m
     cpus: 0.5
     metrics: [vmauth_user_requests_total, vmauth_unauthorized_user_requests_total, vmauth_http_request_errors_total]
@@ -292,21 +299,26 @@ backup_jobs:
     timezone: UTC
     grace: 2h
 generated:
-  - env: [AYE_METRICS_INGEST_TOKEN, AYE_METRICS_REPORT_TOKEN]
+  - env: [AYE_METRICS_REPORT_TOKEN]
     when: "settings.ingest_auth and settings.role == 'server'"
+    format: hex
+    bytes: 32
+  - env: ["{{ item.env }}"]
+    each: metrics_ingest
     format: hex
     bytes: 32
   - env: [AYE_METRICS_WRITE_TOKEN]
     when: "settings.remote_write.host in manifest.hosts and manifest.host_modules(settings.remote_write.host).metrics.ingest_auth"
     format: copy
-    from: "AYE_METRICS_INGEST_TOKEN on {{ settings.remote_write.host }}"
+    from: "{{ metrics_ingest_env }} on {{ settings.remote_write.host }}"
   - env: [AYE_METRICS_MIRROR_TOKEN]
     when: "settings.mirror.host in manifest.hosts and manifest.host_modules(settings.mirror.host).metrics.ingest_auth"
     format: copy
-    from: "AYE_METRICS_INGEST_TOKEN on {{ settings.mirror.host }}"
+    from: "{{ metrics_ingest_env }} on {{ settings.mirror.host }}"
 files:
-  - src: files/vmauth.yaml
+  - src: files/vmauth.yaml.j2
     dest: metrics/vmauth.yaml
+    template: true
     when: ingest_auth
   - src: files/backup.sh
     dest: metrics/backup.sh

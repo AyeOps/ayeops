@@ -8,6 +8,7 @@ services:
       - {{ ("-evaluationInterval=" ~ settings.evaluation_interval) | tojson }}
       - "-notifier.blackhole"
       - "-httpListenAddr=:8880"
+      - "-pprofAuthKey=file:///proc/sys/kernel/random/uuid"
     volumes:
       - "./delivery/rules.yml:/etc/vmalert/rules.yml:ro"
     ports: [8880]

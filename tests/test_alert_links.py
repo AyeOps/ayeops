@@ -314,8 +314,9 @@ def test_the_example_with_valid_explicit_dashboards_passes_the_check(data: dict[
 def test_telegram_message_links_the_panel_else_the_dashboard_in_the_grafana_language() -> None:
     uk = telegram_template("uk")
     assert (
-        '{{ if .PanelURL }} · <a href="{{ .PanelURL }}">дашборд</a>'
-        '{{ else if .DashboardURL }} · <a href="{{ .DashboardURL }}">дашборд</a>{{ end }}'
+        '{{ if .PanelURL }} · <a href="{{ template "aye.escape" .PanelURL }}">дашборд</a>'
+        "{{ else if .DashboardURL }}"
+        ' · <a href="{{ template "aye.escape" .DashboardURL }}">дашборд</a>{{ end }}'
     ) in uk
     assert ">dashboard</a>" in telegram_template("en")
     assert ">dashboard</a>" in telegram_template("pl")

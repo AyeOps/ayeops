@@ -25,7 +25,13 @@ from ayeops.hostinit import (
     sudoers,
 )
 from ayeops.registry import load_modules
-from tests.conftest import EXAMPLE, example_data, manifest_from, render_once
+from tests.conftest import (
+    EXAMPLE,
+    example_data,
+    manifest_from,
+    missing_host_tools,
+    render_once,
+)
 
 TOOLS = all(shutil.which(tool) for tool in ("sh", "tar", "cmp", "grep", "awk", "find"))
 needs_shell = pytest.mark.skipif(not TOOLS, reason="needs sh, tar, cmp, grep, awk and find")
@@ -273,6 +279,7 @@ def test_the_script_embeds_the_packaged_helper_scripts_byte_for_byte() -> None:
     assert f"<<'AYE_HOST_INIT_EOF'\n{hostside('aye-host.sh')}AYE_HOST_INIT_EOF\n" in script
     assert f"<<'AYE_HOST_INIT_EOF'\n{hostside('pull.sh')}AYE_HOST_INIT_EOF\n" in script
     assert f"<<'AYE_HOST_INIT_EOF'\n{hostside('swap.sh')}AYE_HOST_INIT_EOF\n" in script
+    assert f"<<'AYE_HOST_INIT_EOF'\n{hostside('up.sh')}AYE_HOST_INIT_EOF\n" in script
     assert f"<<'AYE_HOST_INIT_EOF'\n{hostside('diff.sh')}AYE_HOST_INIT_EOF\n" in script
     assert f"<<'AYE_HOST_INIT_EOF'\n{hostside('timers.sh')}AYE_HOST_INIT_EOF\n" in script
     assert 'install_file "$LIB/timers.sh" "$LIB/timers.sh.aye-new" 0:0 0644' in script
@@ -280,6 +287,7 @@ def test_the_script_embeds_the_packaged_helper_scripts_byte_for_byte() -> None:
     assert 'install_file "$LIB/record.sh" "$LIB/record.sh.aye-new" 0:0 0644' in script
     assert f"<<'AYE_HOST_INIT_EOF'\n{hostside('login.sh')}AYE_HOST_INIT_EOF\n" in script
     assert 'install_file "$LIB/login.sh" "$LIB/login.sh.aye-new" 0:0 0644' in script
+    assert "\nfor tool in setsid flock; do\n" in script
     assert script.splitlines()[-1] == (
         "say 'deploy with: aye deploy acme.yaml --host central --ssh aye@10.8.0.1 --helper'"
     )
@@ -318,6 +326,9 @@ def test_the_script_sets_up_the_host_under_a_fake_root_and_is_idempotent(tmp_pat
     assert owner(state, root / "usr/local/libexec/ayeops/pull.sh") == "0:0 644"
     assert (root / "usr/local/libexec/ayeops/swap.sh").read_text("utf-8") == hostside("swap.sh")
     assert (root / "usr/local/libexec/ayeops/diff.sh").read_text("utf-8") == hostside("diff.sh")
+    starter = root / "usr/local/libexec/ayeops/up.sh"
+    assert starter.read_text("utf-8") == hostside("up.sh")
+    assert owner(state, starter) == "0:0 644"
     timers = root / "usr/local/libexec/ayeops/timers.sh"
     assert timers.read_text("utf-8") == hostside("timers.sh")
     assert owner(state, timers) == "0:0 644"
@@ -431,6 +442,11 @@ def patched_helper(tmp_path: Path, bin_dir: Path) -> tuple[Path, Path]:
     helper.write_text(text, encoding="utf-8", newline="\n")
     (lib / "pull.sh").write_text(hostside("pull.sh"), encoding="utf-8", newline="\n")
     (lib / "swap.sh").write_text(hostside("swap.sh"), encoding="utf-8", newline="\n")
+    (lib / "up.sh").write_text(hostside("up.sh"), encoding="utf-8", newline="\n")
+    for tool, body in missing_host_tools().items():
+        fake = bin_dir / tool
+        fake.write_text(f"#!/bin/sh\n{body}", encoding="utf-8", newline="\n")
+        fake.chmod(0o755)
     (lib / "diff.sh").write_text(hostside("diff.sh"), encoding="utf-8", newline="\n")
     (lib / "record.sh").write_text(hostside("record.sh"), encoding="utf-8", newline="\n")
     units = tmp_path / "units"
@@ -525,7 +541,8 @@ def test_the_helper_runs_its_steps_inside_its_directory(tmp_path: Path) -> None:
     assert swapped.stdout == b"changed compose.yaml\n"
     assert (base / "central/compose.yaml").read_text("utf-8") == "c\n"
     (state / "ps.json").write_text("[]", encoding="utf-8")
-    assert helper_run(helper, env, target, "up").returncode == 0
+    up = helper_run(helper, env, target, "up")
+    assert (up.returncode, up.stdout) == (0, b"detached\n"), up.stderr
     assert helper_run(helper, env, target, "ps").stdout == b"[]"
     calls = (state / "calls").read_text("utf-8").splitlines()
     assert [call.split(" in ")[0] for call in calls] == [

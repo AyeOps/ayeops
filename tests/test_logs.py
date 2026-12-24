@@ -1,15 +1,37 @@
 from __future__ import annotations
 
+import re
+from datetime import date
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
-from ayeops.logs import compose_project
+from ayeops.logs import (
+    authenticated,
+    compose_project,
+    logs_auth_warnings,
+    loki_server,
+    open_logs,
+    push_token_env,
+    token_server,
+)
 from ayeops.manifest import Manifest
+from ayeops.permissions import host_generated
 from ayeops.registry import Module
 from ayeops.render import host_compose
-from tests.conftest import manifest_from, render_once, rules_hit
+from tests.conftest import (
+    check_once,
+    manifest_from,
+    pinned,
+    render_once,
+    rules_hit,
+    tag_of,
+    warnings_hit,
+)
+
+WAIVED = "the log store listens on a lab switch only"
 
 
 def compose_of(data: dict[str, Any], host: str, modules: dict[str, Module]) -> dict[str, Any]:
@@ -23,6 +45,19 @@ def tree_of(data: dict[str, Any], modules: dict[str, Module]) -> dict[str, str]:
 def edge_logs(data: dict[str, Any]) -> dict[str, Any]:
     settings: dict[str, Any] = data["hosts"]["edge"]["modules"]["logs"]
     return settings
+
+
+def central_logs(data: dict[str, Any]) -> dict[str, Any]:
+    settings: dict[str, Any] = data["hosts"]["central"]["modules"]["logs"]
+    return settings
+
+
+def logs_on_edge(data: dict[str, Any]) -> None:
+    data["hosts"]["central"]["modules"]["logs"] = {"role": "agent", "push": {"host": "edge"}}
+    data["hosts"]["edge"]["address"] = "10.8.0.2"
+    data["hosts"]["edge"]["public_bind"] = "10.8.0.2"
+    edge_logs(data).clear()
+    edge_logs(data).update(expose=[3100], ingest_auth=True)
 
 
 def test_server_runs_loki_and_alloy_and_agent_runs_only_alloy(
@@ -40,16 +75,21 @@ def test_server_runs_loki_and_alloy_and_agent_runs_only_alloy(
 def test_loki_listens_on_the_private_address_and_alloy_on_localhost(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
+    central_logs(data)["ingest_auth"] = False
     central = compose_of(data, "central", modules)["services"]
     assert central["loki"]["ports"] == ["10.8.0.1:3100:3100"]
+    assert "loki-auth" not in central
     assert central["alloy"]["ports"] == ["127.0.0.1:12345:12345"]
 
 
 def test_loki_without_expose_stays_on_localhost(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
-    data["hosts"]["central"]["modules"]["logs"]["expose"] = []
+    central_logs(data)["expose"] = []
     data["hosts"]["edge"]["modules"]["logs"]["push"] = {"url": "https://logs.example/push"}
+    central = compose_of(data, "central", modules)["services"]
+    assert central["loki-auth"]["ports"] == ["127.0.0.1:3100:3100"]
+    central_logs(data)["ingest_auth"] = False
     central = compose_of(data, "central", modules)["services"]
     assert central["loki"]["ports"] == ["127.0.0.1:3100:3100"]
 
@@ -168,7 +208,7 @@ def test_vmagent_scrapes_loki_on_the_server_and_alloy_everywhere(
         }
         for host in ("central", "edge")
     }
-    assert {"loki", "alloy"} <= jobs["central"]
+    assert {"loki", "loki-auth", "alloy"} <= jobs["central"]
     assert "alloy" in jobs["edge"]
     assert "loki" not in jobs["edge"]
 
@@ -195,15 +235,283 @@ def test_grafana_gets_a_loki_datasource_next_to_loki(
 def test_grafana_reaches_loki_on_another_host_by_its_address(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
-    data["hosts"]["central"]["modules"]["logs"] = {"role": "agent", "push": {"host": "edge"}}
-    data["hosts"]["edge"]["address"] = "10.8.0.2"
-    data["hosts"]["edge"]["public_bind"] = "10.8.0.2"
-    edge_logs(data).clear()
-    edge_logs(data)["expose"] = [3100]
+    logs_on_edge(data)
+    edge_logs(data)["ingest_auth"] = False
     tree = tree_of(data, modules)
     source = yaml.safe_load(tree["central/grafana/provisioning/datasources/loki.yaml"])
     assert source["datasources"][0]["url"] == "http://10.8.0.2:3100"
+    assert source["datasources"][0]["jsonData"] == {"maxLines": 1000}
+    assert "secureJsonData" not in source["datasources"][0]
+    assert "AYE_LOGS_" not in tree["central/.env.example"]
     assert rules_hit(data) == set()
+
+
+def test_a_remote_reader_sends_the_query_token_of_the_log_server(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    logs_on_edge(data)
+    manifest = manifest_from(data)
+    assert (loki_server(manifest, "central"), token_server(manifest, "central")) == ("edge", "edge")
+    assert (loki_server(manifest, "edge"), token_server(manifest, "edge")) == ("edge", "")
+    tree = tree_of(data, modules)
+    (source,) = yaml.safe_load(tree["central/grafana/provisioning/datasources/loki.yaml"])[
+        "datasources"
+    ]
+    assert source["jsonData"] == {"maxLines": 1000, "httpHeaderName1": "Authorization"}
+    assert source["secureJsonData"] == {"httpHeaderValue1": "Bearer ${AYE_LOGS_READ_TOKEN}"}
+    read = "${AYE_LOGS_READ_TOKEN:?set AYE_LOGS_READ_TOKEN}"
+    services = compose_of(data, "central", modules)["services"]
+    assert services["grafana"]["environment"]["AYE_LOGS_READ_TOKEN"] == read
+    assert services["autopilot"]["environment"]["AYE_AUTOPILOT_LOKI_TOKEN"] == read
+    copies = {
+        item.env: (item.format, item.source)
+        for item in host_generated(manifest, modules, "central")
+        if item.env.startswith("AYE_LOGS_")
+    }
+    assert copies == {
+        "AYE_LOGS_READ_TOKEN": ("copy", "AYE_LOGS_QUERY_TOKEN on edge"),
+        "AYE_LOGS_WRITE_TOKEN": ("copy", "AYE_LOGS_INGEST_TOKEN on edge"),
+    }
+    assert rules_hit(data) == set()
+
+
+def test_a_reader_next_to_loki_needs_no_token(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    services = compose_of(data, "central", modules)["services"]
+    assert "AYE_LOGS_READ_TOKEN" not in services["grafana"]["environment"]
+    assert "AYE_AUTOPILOT_LOKI_TOKEN" not in services["autopilot"]["environment"]
+    assert services["autopilot"]["environment"]["AYE_AUTOPILOT_LOKI_URL"] == "http://loki:3100"
+
+
+def test_no_log_server_needs_no_token(data: dict[str, Any]) -> None:
+    del data["hosts"]["central"]["modules"]["logs"]
+    del data["hosts"]["edge"]["modules"]["logs"]
+    manifest = manifest_from(data)
+    assert (loki_server(manifest, "central"), token_server(manifest, "central")) == (None, "")
+
+
+def test_vmauth_answers_the_loki_port_and_loki_publishes_nothing(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    central = compose_of(data, "central", modules)["services"]
+    assert "ports" not in central["loki"]
+    door = central["loki-auth"]
+    assert tag_of(door["image"]) == pinned("logs", "victoriametrics/vmauth")
+    assert door["image"] == central["vmauth"]["image"]
+    assert door["command"] == [
+        "-auth.config=/etc/vmauth/auth.yaml",
+        "-httpListenAddr=:3100",
+        "-httpInternalListenAddr=:8426",
+        "-pprofAuthKey=file:///proc/sys/kernel/random/uuid",
+    ]
+    assert door["environment"] == {
+        "AYE_LOGS_INGEST_TOKEN": "${AYE_LOGS_INGEST_TOKEN:?set AYE_LOGS_INGEST_TOKEN}",
+        "AYE_LOGS_QUERY_TOKEN": "${AYE_LOGS_QUERY_TOKEN:?set AYE_LOGS_QUERY_TOKEN}",
+    }
+    assert door["ports"] == ["10.8.0.1:3100:3100"]
+    assert door["volumes"] == ["./logs/loki-auth.yaml:/etc/vmauth/auth.yaml:ro"]
+    assert (door["read_only"], door["cap_drop"]) == (True, ["ALL"])
+    assert door["depends_on"] == {"loki": {"condition": "service_healthy"}}
+    assert door["healthcheck"]["test"][-1] == "http://127.0.0.1:8426/health"
+
+
+def routes_of(user: dict[str, Any]) -> list[str]:
+    assert {entry["url_prefix"] for entry in user["url_map"]} == {"http://loki:3100"}
+    return [path for entry in user["url_map"] for path in entry["src_paths"]]
+
+
+def reaches(user: dict[str, Any], path: str) -> bool:
+    return any(re.fullmatch(pattern, path) for pattern in routes_of(user))
+
+
+def test_each_log_token_opens_its_own_paths_and_nothing_deletes_or_stops_loki(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    config = yaml.safe_load(tree_of(data, modules)["central/logs/loki-auth.yaml"])
+    agents, readers = config["users"]
+    assert (agents["name"], agents["bearer_token"]) == ("agents", "%{AYE_LOGS_INGEST_TOKEN}")
+    assert (readers["name"], readers["bearer_token"]) == ("readers", "%{AYE_LOGS_QUERY_TOKEN}")
+    assert routes_of(agents) == ["/loki/api/v1/push"]
+    assert routes_of(config["unauthorized_user"]) == ["/ready"]
+    for path in (
+        "query",
+        "query_range",
+        "series",
+        "labels",
+        "label/host/values",
+        "index/stats",
+        "index/volume",
+        "index/volume_range",
+        "patterns",
+        "detected_labels",
+        "detected_fields",
+        "detected_field/level/values",
+        "status/buildinfo",
+    ):
+        assert reaches(readers, f"/loki/api/v1/{path}"), path
+    for path in (
+        "/loki/api/v1/push",
+        "/loki/api/v1/delete",
+        "/loki/api/v1/rules",
+        "/ingester/shutdown",
+        "/config",
+        "/metrics",
+    ):
+        assert not reaches(readers, path), path
+
+
+def test_loki_refuses_delete_requests(data: dict[str, Any], modules: dict[str, Module]) -> None:
+    for ingest_auth in (True, False):
+        central_logs(data)["ingest_auth"] = ingest_auth
+        config = yaml.safe_load(tree_of(data, modules)["central/logs/loki.yaml"])
+        assert config["limits_config"]["deletion_mode"] == "disabled"
+
+
+def test_the_server_drops_what_loki_logs_about_refused_deletes_on_every_query(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    tree = tree_of(data, modules)
+    central, edge = tree["central/logs/config.alloy"], tree["edge/logs/config.alloy"]
+    source = central.split('loki.source.docker "containers" {')[1].split("\n}\n")[0]
+    assert "forward_to       = [loki.process.containers.receiver]" in source
+    stage = central.split('loki.process "containers" {')[1].split("\n}\n")[0]
+    assert "forward_to = [loki.write.central.receiver]" in stage
+    assert 'selector = "{compose_service=\\"loki\\"}"' in stage
+    assert 'expression = "deletion is not available for this tenant"' in stage
+    assert "loki.process" not in edge
+    assert "forward_to       = [loki.write.central.receiver]" in edge
+
+
+def test_an_agent_pushes_with_the_token_of_its_log_server(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    tree = tree_of(data, modules)
+    assert 'bearer_token = sys.env("AYE_LOGS_WRITE_TOKEN")' in tree["edge/logs/config.alloy"]
+    assert "bearer_token" not in tree["central/logs/config.alloy"]
+    assert "AYE_LOGS_WRITE_TOKEN=replace-me\n" in tree["edge/.env.example"]
+    assert "AYE_LOGS_INGEST_TOKEN=replace-me\n" in tree["central/.env.example"]
+    alloy = compose_of(data, "edge", modules)["services"]["alloy"]
+    assert alloy["environment"] == {
+        "AYE_LOGS_WRITE_TOKEN": "${AYE_LOGS_WRITE_TOKEN:?set AYE_LOGS_WRITE_TOKEN}"
+    }
+    assert "environment" not in compose_of(data, "central", modules)["services"]["alloy"]
+    manifest = manifest_from(data)
+    found = {
+        (host, item.env): (item.format, item.size, item.source)
+        for host in ("central", "edge")
+        for item in host_generated(manifest, modules, host)
+        if item.env.startswith("AYE_LOGS_")
+    }
+    assert found == {
+        ("central", "AYE_LOGS_INGEST_TOKEN"): ("hex", 32, ""),
+        ("central", "AYE_LOGS_QUERY_TOKEN"): ("hex", 32, ""),
+        ("edge", "AYE_LOGS_WRITE_TOKEN"): ("copy", None, "AYE_LOGS_INGEST_TOKEN on central"),
+    }
+
+
+def test_without_ingest_auth_nobody_carries_a_log_token(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    central_logs(data)["ingest_auth"] = False
+    tree = tree_of(data, modules)
+    assert "central/logs/loki-auth.yaml" not in tree
+    for host in ("central", "edge"):
+        assert "AYE_LOGS_" not in tree[f"{host}/.env.example"]
+        assert "bearer_token" not in tree[f"{host}/logs/config.alloy"]
+        assert "loki-auth" not in tree[f"{host}/vmagent/scrape.yaml"]
+        items = host_generated(manifest_from(data), modules, host)
+        assert not any(item.env.startswith("AYE_LOGS_") for item in items)
+
+
+def test_a_push_url_names_the_variable_of_its_own_token(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    edge_logs(data)["push"] = {"url": "https://logs.example/push", "token_env": "AYE_FAR_TOKEN"}
+    assert rules_hit(data) == set()
+    config = tree_of(data, modules)["edge/logs/config.alloy"]
+    assert 'bearer_token = sys.env("AYE_FAR_TOKEN")' in config
+    alloy = compose_of(data, "edge", modules)["services"]["alloy"]
+    assert alloy["environment"] == {"AYE_FAR_TOKEN": "${AYE_FAR_TOKEN:?set AYE_FAR_TOKEN}"}
+    edge_logs(data)["push"]["token_env"] = "lower"
+    assert rules_hit(data) == {"module-settings"}
+
+
+def test_the_push_token_follows_the_target(data: dict[str, Any]) -> None:
+    manifest = manifest_from(data)
+    assert authenticated(manifest, "central") is True
+    assert authenticated(manifest, "edge") is False
+    assert authenticated(manifest, "nowhere") is False
+    token = "AYE_LOGS_WRITE_TOKEN"
+    assert push_token_env(manifest, "edge", {"push": {"host": "central"}}) == token
+    assert push_token_env(manifest, "central", {"push": {"host": "central"}}) == ""
+    assert push_token_env(manifest, "central", {"push": None}) == ""
+    assert push_token_env(manifest, "edge", {"push": {"host": "nowhere"}}) == ""
+    assert push_token_env(manifest, "edge", {"push": {"url": "https://logs.example/push"}}) == ""
+
+
+def test_an_open_log_store_warns_and_a_reason_silences_it(data: dict[str, Any]) -> None:
+    assert "logs-ingest-auth" not in warnings_hit(data)
+    central_logs(data)["ingest_auth"] = False
+    assert "logs-ingest-auth" in warnings_hit(data)
+    assert rules_hit(data) == set()
+    central_logs(data)["without_auth"] = WAIVED
+    assert "logs-ingest-auth" not in warnings_hit(data)
+    assert rules_hit(data) == set()
+
+
+def test_only_an_exposed_server_on_a_reachable_address_is_open(data: dict[str, Any]) -> None:
+    assert open_logs(manifest_from(data), "central") is False
+    central_logs(data)["ingest_auth"] = False
+    assert open_logs(manifest_from(data), "central") is True
+    assert open_logs(manifest_from(data), "edge") is False
+    data["hosts"]["central"]["public_bind"] = "127.0.0.1"
+    assert open_logs(manifest_from(data), "central") is False
+    del data["hosts"]["central"]["public_bind"]
+    assert open_logs(manifest_from(data), "central") is False
+    data["hosts"]["central"]["public_bind"] = "10.8.0.1"
+    central_logs(data)["expose"] = []
+    assert open_logs(manifest_from(data), "central") is False
+    del data["hosts"]["central"]["modules"]["logs"]
+    assert open_logs(manifest_from(data), "central") is False
+
+
+def test_the_warning_names_the_address_and_what_it_opens(data: dict[str, Any]) -> None:
+    central_logs(data)["ingest_auth"] = False
+    assert logs_auth_warnings(manifest_from(data)) == [
+        (
+            "hosts.central.modules.logs",
+            "logs-ingest-auth",
+            "anyone who reaches 10.8.0.1:3100 may read every log line of the fleet and push"
+            " lines as any host: set ingest_auth: true for a push and a query token,"
+            " or without_auth: <why>",
+        )
+    ]
+
+
+def test_ingest_auth_on_a_logs_agent_is_refused(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    edge_logs(data)["ingest_auth"] = True
+    (finding,) = check_once(manifest_from(data), modules)
+    assert (finding.path, finding.rule, finding.message) == (
+        "hosts.edge.modules.logs.ingest_auth",
+        "logs-ingest-auth",
+        "only role server takes logs; an agent pushes to its push target",
+    )
+
+
+@pytest.mark.parametrize("ingest_auth", [True, False])
+def test_the_log_waiver_ends_only_while_the_store_is_open(
+    data: dict[str, Any], modules: dict[str, Module], ingest_auth: bool
+) -> None:
+    central_logs(data)["ingest_auth"] = ingest_auth
+    central_logs(data)["without_auth"] = {"reason": WAIVED, "until": "2027-01-31"}
+    manifest = manifest_from(data)
+    assert check_once(manifest, modules, date(2027, 1, 31)) == []
+    ended = [(f.path, f.rule) for f in check_once(manifest, modules, date(2027, 2, 1))]
+    waived = ("hosts.central.modules.logs.without_auth", "logs-ingest-auth")
+    assert ended == ([] if ingest_auth else [waived])
 
 
 def test_no_loki_datasource_without_a_logs_server(
@@ -238,8 +546,8 @@ def test_push_target_must_expose_the_loki_port(data: dict[str, Any]) -> None:
 
 
 def test_push_target_must_run_a_logs_server(data: dict[str, Any]) -> None:
-    data["hosts"]["central"]["modules"]["logs"]["role"] = "agent"
-    data["hosts"]["central"]["modules"]["logs"]["push"] = {"url": "https://logs.example/push"}
+    central_logs(data).update(role="agent", ingest_auth=False)
+    central_logs(data)["push"] = {"url": "https://logs.example/push"}
     assert rules_hit(data) == {"logs-push-target"}
 
 

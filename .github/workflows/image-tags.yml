@@ -35,6 +35,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.9"
+          require-checksums: true
       - name: the pins this change adds point to their tags
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         env:
@@ -60,3 +63,23 @@ jobs:
             set -- "$@" --file "$file"
           done
           uv run --no-project python -I ci/image_digest.py --check "$@"
+
+  patches:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ fromJSON(contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && vars.AYE_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.9"
+          require-checksums: true
+      - name: no pin is four weeks behind a patch release
+        run: |
+          set --
+          for file in src/ayeops/modules/*/compose.yaml.j2; do
+            set -- "$@" --file "$file"
+          done
+          uv run --no-project python -I ci/image_digest.py --overdue "$@"

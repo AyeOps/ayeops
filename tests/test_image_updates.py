@@ -4,7 +4,9 @@ import http.client
 import importlib.util
 import json
 import re
+import stat
 import sys
+import tempfile
 import threading
 from collections.abc import Iterator, Mapping
 from http.server import ThreadingHTTPServer
@@ -18,7 +20,9 @@ from ayeops.registry import Module
 from ayeops.render import host_compose
 from tests.conftest import ROOT, WAIT, manifest_from, rules_hit, tag_of
 
-AGENT = ROOT / "src" / "ayeops" / "modules" / "image-updates" / "files" / "image_updates_agent.py"
+FILES = ROOT / "src" / "ayeops" / "modules" / "image-updates" / "files"
+SOCKET = "/run/image-updates/docker.sock"
+IMAGE_ID = "sha256:" + "0123456789abcdef" * 4
 SUCCESS_LOGS = """7 tag(s) have been scanned:
 * 2 new tag(s) found
 * 1 tag(s) updated
@@ -33,8 +37,8 @@ DB_PENDING = (
 EXACT = re.compile(r"^[a-z0-9./_-]+:v?\d+\.\d+\.\d+(?:-[a-z0-9.]+)?$")
 
 
-def load_agent() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("image_updates_agent", AGENT)
+def load_script(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, FILES / f"{name}.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -42,7 +46,8 @@ def load_agent() -> ModuleType:
     return module
 
 
-agent = load_agent()
+agent = load_script("image_updates_agent")
+proxy = load_script("image_updates_proxy")
 
 
 def container(
@@ -287,7 +292,7 @@ def test_state_round_trips_and_a_broken_file_starts_empty(tmp_path: Path) -> Non
 
 def make_settings(tmp_path: Path, **overrides: Any) -> Any:
     values = {
-        "docker": "http://proxy:2375",
+        "docker": f"unix://{SOCKET}",
         "listen": ("127.0.0.1", 0),
         "state": tmp_path / "state.json",
         "images": tmp_path / "images.json",
@@ -304,7 +309,7 @@ def test_settings_come_from_the_environment_and_refuse_a_fast_loop() -> None:
     )
     assert settings.listen == ("0.0.0.0", 9000)
     assert settings.interval == 30
-    assert settings.docker == "http://image-updates-proxy:2375"
+    assert settings.docker == f"unix://{SOCKET}"
     assert settings.images == Path("/data/images.json")
     with pytest.raises(ValueError, match="at least 10"):
         agent.settings_from({"AYE_IMAGES_INTERVAL": "5"})
@@ -413,32 +418,31 @@ class FakeConnection:
 
 
 def test_the_docker_api_only_reads_and_reports_errors() -> None:
-    made: list[tuple[str, int, float, FakeConnection]] = []
+    made: list[tuple[str, float, FakeConnection]] = []
 
     def connect(status: int, body: bytes) -> Any:
-        def open_(host: str, port: int, timeout: float) -> FakeConnection:
+        def open_(path: str, timeout: float) -> FakeConnection:
             connection = FakeConnection(status, body)
-            made.append((host, port, timeout, connection))
+            made.append((path, timeout, connection))
             return connection
 
         return open_
 
-    api = agent.docker_api("http://proxy:2375", 3.0, connect(200, b'[{"Id": "x"}]'))
+    api = agent.docker_api(f"unix://{SOCKET}", 3.0, connect(200, b'[{"Id": "x"}]'))
     assert api("/containers/json") == [{"Id": "x"}]
-    host, port, timeout, connection = made[-1]
-    assert (host, port, timeout, connection.requested, connection.closed) == (
-        "proxy",
-        2375,
+    path, timeout, connection = made[-1]
+    assert (path, timeout, connection.requested, connection.closed) == (
+        SOCKET,
         3.0,
         [("GET", "/containers/json")],
         True,
     )
-    assert agent.docker_api("http://proxy", 1.0, connect(200, b""))("/x") is None
-    assert made[-1][1] == 2375
+    assert agent.docker_api("unix:///x.sock", 1.0, connect(200, b""))("/x") is None
     with pytest.raises(RuntimeError, match="403"):
-        agent.docker_api("http://proxy:2375", 1.0, connect(403, b"forbidden"))("/containers/json")
-    with pytest.raises(ValueError, match="http://host:port"):
-        agent.docker_api("unix:///var/run/docker.sock")
+        agent.docker_api("unix:///x.sock", 1.0, connect(403, b"forbidden"))("/containers/json")
+    for base in ("http://proxy:2375", "unix://relative.sock", SOCKET):
+        with pytest.raises(ValueError, match="unix:///path"):
+            agent.docker_api(base)
 
 
 def test_serve_touches_the_heartbeat_only_after_a_good_scan(tmp_path: Path) -> None:
@@ -473,19 +477,161 @@ def test_the_example_runs_the_module_and_passes_every_rule(data: dict[str, Any])
     assert rules_hit(data) == set()
 
 
-def test_the_proxy_reads_the_socket_read_only_and_allows_only_containers_and_images(
+@pytest.mark.parametrize(
+    "path",
+    ["/_ping", "/containers/json", f"/images/{IMAGE_ID}/json"],
+    ids=["ping", "list", "image"],
+)
+def test_the_proxy_forwards_the_two_reads_of_the_agent_and_the_ping(path: str) -> None:
+    asked: list[str] = []
+
+    def docker(path: str) -> tuple[int, bytes]:
+        asked.append(path)
+        return 200, b"[]"
+
+    assert proxy.answer(path, docker) == (200, b"[]")
+    assert asked == [path]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/containers/c1/json",
+        "/containers/c1/logs?stdout=1",
+        "/containers/c1/top",
+        "/containers/c1/export",
+        "/containers/c1/archive?path=/host/etc/shadow",
+        "/containers/c1/attach/ws",
+        "/containers/json?all=1",
+        "/containers/json/../c1/json",
+        "/v1.47/containers/json",
+        "/images/json",
+        "/images/postgres:18/json",
+        "/images/postgres:18/get",
+        f"/images/{IMAGE_ID}/get",
+        f"/images/{IMAGE_ID}/history",
+        f"/images/{IMAGE_ID}0/json",
+        f"/images/{IMAGE_ID[:-1]}/json",
+        f"/images/{IMAGE_ID}/json?manifests=1",
+        f"/images/{IMAGE_ID}/json\n",
+        "/info",
+        "/version",
+        "/events",
+        "/volumes",
+        "/",
+        "",
+    ],
+)
+def test_the_proxy_refuses_every_other_read_without_asking_docker(path: str) -> None:
+    def docker(path: str) -> tuple[int, bytes]:
+        raise AssertionError(path)
+
+    status, body = proxy.answer(path, docker)
+    assert status == 403
+    assert json.loads(body) == {
+        "message": "only the container list and image inspect by id are allowed"
+    }
+
+
+@pytest.mark.parametrize("error", [ConnectionRefusedError(), http.client.BadStatusLine("x")])
+def test_the_proxy_reports_a_docker_that_does_not_answer(error: Exception) -> None:
+    def docker(path: str) -> tuple[int, bytes]:
+        raise error
+
+    status, body = proxy.answer("/containers/json", docker)
+    assert (status, json.loads(body)) == (
+        502,
+        {"message": f"docker did not answer: {type(error).__name__}"},
+    )
+    assert proxy.healthy(docker) is False
+
+
+def test_the_proxy_is_healthy_while_docker_answers_its_ping() -> None:
+    assert proxy.healthy(lambda path: (200 if path == "/_ping" else 500, b"OK")) is True
+    assert proxy.healthy(lambda path: (500, b"")) is False
+
+
+def test_the_proxy_serves_get_only() -> None:
+    asked: list[str] = []
+
+    def docker(path: str) -> tuple[int, bytes]:
+        asked.append(path)
+        return 404, b'{"message": "no such image"}'
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), proxy.handler_for(docker))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=WAIT)
+        connection.request("GET", f"/images/{IMAGE_ID}/json")
+        response = connection.getresponse()
+        assert (response.status, response.read()) == (404, b'{"message": "no such image"}')
+        assert response.headers["Content-Type"] == "application/json"
+        connection.close()
+        assert request(port, "GET", "/containers/c1/json") == 403
+        for method in ("POST", "PUT", "DELETE", "HEAD", "PATCH"):
+            assert request(port, method, "/containers/json") == 501, method
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert asked == [f"/images/{IMAGE_ID}/json"]
+
+
+def test_the_proxy_reads_docker_and_closes_each_connection() -> None:
+    connection = FakeConnection(200, b"[]")
+    opened: list[str] = []
+
+    def connect(path: str) -> FakeConnection:
+        opened.append(path)
+        return connection
+
+    assert proxy.reader("/var/run/docker.sock", connect)("/containers/json") == (200, b"[]")
+    assert opened == ["/var/run/docker.sock"]
+    assert (connection.requested, connection.closed) == ([("GET", "/containers/json")], True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="AF_UNIX sockets need a unix host")
+def test_the_agent_reads_through_the_unix_socket_of_the_proxy() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        docker_path, path = Path(directory) / "docker.sock", Path(directory) / "proxy.sock"
+        path.write_text("left by a killed proxy", encoding="utf-8")
+        listed = b'[{"Id": "c1"}]'
+        servers = [
+            proxy.listen(docker_path, lambda path: (200, listed)),
+            proxy.listen(path, proxy.reader(str(docker_path))),
+        ]
+        for server in servers:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+            api = agent.docker_api(f"unix://{path}")
+            assert api("/containers/json") == [{"Id": "c1"}]
+            with pytest.raises(RuntimeError, match="403"):
+                api("/containers/c1/json")
+            environ = {"AYE_IMAGES_PROXY_SOCKET": str(path)}
+            assert proxy.main(["proxy", "health"], environ) == 0
+        finally:
+            for server in servers:
+                server.shutdown()
+                server.server_close()
+        assert proxy.main(["proxy", "health"], environ) == 1
+
+
+def test_the_proxy_holds_the_socket_without_any_network(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
-    proxy = services(data, modules)["image-updates-proxy"]
-    assert proxy["volumes"] == ["/var/run/docker.sock:/var/run/docker.sock:ro"]
-    allowed = {
-        key for key, value in proxy["environment"].items() if value == "1" and key != "DISABLE_IPV6"
-    }
-    assert allowed == {"CONTAINERS", "IMAGES", "PING"}
-    assert proxy["environment"]["POST"] == "0"
-    assert proxy["networks"] == ["image-updates-docker"]
-    assert "ports" not in proxy
-    assert (proxy["read_only"], proxy["cap_drop"]) == (True, ["ALL"])
+    service = services(data, modules)["image-updates-proxy"]
+    assert service["volumes"] == [
+        "/var/run/docker.sock:/var/run/docker.sock:ro",
+        "./image-updates/image_updates_proxy.py:/app/image_updates_proxy.py:ro",
+        "image-updates-socket:/run/image-updates",
+    ]
+    assert service["network_mode"] == "none"
+    assert not {"ports", "networks", "environment"} & set(service)
+    assert service["command"] == ["python", "-I", "/app/image_updates_proxy.py"]
+    assert service["healthcheck"]["test"] == ["CMD", *service["command"], "health"]
+    assert (service["read_only"], service["cap_drop"]) == (True, ["ALL"])
+    assert proxy.PROXY_SOCKET == SOCKET
 
 
 def test_only_the_agent_reaches_the_proxy_and_the_agent_has_no_internet(
@@ -496,12 +642,15 @@ def test_only_the_agent_reaches_the_proxy_and_the_agent_has_no_internet(
     near_docker = sorted(
         name
         for name, service in rendered.items()
-        if "image-updates-docker" in (service.get("networks") or [])
+        if any("image-updates-socket:" in str(volume) for volume in service.get("volumes") or [])
     )
     assert near_docker == ["image-updates-agent", "image-updates-proxy"]
-    assert rendered["image-updates-agent"]["networks"] == ["image-updates", "image-updates-docker"]
+    reader = rendered["image-updates-agent"]
+    assert "image-updates-socket:/run/image-updates:ro" in reader["volumes"]
+    assert reader["environment"]["AYE_IMAGES_DOCKER"] == f"unix://{SOCKET}"
+    assert reader["networks"] == ["image-updates"]
     assert compose["networks"]["image-updates"] == {"internal": True}
-    assert compose["networks"]["image-updates-docker"] == {"internal": True}
+    assert "image-updates-docker" not in compose["networks"]
     socket_users = sorted(
         name
         for name, service in rendered.items()

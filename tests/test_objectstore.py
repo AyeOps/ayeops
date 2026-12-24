@@ -14,6 +14,7 @@ import pytest
 from ayeops.registry import Module
 from ayeops.render import grafana_rules, host_compose, host_scrape
 from ayeops.rules import parse_size
+from tests.broken_http import BROKEN, answering
 from tests.conftest import ROOT, WAIT, manifest_from, pinned, render_once, rules_hit, tag_of
 
 ADMIN = ROOT / "src" / "ayeops" / "modules" / "objectstore" / "files" / "objectstore_admin.py"
@@ -461,3 +462,22 @@ def test_reconcile_logs_the_quota_change_and_the_error(
     )
     admin.reconcile(FakeAdmin(fail=OSError("refused")), "b", GIB, lambda: 1.0)
     assert capsys.readouterr().err == "objectstore-admin: b: refused\n"
+
+
+@pytest.mark.parametrize("raw", BROKEN.values(), ids=BROKEN)
+def test_a_broken_admin_response_is_a_failed_report(raw: bytes) -> None:
+    with answering(raw) as url:
+        fetch = admin.Admin(url.rstrip("/"), "t").fetch
+        report = admin.reconcile(fetch, "acme-offsite", GIB, lambda: 4.0)
+    assert (report.ok, report.info, report.checked) == (False, None, 4.0)
+    assert report.error
+
+
+def test_a_round_that_raises_is_logged_and_does_not_leave_the_loop(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def crash(*args: Any) -> Any:
+        raise RuntimeError("boom")
+
+    admin.refresh_once(admin.Reconciler(crash, "b", GIB))
+    assert capsys.readouterr().err == "objectstore-admin: round failed: RuntimeError('boom')\n"

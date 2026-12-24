@@ -59,9 +59,18 @@ def test_offsite_keys_are_the_objectstore_keys() -> None:
 
 def test_the_write_tokens_of_an_agent_are_the_ingest_token_of_its_store() -> None:
     pool: dict[str, str] = {}
-    token = stack.env_value("AYE_METRICS_INGEST_TOKEN", pool)
+    token = stack.env_value("AYE_METRICS_INGEST_TOKEN_EDGE", pool)
     assert stack.env_value("AYE_METRICS_WRITE_TOKEN", pool) == token
     assert stack.env_value("AYE_METRICS_MIRROR_TOKEN", pool) == token
+
+
+def test_the_log_tokens_of_a_client_are_those_of_its_log_server() -> None:
+    pool: dict[str, str] = {}
+    pushed = stack.env_value("AYE_LOGS_INGEST_TOKEN", pool)
+    queried = stack.env_value("AYE_LOGS_QUERY_TOKEN", pool)
+    assert pushed != queried
+    assert stack.env_value("AYE_LOGS_WRITE_TOKEN", pool) == pushed
+    assert stack.env_value("AYE_LOGS_READ_TOKEN", pool) == queried
 
 
 def test_env_names_ignore_blank_lines() -> None:

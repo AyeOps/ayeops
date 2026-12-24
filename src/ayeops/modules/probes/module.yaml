@@ -79,7 +79,7 @@ services:
     memory: 64m
     cpus: 0.25
     metrics: [probe_success, probe_duration_seconds, probe_ssl_earliest_cert_expiry, probe_icmp_duration_seconds]
-    alerts: [target-down, probe-failing, tls-expiring, link-down]
+    alerts: [target-down, probe-failing, route-backend-down, tls-expiring, link-down]
     logs: docker
     status:
       internal: the probes themselves, their targets carry the public marks
@@ -87,8 +87,8 @@ services:
     description: Looks up domain expiry dates over RDAP, choosing the registry from the IANA bootstrap file.
     memory: 64m
     cpus: 0.1
-    metrics: [ayeops_domain_expiry_days, ayeops_domain_rdap_success]
-    alerts: [target-down, domain-expiring-60d, domain-expiring-30d, domain-expiring-7d, domain-expiry-unknown]
+    metrics: [ayeops_domain_expiry_days, ayeops_domain_rdap_success, ayeops_rdap_poll_timestamp_seconds]
+    alerts: [target-down, domain-expiring-60d, domain-expiring-30d, domain-expiring-7d, domain-expiry-unknown, rdap-exporter-stale]
     logs: docker
     status:
       internal: registry lookups, not a user-facing component
@@ -98,9 +98,16 @@ alerts:
     expr: probe_success{job="blackbox-http"} == bool 0
     for: 5m
     severity: critical
-    summary: "{{ .Labels.instance }} does not answer with 2xx"
+    summary: "{{ .Labels.instance }} does not answer its probe"
     runbook: probe-failing
     dashboard: {uid: ayeops-probes, panel: 1}
+  - name: route-backend-down
+    title: Service of an ingress route down
+    expr: probe_success{job="blackbox-route"} == bool 0
+    for: 5m
+    severity: warning
+    summary: "{{ .Labels.instance }}, the service of the ingress route {{ .Labels.route }}, accepts no connections"
+    runbook: route-backend-down
   - name: link-down
     title: Private network link down
     expr: max by (host, project, group, zone) (probe_success{job="blackbox-link"}) == bool 0
@@ -145,6 +152,14 @@ alerts:
     severity: warning
     summary: "RDAP has not answered for {{ .Labels.domain }} for a day"
     runbook: domain-expiry-unknown
+    dashboard: {uid: ayeops-probes, panel: 4}
+  - name: rdap-exporter-stale
+    title: RDAP exporter stopped polling
+    expr: time() - max by (host, project, group) (ayeops_rdap_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_rdap_poll_max_age_seconds)
+    for: 10m
+    severity: warning
+    summary: "The RDAP exporter on {{ .Labels.host }} has not finished a poll for more than three intervals, its numbers are frozen"
+    runbook: rdap-exporter-stale
     dashboard: {uid: ayeops-probes, panel: 4}
 dashboards: [probes.json, internet.json]
 files:

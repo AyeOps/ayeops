@@ -12,16 +12,17 @@ from ayeops.links import (
     LINK_DOWN,
     PROBE,
     RULE,
-    UNREACHABLE,
     every_peer,
     link_down_expr,
     link_peers,
+    link_probers,
     link_problems,
     link_zone,
     linked,
     links_context,
     peer_problem,
     reachable,
+    unreachable,
 )
 from ayeops.manifest import Manifest
 from ayeops.registry import MODULES_DIR
@@ -49,9 +50,13 @@ def test_the_probe_and_the_hold_keep_their_rendered_form() -> None:
     assert LINK_DOWN == "link-down"
     assert RULE == "probe-links"
     assert BY == "host, project, group, zone"
-    assert UNREACHABLE == (
-        'label_replace(max by (peer) (probe_success{job="blackbox-link"} unless on (zone)'
-        ' (max by (zone) (probe_success{job="blackbox-link"}) > 0)), "host", "$1", "peer", "(.+)")'
+
+
+def test_only_the_hosts_that_probe_links_say_a_zone_is_unreachable() -> None:
+    probe = 'probe_success{job="blackbox-link", host=~"a|hub"}'
+    assert unreachable(("a", "hub")) == (
+        f"label_replace(max by (peer) ({probe} unless on (zone)"
+        f' (max by (zone) ({probe}) > 0)), "host", "$1", "peer", "(.+)")'
     )
 
 
@@ -114,6 +119,17 @@ def test_a_fleet_is_linked_once_any_host_probes_a_host_with_an_address() -> None
     assert not linked(fleet(a=peer))
 
 
+def test_the_probers_are_the_hosts_with_a_reachable_peer_by_name() -> None:
+    manifest = fleet(
+        z=host(address="10.8.0.2", modules={"probes": {"links": ["hub"]}}),
+        hub=hub(["z"]),
+        b=host(modules={"probes": {"links": []}}),
+        a=host(),
+    )
+    assert link_probers(manifest) == ("hub", "z")
+    assert link_probers(fleet(a=host())) == ()
+
+
 def test_without_windows_every_probe_counts() -> None:
     assert reachable({}) == PROBE
     assert link_down_expr({}) == (
@@ -124,7 +140,8 @@ def test_without_windows_every_probe_counts() -> None:
 def test_a_peer_in_an_open_window_drops_out_of_its_zone() -> None:
     windows = {"a": SUN, "b": DAILY}
     held = (
-        f'label_replace({SUN}, "peer", "a", "", "") or label_replace({DAILY}, "peer", "b", "", "")'
+        f'WITH (v1(x) = label_set({SUN}, "peer", x), v2(x) = label_set({DAILY}, "peer", x))'
+        ' union(v1("a"), v2("b"))'
     )
     assert reachable(windows) == f"{PROBE} unless on (peer) ({held})"
     assert link_down_expr(windows) == (

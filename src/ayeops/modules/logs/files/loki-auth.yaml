@@ -1,0 +1,19 @@
+users:
+  - name: agents
+    bearer_token: "%{AYE_LOGS_INGEST_TOKEN}"
+    url_map:
+      - src_paths: ["/loki/api/v1/push"]
+        url_prefix: "http://loki:3100"
+  - name: readers
+    bearer_token: "%{AYE_LOGS_QUERY_TOKEN}"
+    url_map:
+      - src_paths:
+          - "/loki/api/v1/(query|query_range|series|labels|label/[^/]+/values|patterns)"
+          - "/loki/api/v1/index/(stats|volume|volume_range)"
+          - "/loki/api/v1/(detected_labels|detected_fields|detected_field/[^/]+/values)"
+          - "/loki/api/v1/status/buildinfo"
+        url_prefix: "http://loki:3100"
+unauthorized_user:
+  url_map:
+    - src_paths: ["/ready"]
+      url_prefix: "http://loki:3100"

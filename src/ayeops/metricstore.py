@@ -10,7 +10,6 @@ from typing import Any
 from ayeops.alert_links import expr_metrics
 from ayeops.manifest import Manifest
 from ayeops.registry import load_modules
-from ayeops.strict import EnvRef
 
 Problem = tuple[str, str, str]
 
@@ -19,9 +18,17 @@ SERVER = "server"
 DROP_RULE = "metrics-drop"
 BUDGET_RULE = "metrics-budget"
 INGEST_RULE = "metrics-ingest-auth"
+INTERVAL_RULE = "scrape-interval"
+QUERY_RULE = "alert-query-length"
+QUERY_BYTES = 262144
+SCRAPE_MAX = 120
+SCRAPE_UNITS = {"s": 1, "m": 60}
+SCRAPE_SETTINGS = ((METRICS, "scrape_interval"), ("probes", "internet_interval"))
 STORE_PORT = 8428
 WRITE_PATH = "/api/v1/write"
-LOCAL_WRITE = f"http://victoriametrics:{STORE_PORT}{WRITE_PATH}"
+STORE_URL = f"http://victoriametrics:{STORE_PORT}"
+LOCAL_WRITE = f"{STORE_URL}{WRITE_PATH}"
+INGEST_TOKEN = "AYE_METRICS_INGEST_TOKEN"
 WRITE_TOKEN = "AYE_METRICS_WRITE_TOKEN"
 MIRROR_TOKEN = "AYE_METRICS_MIRROR_TOKEN"
 LOOPBACK = "127.0.0.1"
@@ -113,11 +120,12 @@ def drop_relabel(drop: Iterable[Any]) -> list[dict[str, Any]]:
     return [drop_rule(item) for item in drop]
 
 
-def context(settings: dict[str, Any] | None) -> dict[str, list[dict[str, Any]]]:
+def context(settings: dict[str, Any] | None) -> dict[str, Any]:
     if not settings:
         return {"info": [], "drop": []}
     return {
         "info": info_relabel(store_labels(settings)),
+        "query_bytes": QUERY_BYTES,
         "drop": drop_relabel(settings.get("drop") or []),
     }
 
@@ -225,6 +233,50 @@ def budget_problems(manifest: Manifest) -> list[Problem]:
     return problems
 
 
+def scrape_seconds(interval: str) -> int:
+    return int(interval[:-1]) * SCRAPE_UNITS[interval[-1]]
+
+
+def interval_problems(manifest: Manifest) -> list[Problem]:
+    known = load_modules()
+    problems = []
+    for host in sorted(manifest.hosts):
+        modules = manifest.host_modules(host)
+        for name, setting in SCRAPE_SETTINGS:
+            if name not in modules:
+                continue
+            interval = str(known[name].settings(modules[name])[setting])
+            if 0 < scrape_seconds(interval) <= SCRAPE_MAX:
+                continue
+            problems.append(
+                (
+                    f"hosts.{host}.modules.{name}.{setting}",
+                    INTERVAL_RULE,
+                    f"{interval} is outside 1s to 2m: the alerts judge a host by a sample"
+                    " younger than 3 minutes and rates over 5 minutes, so with a longer interval"
+                    " they never fire",
+                )
+            )
+    return problems
+
+
+def query_problems(queries: dict[str, str]) -> list[Problem]:
+    sizes = {name: len(expr.encode()) for name, expr in queries.items()}
+    over = sorted(name for name, size in sizes.items() if size > QUERY_BYTES)
+    if not over:
+        return []
+    longest = max(over, key=lambda name: sizes[name])
+    return [
+        (
+            "alerting",
+            QUERY_RULE,
+            f"the rendered queries of {listed(over)} are longer than the {QUERY_BYTES} bytes the"
+            f" metrics store reads ({longest}: {sizes[longest]}), so they would never fire: give"
+            " hosts the same maintenance windows, in a profile, or fewer of them",
+        )
+    ]
+
+
 @dataclass(frozen=True)
 class Target:
     url: str
@@ -233,14 +285,15 @@ class Target:
     password_env: str = ""
 
 
-def env_ref(name: str) -> str:
-    return "${" + name + ":?set " + name + "}"
+def write_url(manifest: Manifest, name: str) -> str:
+    address = manifest.hosts.get(name, {}).get("address", name)
+    return f"http://{address}:{STORE_PORT}{WRITE_PATH}"
 
 
 def host_target(manifest: Manifest, name: str, token_env: str) -> Target:
+    url = write_url(manifest, name)
     if name not in manifest.hosts:
-        return Target(f"http://{name}:{STORE_PORT}{WRITE_PATH}")
-    url = f"http://{manifest.hosts[name].get('address', name)}:{STORE_PORT}{WRITE_PATH}"
+        return Target(url)
     if manifest.host_modules(name).get(METRICS, {}).get("ingest_auth"):
         return Target(url, token_env)
     return Target(url)
@@ -271,8 +324,90 @@ def ship_targets(manifest: Manifest, settings: dict[str, Any]) -> list[Target]:
     return found
 
 
+def metrics_settings(manifest: Manifest, host: str) -> dict[str, Any] | None:
+    modules = manifest.host_modules(host)
+    return load_modules()[METRICS].settings(modules[METRICS]) if METRICS in modules else None
+
+
+def writes_to(manifest: Manifest, host: str, store: str) -> bool:
+    urls = {target.url for target in ship_targets(manifest, metrics_settings(manifest, host) or {})}
+    if host == store:
+        return LOCAL_WRITE in urls
+    return write_url(manifest, store) in urls
+
+
+def ingest_env(host: str) -> str:
+    return f"{INGEST_TOKEN}_{host.upper().replace('-', '_')}"
+
+
+def ingest_agent(host: str, labels: dict[str, str]) -> dict[str, str]:
+    forced = "&".join(f"extra_label={name}={value}" for name, value in labels.items())
+    return {"host": host, "env": ingest_env(host), "url": f"{STORE_URL}/?{forced}"}
+
+
+def host_labels(manifest: Manifest, host: str) -> dict[str, str]:
+    group = manifest.host_group(host)
+    labels = {"host": host, "project": manifest.project}
+    return {**labels, "group": group} if group else labels
+
+
+def ingest_settings(manifest: Manifest, server: str) -> dict[str, Any] | None:
+    settings = metrics_settings(manifest, server)
+    if settings is None or settings["role"] != SERVER or not settings["ingest_auth"]:
+        return None
+    return settings
+
+
+def named_labels(manifest: Manifest, host: str) -> dict[str, str]:
+    return host_labels(manifest, host) if host in manifest.hosts else {"host": host}
+
+
+def ingest_agents(manifest: Manifest, server: str) -> list[dict[str, str]]:
+    settings = ingest_settings(manifest, server)
+    if settings is None:
+        return []
+    own = [
+        ingest_agent(host, host_labels(manifest, host))
+        for host in sorted(manifest.hosts)
+        if host != server and writes_to(manifest, host, server)
+    ]
+    named = sorted(settings["ingest_hosts"])
+    return own + [ingest_agent(host, named_labels(manifest, host)) for host in named]
+
+
+def url_targets(manifest: Manifest, host: str) -> dict[str, dict[str, Any]]:
+    settings = metrics_settings(manifest, host) or {}
+    targets = {key: settings.get(key) or {} for key in ("remote_write", "mirror")}
+    return {key: target for key, target in targets.items() if "url" in target}
+
+
+def reports_to(manifest: Manifest, host: str, store: str) -> bool:
+    if writes_to(manifest, host, store):
+        return True
+    settings = ingest_settings(manifest, store)
+    if settings is None or host not in settings["ingest_hosts"]:
+        return False
+    return bool(url_targets(manifest, host))
+
+
+def other_ingest_servers(manifest: Manifest, host: str) -> list[str]:
+    return [
+        server
+        for server in sorted(manifest.hosts)
+        if server != host and ingest_settings(manifest, server) is not None
+    ]
+
+
+def unnamed_targets(manifest: Manifest, host: str) -> list[str]:
+    if not other_ingest_servers(manifest, host):
+        return []
+    if any(reports_to(manifest, host, store) for store in manifest.hosts):
+        return []
+    return [key for key, target in url_targets(manifest, host).items() if target.get("token_env")]
+
+
 def secret_flag(flag: str, env: str) -> str:
-    return EnvRef(flag + env_ref(env)) if env else flag
+    return flag + "%{" + env + "}" if env else flag
 
 
 def ship_flags(targets: list[Target]) -> list[str]:
@@ -283,6 +418,10 @@ def ship_flags(targets: list[Target]) -> list[str]:
         flags += [f"-remoteWrite.basicAuth.username={t.user}" for t in targets]
         flags += [secret_flag("-remoteWrite.basicAuth.password=", t.password_env) for t in targets]
     return flags
+
+
+def ship_env(targets: list[Target]) -> list[str]:
+    return sorted({name for t in targets for name in (t.token_env, t.password_env) if name})
 
 
 def loopback(bind: str) -> bool:
@@ -320,10 +459,51 @@ def ingest_problems(manifest: Manifest) -> list[Problem]:
                     "only role server takes writes; an agent writes to its remote_write target",
                 )
             )
+        for name in settings["ingest_hosts"]:
+            problem = named_problem(manifest, name, host, settings["ingest_auth"])
+            if problem is not None:
+                problems.append(
+                    (f"hosts.{host}.modules.{METRICS}.ingest_hosts", INGEST_RULE, problem)
+                )
     return problems
 
 
+def named_problem(manifest: Manifest, name: str, server: str, authenticated: bool) -> str | None:
+    if not authenticated:
+        return f"{name} gets a token only with ingest_auth: true"
+    if name == server:
+        return f"{name} is this server, which writes to its own store without a token"
+    if name in manifest.hosts and writes_to(manifest, name, server):
+        return f"{name} already gets a token through its remote_write or mirror"
+    return None
+
+
 def ingest_warnings(manifest: Manifest) -> list[Problem]:
+    return open_warnings(manifest) + unnamed_warnings(manifest)
+
+
+def unnamed_warnings(manifest: Manifest) -> list[Problem]:
+    return [
+        unnamed_warning(manifest, host, key)
+        for host in sorted(manifest.hosts)
+        for key in unnamed_targets(manifest, host)
+        if not manifest.host_modules(host)[METRICS].get("without_auth")
+    ]
+
+
+def unnamed_warning(manifest: Manifest, host: str, key: str) -> Problem:
+    servers = " or ".join(other_ingest_servers(manifest, host))
+    variable = url_targets(manifest, host)[key]["token_env"]
+    return (
+        f"hosts.{host}.modules.{METRICS}.{key}",
+        INGEST_RULE,
+        f"if this url leads to {servers}, {host} gets 401 there: name it in the ingest_hosts of"
+        f" that server and copy its {ingest_env(host)} into {variable}; if it leads to another"
+        " store, say so with without_auth: <why>",
+    )
+
+
+def open_warnings(manifest: Manifest) -> list[Problem]:
     return [
         (
             f"hosts.{host}.modules.{METRICS}",

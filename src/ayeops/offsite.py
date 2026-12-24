@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import glob
 import json
 import posixpath
 import re
 import shlex
+import string
+from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from typing import Any
 
 from ayeops.checks_sql import SQL_END, sql_query_problem, sql_text
@@ -27,6 +31,16 @@ DRILL_DEFAULTS: dict[str, Any] = {
 }
 DRILL_CHECK_SECONDS = 300
 DAY_MINUTES = 1440
+DATE_SUBSTITUTION = re.compile(r"\$\(date\b[^()]*\+%[CdFgGHIjmMNsSuUVwWyY][^()]*\)")
+SUBSTITUTION = re.compile(r"\$\([^()]*\)|\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*")
+TOKEN = re.compile(r"\[!?\]?[^\]]*\]|.")
+
+
+@dataclass(frozen=True)
+class Source:
+    backup: str
+    files: str
+    verify: str
 
 
 def quota_bytes(text: str | None) -> int | None:
@@ -114,16 +128,24 @@ def minute_of_day(text: str) -> int:
     return int(hours) * 60 + int(minutes)
 
 
-def store_drills(manifest: Manifest, central: str) -> list[tuple[str, dict[str, Any]]]:
+def drilled_source(merged: dict[str, Any], drill: dict[str, Any]) -> Source | None:
+    found = sources(merged)
+    if not drill.get("backup"):
+        return found[0] if len(found) == 1 else None
+    return next((source for source in found if source.backup == drill["backup"]), None)
+
+
+def store_drills(manifest: Manifest, central: str) -> list[tuple[str, dict[str, Any], str]]:
     return [
-        (client, drill)
+        (client, drill, source.files if source else "*")
         for client, merged in store_clients(manifest, central)
         for drill in [drill_settings(merged)]
         if drill is not None
+        for source in [drilled_source(merged, drill)]
     ]
 
 
-def drill_lines(client: str, drill: dict[str, Any]) -> str:
+def drill_lines(client: str, drill: dict[str, Any], files: str) -> str:
     words = [
         "drill",
         client,
@@ -132,6 +154,7 @@ def drill_lines(client: str, drill: dict[str, Any]) -> str:
         str(int(drill["max_minutes"]) * 60),
         str(drill["jobs"]),
         secret_env(client, "RESTIC_PASSWORD"),
+        files,
     ]
     text = " ".join(shlex.quote(word) for word in words) + "\n"
     for check in drill.get("checks") or []:
@@ -151,12 +174,12 @@ def drill_context(
         return None
     return {
         "engine": str(drills[0][1]["engine"]),
-        "version": max(int(drill["version"]) for _, drill in drills),
+        "version": max(int(drill["version"]) for _, drill, _ in drills),
         "clients": [
             {"name": client, "password_env": secret_env(client, "RESTIC_PASSWORD")}
-            for client, _ in drills
+            for client, _, _ in drills
         ],
-        "config": "".join(drill_lines(client, drill) for client, drill in drills),
+        "config": "".join(drill_lines(client, drill, files) for client, drill, files in drills),
     }
 
 
@@ -168,7 +191,18 @@ def drill_problems(
         return []
     where = f"{path}.restore_drill"
     problems: list[tuple[str, str, str]] = []
-    if merged.get("verify") != "pg_dump":
+    source = drilled_source(merged, drill)
+    if source is None:
+        listed = ", ".join(item.backup for item in sources(merged)) or "none"
+        problems.append(
+            (
+                f"{where}.backup",
+                "offsite-drill",
+                "a drill restores the dump of one job: set backup to a key of source, one of"
+                f" {listed}",
+            )
+        )
+    elif source.verify != "pg_dump":
         problems.append(
             (where, "offsite-drill", "a postgres drill restores pg_dump custom-format files only")
         )
@@ -193,7 +227,7 @@ def drill_problems(
         return problems
     if "node" not in manifest.host_modules(central):
         problems.append((where, "offsite-drill", f"the drill reports through node on {central}"))
-    versions = {int(other["version"]) for _, other in store_drills(manifest, central)}
+    versions = {int(other["version"]) for _, other, _ in store_drills(manifest, central)}
     if len(versions) > 1:
         problems.append(
             (
@@ -238,14 +272,61 @@ def source_dir(source: str) -> str:
     return posixpath.dirname(source) or "/"
 
 
+def sources(settings: dict[str, Any]) -> list[Source]:
+    raw, verify = settings["source"], str(settings["verify"])
+    if isinstance(raw, str):
+        return [Source("", raw, verify)]
+    found = []
+    for name, entry in sorted(raw.items()):
+        spec = {"files": entry} if isinstance(entry, str) else entry
+        found.append(Source(str(name), str(spec["files"]), str(spec.get("verify") or verify)))
+    return found
+
+
+def source_of(settings: dict[str, Any], backup: str) -> Source | None:
+    return next((item for item in sources(settings) if item.backup in ("", backup)), None)
+
+
+def source_path(path: str, source: Source) -> str:
+    return f"{path}.source.{source.backup}" if source.backup else f"{path}.source"
+
+
+def output_files(output: str) -> str:
+    name = glob.escape(posixpath.basename(output))
+    name = SUBSTITUTION.sub("*", DATE_SUBSTITUTION.sub("[0-9]*", name))
+    return "*" if "$" in name else name
+
+
+def share_a_character(first: str, second: str) -> bool:
+    return any(
+        fnmatchcase(char, first) and fnmatchcase(char, second)
+        for char in {*string.printable, first[0], second[0]}
+    )
+
+
+def may_share_a_name(first: str, second: str) -> bool:
+    ones, twos = TOKEN.findall(first), TOKEN.findall(second)
+    below = [False] * len(twos) + [True]
+    for one in [None, *reversed(ones)]:
+        row = [False] * len(twos) + [below[-1] and one in (None, "*")]
+        for index in range(len(twos) - 1, -1, -1):
+            two = twos[index]
+            if "*" in (one, two):
+                row[index] = below[index] or row[index + 1]
+            elif one is not None:
+                row[index] = below[index + 1] and share_a_character(one, two)
+        below = row
+    return below[0]
+
+
 def offsite_context(
     manifest: Manifest, host: str, settings: dict[str, Any] | None
 ) -> dict[str, Any]:
     if settings is None:
         return {}
-    directory = source_dir(str(settings["source"]))
+    directories = sorted({source_dir(source.files) for source in sources(settings)})
     target = settings["target"]
-    base = {"source_dir": directory, "append_only": False, "rest_user": ""}
+    base = {"source_dirs": directories, "append_only": False, "rest_user": ""}
     if "url" in target:
         return {
             **base,
@@ -288,16 +369,17 @@ def offsite_problems(manifest: Manifest) -> list[tuple[str, str, str]]:
             problems.append(
                 (path, "offsite-retention", "keep at least one snapshot: a keep_* above 0")
             )
-        directory = source_dir(str(merged["source"]))
-        if GLOB.search(directory) or directory == "/":
-            problems.append(
-                (
-                    f"{path}.source",
-                    "offsite-source",
-                    f"the directory {directory!r} is mounted read-only into the agent:"
-                    " name a real directory, the wildcard goes into the file name only",
+        for source in sources(merged):
+            directory = source_dir(source.files)
+            if GLOB.search(directory) or directory == "/":
+                problems.append(
+                    (
+                        source_path(path, source),
+                        "offsite-source",
+                        f"the directory {directory!r} is mounted read-only into the agent:"
+                        " name a real directory, the wildcard goes into the file name only",
+                    )
                 )
-            )
         problems += drill_problems(manifest, host, merged, path)
         target = merged.get("target") or {}
         if "host" in target:
@@ -343,6 +425,26 @@ def target_problems(
     if not manifest.hosts[central].get("address"):
         problems.append((path, "offsite-target", f"{central} has no address"))
     return problems
+
+
+def shared_key_warnings(manifest: Manifest) -> list[tuple[str, str, str]]:
+    warnings = []
+    for host in sorted(manifest.hosts):
+        store = objectstore_settings(manifest, host)
+        if store is None or store["provider"] == REST_SERVER:
+            continue
+        clients = [client for client, _ in store_clients(manifest, host)]
+        if len(clients) > 1:
+            warnings.append(
+                (
+                    f"hosts.{host}.modules.objectstore",
+                    "offsite-shared-key",
+                    f"{', '.join(clients)} share one Garage key, so whoever takes over one of them"
+                    " can delete the off-site copies of all: provider rest-server gives every"
+                    " host its own user and repository",
+                )
+            )
+    return warnings
 
 
 def objectstore_problems(manifest: Manifest) -> list[tuple[str, str, str]]:

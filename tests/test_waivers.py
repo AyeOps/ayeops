@@ -493,3 +493,21 @@ def test_a_manifest_is_unchanged_by_reading_its_waivers(data: dict[str, Any]) ->
     before = yaml.safe_dump(data)
     manifest_waivers(Manifest(data, EXAMPLE.parent))
     assert yaml.safe_dump(data) == before
+
+
+def test_a_compose_service_is_red_on_the_portal_until_a_reason_waives_its_entry(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    del data["services"]["mcp"]
+    data["flows"] = []
+    assert len(cards(data, modules, TODAY)["mcp"].gaps) == 1
+    data["hosts"]["central"]["uncatalogued"] = {"mcp": ""}
+    assert len(cards(data, modules, TODAY)["mcp"].gaps) == 1
+    data["hosts"]["central"]["uncatalogued"] = {"mcp": dated("a trial", 400)}
+    card = cards(data, modules, TODAY)["mcp"]
+    assert card.gaps == []
+    assert [(item.path, item.text, left) for item, left in card.waivers] == [
+        ("hosts.central.uncatalogued.mcp", "a trial", 400)
+    ]
+    data["hosts"]["central"]["uncatalogued"] = {"mcp": dated("a trial", -1)}
+    assert len(cards(data, modules, TODAY)["mcp"].gaps) == 1

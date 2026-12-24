@@ -84,6 +84,8 @@ def facts(**changes: str | None) -> str:
         "docker": "Docker version 27.3.1, build ce12230",
         "compose": "2.29.7",
         "daemon": "ok",
+        "setsid": "yes",
+        "flock": "yes",
         "dockerroot": "/var/lib/docker",
         "dir": "present",
         "writable": "yes",
@@ -201,6 +203,7 @@ def test_a_healthy_host_passes_every_check(capsys: pytest.CaptureFixture[str]) -
         ["central", "docker", "ok"],
         ["central", "compose", "ok"],
         ["central", "daemon", "ok"],
+        ["central", "tools", "ok"],
         ["central", "arch", "ok"],
         ["central", "dir", "ok"],
         ["central", "disk dir", "ok"],
@@ -298,6 +301,9 @@ def test_a_runner_that_raises_fails_that_host_only(capsys: pytest.CaptureFixture
     [
         ({"docker": None, "compose": None, "daemon": None}, "docker", "fail"),
         ({"docker": None, "compose": None, "daemon": None}, "compose", "fail"),
+        ({"docker": "Docker version 20.10.24+dfsg1, build 297e128"}, "docker", "warn"),
+        ({"docker": "Docker version 23.0.0, build e92dd87"}, "docker", "ok"),
+        ({"docker": "Docker version unknown"}, "docker", "ok"),
         ({"compose": ""}, "compose", "fail"),
         ({"compose": "2.21.9"}, "compose", "fail"),
         ({"compose": "1.29.2"}, "compose", "fail"),
@@ -305,6 +311,9 @@ def test_a_runner_that_raises_fails_that_host_only(capsys: pytest.CaptureFixture
         ({"compose": "v5.0.1"}, "compose", "ok"),
         ({"daemon": "fail"}, "daemon", "fail"),
         ({"daemon": "timeout"}, "daemon", "fail"),
+        ({"setsid": "no"}, "tools", "fail"),
+        ({"flock": "no"}, "tools", "fail"),
+        ({"setsid": None, "flock": None}, "tools", "fail"),
         ({"uname": "x86_64"}, "arch", "fail"),
         ({"uname": "armv7l"}, "arch", "fail"),
         ({"uname": ""}, "arch", "fail"),
@@ -634,6 +643,37 @@ def test_the_script_reports_an_absent_directory_and_env(tmp_path: Path) -> None:
     assert parse_facts(run_script(tmp_path, [], tmp_path).stdout).get("env") == "none"
 
 
+def test_the_tools_row_names_what_the_host_lacks(capsys: pytest.CaptureFixture[str]) -> None:
+    needed = "not on PATH; aye deploy starts the containers with setsid and flock of util-linux"
+    for changes, missing in (
+        ({"setsid": "no"}, "setsid"),
+        ({"flock": "no"}, "flock"),
+        ({"setsid": "no", "flock": "no"}, "setsid and flock"),
+    ):
+        doctor(EXAMPLE, ["central"], runner=FakeHost(facts(**changes)), clock=clock)
+        row = check_of(table(capsys), "central", "tools")
+        assert row == ["fail", f"{missing} {needed} or busybox"]
+
+
+@needs_sh
+def test_the_script_looks_for_the_tools_that_start_the_containers(tmp_path: Path) -> None:
+    script = doctor_script(tmp_path.as_posix(), "plain", [])
+    env = fake_docker(tmp_path)
+    for present, answer in (("return 0", "yes"), ("return 1", "no")):
+        asked = f"command() {{ case $2 in setsid | flock) {present} ;; *) return 1 ;; esac; }}\n"
+        done = subprocess.run(
+            ["sh", "-c", asked + script],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=WAIT,
+            env=env,
+        )
+        found = parse_facts(done.stdout)
+        assert found.finished, done.stderr
+        assert (found.get("setsid"), found.get("flock")) == (answer, answer)
+
+
 @needs_sh
 def test_the_script_runs_end_to_end_through_the_probe(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -659,7 +699,7 @@ def test_the_script_runs_end_to_end_through_the_probe(
     result, detail = check_of(lines, "edge", "env")
     assert result == "fail"
     assert "AYE_UPDATES_TOKEN" not in detail
-    assert "missing AYE_METRICS_WRITE_TOKEN, AYE_OFFSITE_ACCESS_KEY_ID" in detail
+    assert "missing AYE_LOGS_WRITE_TOKEN, AYE_METRICS_WRITE_TOKEN, AYE_OFFSITE_ACC" in detail
     assert SECRETS[0] not in captured.out + captured.err
     images = [line for line in lines if line[:2] == ["edge", "image"]]
     assert len(images) == len(host_images(example_tree()["edge/compose.yaml"])) > 0

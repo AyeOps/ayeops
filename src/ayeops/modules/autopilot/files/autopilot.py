@@ -999,8 +999,10 @@ class Collector:
         lookback: float = HOUR,
         budget: int = 4000,
         masker: Masker | None = None,
+        loki_token: str = "",
     ) -> None:
         self.masker = masker or Masker()
+        self.loki_token = loki_token
         self.http = http
         self.metrics_url = metrics_url.rstrip("/")
         self.loki_url = loki_url.rstrip("/")
@@ -1014,7 +1016,10 @@ class Collector:
         if left <= 0:
             raise TimeoutError("the dossier time is up")
         url = f"{base}{path}?{urllib.parse.urlencode(params)}"
-        raw = self.http(url, None, {"Accept": "application/json"}, min(QUERY_TIMEOUT, left))
+        headers = {"Accept": "application/json"}
+        if self.loki_token and base == self.loki_url:
+            headers["Authorization"] = f"Bearer {self.loki_token}"
+        raw = self.http(url, None, headers, min(QUERY_TIMEOUT, left))
         answer = json.loads(raw)
         if not isinstance(answer, Mapping) or answer.get("status") != "success":
             raise RuntimeError(f"{path} answered without success")
@@ -1116,10 +1121,11 @@ class Collector:
     def host_deploys(
         self, host: str, start: float, end: float, deadline: float
     ) -> list[dict[str, Any]]:
-        window = max(60, int(end - start) + 60)
+        now = self.clock()
+        window = max(60, int(now - start) + 60)
         query = f'last_over_time({DEPLOY_METRIC}{{host="{selector_value(host)}"}}[{window}s])'
         found: list[dict[str, Any]] = []
-        for metric, at in self.instant(query, deadline, end):
+        for metric, at in self.instant(query, deadline, now):
             if not start <= at <= end:
                 continue
             known = metric.get("baseline") == "yes"
@@ -3086,6 +3092,7 @@ class Settings:
     policy: Policy | None = None
     executor: str = ""
     control_secret: str = ""
+    loki_token: str = ""
 
 
 def flag(text: str | None) -> bool:
@@ -3133,6 +3140,7 @@ def settings_from(environ: Mapping[str, str]) -> Settings:
         state_dir=Path(environ.get("AYE_AUTOPILOT_STATE", "/tmp")),
         metrics_url=environ.get("AYE_AUTOPILOT_METRICS_URL", "http://victoriametrics:8428"),
         loki_url=environ.get("AYE_AUTOPILOT_LOKI_URL", ""),
+        loki_token=environ.get("AYE_AUTOPILOT_LOKI_TOKEN", ""),
         catalog=Path(environ.get("AYE_AUTOPILOT_CATALOG", "/app/catalog.json")),
         lookback=60.0 * float(environ.get("AYE_AUTOPILOT_LOOKBACK_MINUTES", "60")),
         dossier_tokens=int(environ.get("AYE_AUTOPILOT_DOSSIER_TOKENS", "4000")),
@@ -3321,6 +3329,7 @@ def engine_from(settings: Settings, environ: Mapping[str, str], http: Http = htt
         settings.lookback,
         settings.dossier_tokens,
         masker_from(environ, catalog.secret_names | set(settings.mask_env), settings.mask),
+        settings.loki_token,
     )
     post = None
     if settings.post_verdict:

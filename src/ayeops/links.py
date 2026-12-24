@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from ayeops.manifest import Manifest
+from ayeops.promql import labelled
 
 Problem = tuple[str, str, str]
 
@@ -11,10 +12,14 @@ PROBE = f'probe_success{{job="{JOB}"}}'
 LINK_DOWN = "link-down"
 RULE = "probe-links"
 BY = "host, project, group, zone"
-UNREACHABLE = (
-    f"label_replace(max by (peer) ({PROBE} unless on (zone) (max by (zone) ({PROBE}) > 0)),"
-    ' "host", "$1", "peer", "(.+)")'
-)
+
+
+def unreachable(probers: tuple[str, ...]) -> str:
+    probe = f'probe_success{{job="{JOB}", host=~"{"|".join(probers)}"}}'
+    return (
+        f"label_replace(max by (peer) ({probe} unless on (zone) (max by (zone) ({probe}) > 0)),"
+        ' "host", "$1", "peer", "(.+)")'
+    )
 
 
 def link_zone(manifest: Manifest, peer: str) -> str:
@@ -50,20 +55,22 @@ def links_context(
     ]
 
 
-def linked(manifest: Manifest) -> bool:
-    return any(
-        links_context(manifest, host, manifest.host_modules(host).get("probes"))
-        for host in manifest.hosts
+def link_probers(manifest: Manifest) -> tuple[str, ...]:
+    return tuple(
+        host
+        for host in sorted(manifest.hosts)
+        if links_context(manifest, host, manifest.host_modules(host).get("probes"))
     )
+
+
+def linked(manifest: Manifest) -> bool:
+    return bool(link_probers(manifest))
 
 
 def reachable(windows: dict[str, str]) -> str:
     if not windows:
         return PROBE
-    held = " or ".join(
-        f'label_replace({expr}, "peer", "{host}", "", "")' for host, expr in windows.items()
-    )
-    return f"{PROBE} unless on (peer) ({held})"
+    return f"{PROBE} unless on (peer) ({labelled('peer', windows)})"
 
 
 def link_down_expr(windows: dict[str, str]) -> str:

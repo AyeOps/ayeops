@@ -9,6 +9,7 @@ from typing import Any
 
 from ayeops.alert_links import Board, dashboard_url, expr_metrics, pick_link, related_boards
 from ayeops.checks import manifest_alert
+from ayeops.grafana_reader import grafana_root_url
 from ayeops.i18n import LANGS, is_reserved, localized, service_state
 from ayeops.manifest import Manifest
 from ayeops.portal.brand import Brand, load_brand
@@ -68,7 +69,6 @@ from ayeops.render import (
     compose_file_services,
     grafana_boards,
     grafana_host,
-    grafana_root_url,
     runbook_url,
     sign_in,
 )
@@ -82,6 +82,7 @@ from ayeops.waivers import (
     parse_day,
     reason_of,
     service_waivers,
+    uncatalogued_waivers,
 )
 
 ASSETS = Path(__file__).parent / "assets"
@@ -406,6 +407,12 @@ def collect_cards(
             )
             cards.append(card)
         composed = compose_file_services(manifest, host)
+        prefix = f"hosts.{host}.uncatalogued."
+        waived = {
+            item.path.removeprefix(prefix): [item]
+            for item in uncatalogued_waivers(manifest, host)
+            if item.text
+        }
         for name in sorted(set(own) | set(composed)):
             if name in rendered:
                 continue
@@ -435,6 +442,8 @@ def collect_cards(
                 card.gaps = user_gaps(manifest, name, entry)
                 if not is_reserved(entry):
                     mark_waivers(card, service_waivers(name, entry), day)
+            elif waived.get(name):
+                mark_waivers(card, waived[name], day)
             else:
                 card.gaps = [tr("card.uncatalogued", name=name)]
             card.urls = list(routes.get((host, name), []))

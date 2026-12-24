@@ -53,7 +53,8 @@ Names (project, hosts, services, alerts) match `^[a-z][a-z0-9-]{0,39}$`.
 | `connect` | no | how `aye deploy`, `diff` and `doctor` reach the host, so their `--ssh`, `--sudo`, `--helper` and `--dir` need not be typed; see [connect](#connect) |
 | `registries` | no | registries of this host on top of the top-level `registries`; an entry of the same registry replaces its keys for this host, see [registries](#registries) |
 | `units` | no | services that run as systemd units on this host, as `<service>: <unit>` (`.service`, `.timer`, `.socket` or `.path`); they count as provided, like a cron backup or a host check that no container runs |
-| `compose` | no | your own compose files on this host, relative to the manifest; services defined there count as provided. An entry is a path or `{file: <path>, name: <project>}`: `name` is the compose project name, shown as the stack on the portal and used to match its containers |
+| `compose` | no | your own compose files on this host, relative to the manifest; every service defined there needs an entry under `services` or a reason in `uncatalogued` (rule `service-catalogued`) under a name no other compose project or module service of the host uses, and a file they `include` is listed too, with the project `name` of the including file (rule `compose-include`). An entry is a path or `{file: <path>, name: <project>}`: `name` is the compose project name, shown as the stack on the portal and used to match its containers; without it the project is the `name:` of the file, else its directory, so list an override without a `name:` as `{file: <override>, name: <project of the base file>}` when the base file sets one |
+| `uncatalogued` | no | services of the `compose` files that need no entry under `services`, as `<service>: <reason>`, e.g. a migration that runs once per deploy; the reason is a [waiver](#waivers) |
 | `modules` | yes, here or in the profile | map of module name to its settings (`{}` or an empty value for the defaults, `false` for off, see [profiles](#profiles)) |
 
 Every module accepts two common settings:
@@ -120,6 +121,12 @@ declaration no host pulls from warns (`registry-used`).
 
 ### Volatile hosts and maintenance windows
 
+A host in the manifest is expected to report: from the moment the Grafana host is deployed with
+it, a host with [`node`](modules.md#node) that has sent nothing fires `host-down` after two
+minutes. A rollout ([`aye deploy --all`](deploy.md)) deploys the central stack last, so a new
+host already runs by then. A host that is declared long before it is installed is `volatile: true`
+until it is, which leaves one warning.
+
 Some hosts are expected to go away: a workstation switched off at night, a lab box parked over
 the weekend, a machine on an unreliable link. Others go down on a schedule for planned work.
 Both are facts about the host, so they belong in the manifest rather than in a silence clicked
@@ -146,8 +153,8 @@ hosts:
 **`volatile`** is `true` (a day) or how long the host may be gone, `1h` to `7d` (rule
 `host-volatile`; it needs `node` on the host, since it softens `host-down`). `host-down` (critical)
 leaves the host out; [`host-gone`](runbooks/host-gone.md) (warning, so it never pages on-call)
-fires once the host has had no successful node scrape for that long, and stays firing for a
-week more before the host leaves the query window. While the host is down its other alerts are
+fires once the host has had no successful node scrape for that long, or none ever, and stays
+firing until it reports or leaves the manifest. While the host is down its other alerts are
 held back as for every host, and so are the alerts of the [services](#service) declared on it,
 whichever host probes them: a laptop switched off is not a website outage worth a page.
 
@@ -312,7 +319,7 @@ services:
     data:
       engine: postgres
       backup: acme-db
-      rpo: 26h
+      rpo: 27h
       rto: 4h
       copies: [host, offsite]
 ```
@@ -323,7 +330,7 @@ services:
 | `backup` | yes | the [backups](modules.md#backups) job on the service's `host` that dumps it, one of its own `jobs` (with a `command`, or a [`database`](modules.md#database-jobs) that names a PostgreSQL datasource of Grafana) or a built-in dump such as `secrets` (rule `data-backup`) |
 | `rpo` | no | the most data the service may lose, as minutes, hours or days (`30m`, `26h`, `2d`): the newest restore point is never older than this while the backups are healthy (rule `backup-rpo`) |
 | `rto` | no | how long a restore may take; documentation, except that a [restore drill](modules.md#restore-drill) of its off-site copy must fail when it takes longer (rule `backup-rto`) |
-| `copies` | no | where the dump must exist: `host` (the dump file on the service's host) and `offsite` (the off-site copy of that host), default `[host]` (rule `backup-placement`) |
+| `copies` | no | where the dump must exist: `host` (the dump file on the service's host) and `offsite` (the off-site copy of that host, which must take the dumps of this job, see [sources](modules.md#sources)), default `[host]` (rule `backup-placement`) |
 
 `data` sits on the service rather than in a top-level `datastores:` map, because what a data
 store needs is already on the service: its `host` (where the job and the copies are looked up)
@@ -332,10 +339,11 @@ databases is two services in the catalog.
 
 With an `rpo`, the thresholds follow it, the tighter one wins: `backup-missing` fires when the
 job is older than its schedule's gap plus grace or the `rpo`, whichever is shorter, and
-`offsite-stale` of the host fires after 26 hours or the `rpo` of a service with `offsite` in
-`copies`. Since `backup-rpo` already refuses a job whose gap plus grace exceeds the `rpo`, in a
-manifest that passes only `offsite-stale` moves: a daily copy and an `rpo` of 25 hours fire it
-after 25 hours instead of 26. The [Reliability dashboard](modules.md#backups) shows the age of
+`offsite-stale` of the host fires after 26 hours without a good copy, or earlier for a service with
+`offsite` in `copies`: after its `rpo` minus the age the dump already has when it is copied.
+Since `backup-rpo` refuses a job whose gap plus grace exceeds the `rpo`, in a manifest that passes
+only `offsite-stale` moves: in UTC, with a dump at 04:30, a copy at 05:30, `retry_minutes: 5` and
+an `rpo` of 26 hours it fires after 25 hours instead of 26. The [Reliability dashboard](modules.md#backups) shows the age of
 the last good dump next to the `rpo`.
 
 A `criticality: critical` service with `data` needs two copies in different zones, one of them
@@ -414,8 +422,8 @@ with a warning until their `until`.
 ### Waivers
 
 A reason written instead of the real thing is a waiver: `metrics: {none: <reason>}`,
-`status: {internal: <reason>}`, the `reason` of a baseline `skip` and the ingress
-`without_auth`. Each takes the plain string, which never ends, or the reason with the last day
+`status: {internal: <reason>}`, the `reason` of a baseline `skip`, a host's
+`uncatalogued: {<service>: <reason>}` and the ingress `without_auth`. Each takes the plain string, which never ends, or the reason with the last day
 it holds:
 
 ```yaml
@@ -429,7 +437,7 @@ status:
 
 | Field | Meaning |
 |---|---|
-| `reason` | required, the same text the plain form holds; a [text](#text-in-several-languages) for `internal`, a string elsewhere |
+| `reason` | required, the same text the plain form holds; a [text](#text-in-several-languages) for `internal` and `uncatalogued`, a string elsewhere |
 | `until` | the last day the waiver holds, `YYYY-MM-DD`; `aye check` warns from fourteen days before and fails from the day after, see [waivers end](rules.md#waivers-end) |
 
 A baseline `skip` already is a map, so `until` sits next to its `reason`:

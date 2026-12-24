@@ -2,7 +2,11 @@
 
 The last run of a dump job (label `backup`) exited with an error, or exited 0 without leaving
 a fresh, non-empty file at its output. The previous dump is still there; what is at risk is
-today's copy, and the off-site copy of tonight copies yesterday's file again. Setup:
+today's copy, here and off-site. When the output of the job is a file, the one the failed run left
+is not taken for a dump: the wrapper moves it to `<backup>.failed` beside the output, and the
+[offsite](../modules.md#offsite) agent passes over it, waits for a good one and does not count
+yesterday's file as a copy. When the output is a **directory**, nothing is moved: the newest file in
+it may be half a dump, and the agent may have copied it already (step 4). Setup:
 [backups](../modules.md#backups).
 
 The label names either a job of the manifest (`backups.jobs.<name>`, run by its systemd timer
@@ -17,16 +21,38 @@ or by your own cron) or a built-in dump: `secrets` (the `infisical-backup` servi
    `docker compose exec node-exporter cat /textfile/ayeops_backup_job_<backup>.prom`):
    `ayeops_backup_last_exit_code` is the exit code of the dump command, `0` with
    `last_size_bytes 0` means it wrote nothing, `0` with a size means the output was not newer
-   than the start of the run (the command wrote somewhere else).
+   than the start of the run (the command wrote somewhere else) or smaller than the job's
+   `min_bytes`; the wrapper's line in the journal says which.
 2. The command's own output: `journalctl -u ayeops-<host>-backup-<backup>.service` for a job
    with a `command` in the manifest, the cron mail or `grep CRON /var/log/syslog` for your own
-   cron line. The wrapper adds one line, `backup_run.sh: <backup> failed with exit code <n>`.
+   cron line. The wrapper adds `backup_run.sh: <backup> failed with exit code <n>`, and
+   `backup_run.sh: moved <output> of the failed run to <backup>.failed` when the run left a file.
+   The next failure replaces that file, a success leaves it: delete it once you have looked at it.
+   When the dump itself was fine and only a later step of the command failed, such as deleting old
+   dumps, rename it back.
 3. Usual causes: the database refused the login (a changed password), the disk is full
    (`df -h` and the `disk-full` alert), the job ran as a user that cannot write the output
-   directory, the dump tool is a major version older than the server.
-4. Run the job once: `systemctl start ayeops-<host>-backup-<backup>.service` for a job with a
-   timer, the same line as the cron otherwise. The wrapper writes the metrics again, and a
-   success clears the alert at the next scrape.
+   directory, the dump tool is a major version older than the server. The code of a `command`
+   with a pipe is the one of its last failed stage: `141` is a stage whose reader stopped early
+   (`| head`), `127` a tool that is missing, `bash` included when `/bin/sh` has no `pipefail`
+   ([pipelines](../modules.md#pipelines)).
+4. Only for a job whose output is a directory: the failed run may have left half a dump there, or
+   nothing at all, as after a refused login. Compare the time of the newest file with the start of
+   the run, `date -d @<seconds>` of `ayeops_backup_last_start_timestamp_seconds` in the file of
+   step 1. An **older** file is the previous good dump: keep it, and go on with step 5. Only a file
+   that is not older than the start comes from the failed run: delete it before the next copy takes
+   it, unless the dump itself was fine (step 2). Then see what went off-site: `last_file` in
+   `docker compose exec offsite cat /state/state.json`, or the newest [snapshot](offsite.md). When
+   it is the file you deleted, today's copy is worthless: until the next daily copy, restore from
+   the snapshot before it.
+5. Run the job once: `systemctl start ayeops-<host>-backup-<backup>.service` for a job with a
+   timer, the same line as the cron otherwise. Do not run the cron line by hand while the scheduled
+   run is still active: two runs that overlap and write the same file spoil it, and when one of them
+   fails, the wrapper sets aside the file the other is still writing or has just written. Give runs
+   that can overlap different output names. systemd starts no second run of an active service. The
+   wrapper writes the metrics again, and a success clears the alert at the next scrape. When the
+   off-site copy of today failed for want of this dump, the agent copies the new one within
+   `retry_minutes` plus `settle_minutes`.
 
 The alert clears once a run of the job succeeds. If the job left the manifest, its old file is
 ignored: alerts only cover declared jobs. If it fails again by the next scheduled run,

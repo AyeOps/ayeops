@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import os
 import re
+import shutil
 import sys
 import tempfile
 from collections import OrderedDict
@@ -27,6 +28,18 @@ RENDERED = ROOT / "examples" / "rendered"
 EXAMPLE_STAMP = Stamp("2026-01-01 00:00 UTC", "example")
 WAIT = 300.0
 TEMP = {repr(tempfile.gettempdir())[1:-1], Path(tempfile.gettempdir()).as_posix()}
+
+
+HOST_TOOLS = {"setsid": 'exec "$@"\n', "flock": '[ "$1" = -n ]\n'}
+
+
+def missing_host_tools() -> dict[str, str]:
+    return {name: body for name, body in HOST_TOOLS.items() if shutil.which(name) is None}
+
+
+def on_a_host(script: str) -> str:
+    shims = "".join(f"{name}() {{ ({body}); }}\n" for name, body in missing_host_tools().items())
+    return shims + script
 
 
 def in_lang(html: str, lang: str) -> str:

@@ -5,6 +5,7 @@
   "ignorePaths": ["**/node_modules/**", "tests/fixtures/**", "cloud/status/contract/fixtures/**"],
   "schedule": ["* * * * 1"],
   "minimumReleaseAge": "14 days",
+  "constraints": { "uv": "0.13.9" },
   "internalChecksFilter": "strict",
   "automerge": false,
   "prHourlyLimit": 0,
@@ -35,7 +36,7 @@
       "description": "Images the workflows and the e2e box run with docker run, pinned by tag and digest so a bump moves both",
       "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/", "/^tests/e2e/box\\.sh$/"],
       "matchStrings": [
-        "\\s(?<depName>[a-z0-9][a-z0-9._-]*(?:/[a-z0-9._-]+)+):(?<currentValue>[A-Za-z0-9][A-Za-z0-9._-]*)@(?<currentDigest>sha256:[a-f0-9]{64})"
+        "[\\s\"'](?<depName>[a-z0-9][a-z0-9._-]*(?:/[a-z0-9._-]+)+):(?<currentValue>[A-Za-z0-9][A-Za-z0-9._-]*)@(?<currentDigest>sha256:[a-f0-9]{64})"
       ],
       "datasourceTemplate": "docker"
     }
@@ -60,11 +61,23 @@
       "groupName": "container images"
     },
     {
-      "description": "An image bump also changes the derived parts of the committed example render (the image lists of the vulns and eol agents, the portal, the render index), so every image branch renders the example again and commits only examples/rendered; the host's Renovate runs it only when its allowedCommands lists this exact command",
+      "description": "GHCR, Quay and a long tag list on Docker Hub give no push date, and an update without one would wait for ever and without a word; it is offered at once and the digest pin and the review stay",
+      "matchDatasources": ["docker"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "Docker Hub dates a tag by its last push and an official image is pushed again every week or two, so its two-week wait never ends and a security release would stay out; these images come from docker-library and are offered at once",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["/^(docker\\.io/library/)?[^/]+$/"],
+      "minimumReleaseAge": "0 days"
+    },
+    {
+      "description": "An image bump also changes the derived parts of the committed example render (the image lists of the vulns and eol agents, the portal, the render index), so every image branch renders the example again and commits only examples/rendered; the first command installs the locked wheels alone and the second runs the checkout, so no package is built next to the token; the host's Renovate runs them only when its allowedCommands lists both exact commands",
       "matchDatasources": ["docker"],
       "postUpgradeTasks": {
         "commands": [
-          "uv run --frozen --no-dev aye render examples/acme.yaml -o examples/rendered --build-time \"2026-01-01 00:00 UTC\" --commit example"
+          "uv sync --frozen --no-dev --no-install-project --no-build",
+          "uv run --no-sync --directory src python -m ayeops render ../examples/acme.yaml -o ../examples/rendered --build-time \"2026-01-01 00:00 UTC\" --commit example"
         ],
         "fileFilters": ["examples/rendered/**"],
         "executionMode": "branch",
@@ -82,6 +95,19 @@
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["minor", "patch", "digest"],
       "groupName": "github actions"
+    },
+    {
+      "description": "The uv that builds and renders, in the workflows and in the constraint above, moves in one PR; the longer wait lets a setup-uv release carry its checksum first, which require-checksums asks for",
+      "matchPackageNames": ["astral-sh/uv", "uv"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "uv",
+      "minimumReleaseAge": "30 days"
+    },
+    {
+      "description": "The uv image of the e2e box has the uv version of the workflows, which a test holds; GHCR gives no push date, so an update would be offered weeks before the 30 days of the rule above are over, and the image is moved by hand in that PR",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ghcr.io/astral-sh/uv"],
+      "enabled": false
     },
     {
       "description": "npm packages of the status worker: one weekly PR for minor and patch",

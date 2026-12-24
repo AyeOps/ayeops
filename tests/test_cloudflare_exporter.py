@@ -4,9 +4,12 @@ import importlib.util
 import json
 import re
 import sys
+import threading
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import ModuleType
 from typing import Any
 
@@ -15,7 +18,8 @@ import yaml
 
 from ayeops.registry import Module
 from ayeops.render import _jinja
-from tests.conftest import ROOT, rules_hit
+from tests.broken_http import BROKEN, answering, refused
+from tests.conftest import ROOT, WAIT, rules_hit
 
 MODULES = ROOT / "src" / "ayeops" / "modules"
 FIXTURES = ROOT / "tests" / "fixtures" / "cloudflare"
@@ -945,9 +949,14 @@ def test_poll_logs_and_counters_accumulate_across_polls() -> None:
     assert metrics['ayeops_cloudflare_query_errors_total{dataset="day"}'] == 2
 
 
-def test_metrics_before_the_first_poll_hold_only_the_counters() -> None:
+def test_metrics_before_the_first_poll_hold_the_counters_and_the_start() -> None:
     ex, _ = exporter(FakeApi())
-    assert series(ex.metrics()) == {"ayeops_cloudflare_graphql_queries_total": 0}
+    ex.polled = 5.0
+    assert series(ex.metrics()) == {
+        "ayeops_cloudflare_graphql_queries_total": 0,
+        "ayeops_cloudflare_poll_timestamp_seconds": 5,
+        "ayeops_cloudflare_poll_max_age_seconds": 1500,
+    }
 
 
 def test_queries_are_graphql_documents_naming_the_fields_the_parsers_read() -> None:
@@ -1042,3 +1051,132 @@ def test_poll_duration_is_the_elapsed_time() -> None:
     ex.refresh(NOW)
     spent = time.monotonic() - began
     assert 0 <= logs[-1]["seconds"] <= spent + 0.01
+
+
+@pytest.mark.parametrize("raw", BROKEN.values(), ids=BROKEN)
+def test_a_broken_response_fails_its_query_and_the_poll_goes_on(raw: bytes) -> None:
+    with answering(raw) as url:
+        api = FakeApi()
+        ex, logs = exporter(api)
+        ex.refresh(NOW)
+        ex.client._post = lambda _, body, headers: cf.http_post(url, body, headers)
+        ex.zones.clear()
+        ex.config.zones.append("late.example")
+        ex.client._get = lambda _, headers: cf.http_get(url, headers)
+        ex.refresh(NOW + timedelta(minutes=5))
+    metrics = series(ex.metrics())
+    success = {k: v for k, v in metrics.items() if k.startswith("ayeops_cloudflare_query_success{")}
+    assert len(success) == 7
+    assert set(success.values()) == {0}
+    assert metrics["ayeops_cloudflare_poll_timestamp_seconds"] == NOW.timestamp() + 300
+    assert all(record["error"] for record in logs if record["event"].endswith("_failed"))
+
+
+def test_an_unreachable_api_is_a_cloudflare_error_with_a_reason() -> None:
+    with pytest.raises(cf.CloudflareError, match="urlopen error"):
+        cf.http_get(refused(), {})
+    assert cf.reason(TimeoutError()) == "TimeoutError"
+
+
+def test_an_answer_of_an_unexpected_shape_fails_only_its_dataset() -> None:
+    api = FakeApi({"d1.json": {"data": ["not", "an", "object"]}})
+    ex, _ = exporter(api, zones=[])
+    ex.refresh(NOW)
+    metrics = series(ex.metrics())
+    account = "0123456789abcdef0123456789abcdef"
+    success = "ayeops_cloudflare_query_success"
+    assert metrics[f'{success}{{dataset="d1",target="{account}"}}'] == 0
+    assert metrics[f'{success}{{dataset="workers",target="{account}"}}'] == 1
+
+
+def test_the_refresh_interval_comes_from_the_environment() -> None:
+    assert cf.config_from({"AYE_CLOUDFLARE_REFRESH_SECONDS": "60"}).max_age == 780
+    assert cf.config_from({}).refresh_seconds == cf.Config([], []).refresh_seconds == 300
+
+
+class Stop(Exception):
+    pass
+
+
+def test_a_poll_that_raises_is_logged_and_the_next_one_still_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ex, logs = exporter(FakeApi())
+    polls: list[int] = []
+    naps: list[float] = []
+
+    def refresh() -> None:
+        polls.append(1)
+        raise RuntimeError("boom")
+
+    def sleep(seconds: float) -> None:
+        naps.append(seconds)
+        if len(naps) == 2:
+            raise Stop
+
+    monkeypatch.setattr(ex, "refresh", refresh)
+    with pytest.raises(Stop):
+        cf.run_forever(ex, sleep)
+    assert len(polls) == 2
+    assert naps == [300, 300]
+    assert logs == [{"event": "poll_crashed", "error": "RuntimeError('boom')"}] * 2
+
+
+def test_health_fails_once_the_last_complete_poll_is_older_than_three_intervals() -> None:
+    now = [1000.0]
+    ex, _ = exporter(FakeApi())
+    ex.clock = lambda: now[0]
+    ex.polled = 1000.0
+    server = cf.make_server(ex, 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        now[0] = 1000.0 + 3 * 300 + 600
+        with urllib.request.urlopen(f"{base}/health", timeout=WAIT) as response:
+            assert (response.status, response.read()) == (200, b"ok\n")
+        now[0] += 1
+        with pytest.raises(urllib.error.HTTPError) as stale:
+            urllib.request.urlopen(f"{base}/health", timeout=WAIT)
+        assert (stale.value.code, stale.value.read()) == (503, b"stale\n")
+        with urllib.request.urlopen(f"{base}/metrics", timeout=WAIT) as response:
+            text = response.read().decode()
+        assert "ayeops_cloudflare_poll_timestamp_seconds 1000\n" in text
+        assert "ayeops_cloudflare_poll_max_age_seconds 1500\n" in text
+        with pytest.raises(urllib.error.HTTPError) as missing:
+            urllib.request.urlopen(f"{base}/other", timeout=WAIT)
+        assert missing.value.code == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_poll_that_raises_does_not_renew_the_poll_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    ex, _ = exporter(FakeApi())
+    ex.polled = 1.0
+
+    def crash(*args: Any) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ex, "collect_account", crash)
+    cf.poll_once(ex)
+    assert ex.polled == 1.0
+    monkeypatch.undo()
+    cf.poll_once(ex)
+    assert ex.polled > 1.0
+
+
+def test_the_stale_alert_compares_the_poll_time_with_the_exported_limit(
+    modules: dict[str, Module],
+) -> None:
+    alert = next(
+        a for a in modules["cloudflare"].alerts if a["name"] == "cloudflare-exporter-stale"
+    )
+    assert alert["expr"] == (
+        "time() - max by (host, project, group) (ayeops_cloudflare_poll_timestamp_seconds)"
+        " > bool max by (host, project, group) (ayeops_cloudflare_poll_max_age_seconds)"
+    )
+    assert (alert["for"], alert["severity"], alert["runbook"]) == (
+        "10m",
+        "warning",
+        "cloudflare-exporter-stale",
+    )

@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from tests.broken_http import BROKEN, answering
 from tests.conftest import ROOT, WAIT
 
 ADMIN = ROOT / "src" / "ayeops" / "modules" / "objectstore" / "files" / "reststore_admin.py"
@@ -39,14 +40,41 @@ admin = load_admin()
 
 
 REPO = admin.Repo("edge", 7, 4, 3, "AYE_RESTSTORE_EDGE_RESTIC_PASSWORD")
+TWO_DAYS = admin.Repo("edge", 2, 0, 0, "AYE_RESTSTORE_EDGE_RESTIC_PASSWORD")
+
+
+NOW = dt.datetime(2026, 10, 24, 12, 0, tzinfo=UTC).timestamp()
+DAY = 86400
+
+
+def day_of(month: int, day: int, hour: int = 0) -> float:
+    return dt.datetime(2026, month, day, hour, tzinfo=UTC).timestamp()
+
+
+def item(name: str, moment: float, offset: int = 0) -> dict[str, str]:
+    zone = dt.timezone(dt.timedelta(hours=offset))
+    return {"id": name, "time": dt.datetime.fromtimestamp(moment, zone).isoformat()}
+
+
+def groups(*pairs: tuple[Sequence[Any], Sequence[Any]]) -> Any:
+    listed = [
+        {"keep": [item(*one) for one in keep], "remove": [item(*one) for one in remove] or None}
+        for keep, remove in pairs
+    ]
+    return admin.Done(0, json.dumps(listed), "")
+
+
+A = ("a", NOW - DAY)
+B = ("b", NOW - 2 * DAY)
+C = ("c", NOW - 40 * DAY)
+SEEN = admin.Baseline(NOW - DAY, NOW - DAY, ("a", "b", "c"))
 
 
 class FakeRestic:
     def __init__(self, replies: dict[str, Any] | None = None) -> None:
-        keep = [{"keep": [{"id": "a"}, {"id": "b"}], "remove": [{"id": "c"}]}]
         self.replies = {
             "unlock": admin.Done(0, "", ""),
-            "forget": admin.Done(0, json.dumps(keep), ""),
+            "forget": groups(([A, B], [C])),
             "prune": admin.Done(0, "", ""),
             **(replies or {}),
         }
@@ -54,6 +82,8 @@ class FakeRestic:
 
     def run(self, repo: str, password: str, args: Sequence[str]) -> Any:
         self.calls.append((repo, password, list(args)))
+        if args[0] == "forget" and "--dry-run" not in args:
+            return self.replies.get("remove", admin.Done(0, "", ""))
         return self.replies[args[0]]
 
 
@@ -66,65 +96,323 @@ class Clock:
         return self.now
 
 
-NOW = dt.datetime(2026, 10, 24, 12, 0, tzinfo=UTC).timestamp()
+def maintain(
+    restic: Any,
+    repo: Any = TWO_DAYS,
+    baseline: Any = SEEN,
+    accepted: frozenset[str] = frozenset(),
+    listed: frozenset[str] = frozenset(),
+) -> Any:
+    return admin.maintain(restic, repo, Path("/data"), "pw", Clock(NOW), baseline, accepted, listed)
 
 
-def test_maintain_unlocks_forgets_by_the_clients_policy_and_prunes() -> None:
+def test_maintain_forgets_exactly_the_snapshots_it_has_checked_and_prunes() -> None:
     restic = FakeRestic()
-    outcome = admin.maintain(restic, REPO, Path("/data"), "pw", Clock(NOW))
+    done = maintain(restic)
     location = str(Path("/data") / "edge")
+    policy = ["--host", "edge", "--group-by", "host", "--keep-within", "7d", "--keep-daily", "2"]
     assert restic.calls == [
         (location, "pw", ["unlock"]),
-        (
-            location,
-            "pw",
-            [
-                "forget",
-                "--json",
-                "--host",
-                "edge",
-                "--group-by",
-                "host",
-                "--keep-daily",
-                "7",
-                "--keep-weekly",
-                "4",
-                "--keep-monthly",
-                "3",
-            ],
-        ),
+        (location, "pw", ["forget", "--dry-run", "--json", *policy]),
+        (location, "pw", ["forget", "c"]),
         (location, "pw", ["prune"]),
     ]
-    assert outcome == admin.Outcome(NOW + 1, True, "", NOW + 2, 2, True)
+    assert done == admin.Pass(
+        admin.Outcome(NOW + 1, True, "", NOW + 2, 2, True, 0),
+        admin.Baseline(NOW + 1, NOW - DAY, ("a", "b")),
+        (),
+        "forget and prune passed",
+    )
+
+
+def test_a_policy_that_removes_nothing_runs_no_forget_without_ids() -> None:
+    restic = FakeRestic({"forget": groups(([A, B], []))})
+    assert maintain(restic).outcome.ok is True
+    assert [call[2][0] for call in restic.calls] == ["unlock", "forget", "prune"]
 
 
 def test_maintain_reports_forget_and_prune_failures_and_retention_drift() -> None:
     failing = admin.Done(1, "", '{"message_type":"exit_error","message":"locked\\nmore"}')
-    outcome = admin.maintain(FakeRestic({"forget": failing}), REPO, Path("/d"), "p", Clock(NOW))
-    assert outcome == admin.Outcome(NOW + 1, False, "restic forget failed (1): locked")
-    restic = FakeRestic({"prune": admin.Done(3, "", "disk full")})
-    outcome = admin.maintain(restic, REPO, Path("/d"), "p", Clock(NOW))
-    assert outcome == admin.Outcome(
-        NOW + 1, False, "restic prune failed (3): disk full", None, 2, True
+    restic = FakeRestic({"forget": failing})
+    expected = admin.Pass(admin.Outcome(NOW + 1, False, "restic forget failed (1): locked"))
+    assert maintain(restic) == expected
+    assert [call[2][0] for call in restic.calls] == ["unlock", "forget"]
+    restic = FakeRestic({"remove": failing})
+    assert maintain(restic) == expected
+    assert [call[2][0] for call in restic.calls] == ["unlock", "forget", "forget"]
+    seen = admin.Baseline(NOW + 1, NOW - DAY, ("a", "b"))
+    assert maintain(FakeRestic({"prune": admin.Done(3, "", "disk full")})) == admin.Pass(
+        admin.Outcome(NOW + 1, False, "restic prune failed (3): disk full", None, 2, True, 0), seen
     )
-    groups = [{"keep": [{"id": "a"}]}, {"keep": [{"id": "b"}]}]
-    restic = FakeRestic({"forget": admin.Done(0, json.dumps(groups), "")})
-    outcome = admin.maintain(restic, REPO, Path("/d"), "p", Clock(NOW))
-    assert outcome == admin.Outcome(
-        NOW + 1, False, "restic kept 2 snapshots in 2 groups, the policy keeps 14", None, 2, False
+    assert maintain(FakeRestic({"forget": groups(([A], []), ([B], []))})) == admin.Pass(
+        admin.Outcome(
+            NOW + 1,
+            False,
+            "restic kept 0 snapshots older than 7 days in 2 groups, the policy keeps 2",
+            None,
+            2,
+            False,
+            0,
+        ),
+        seen,
     )
+
+
+def test_the_policy_bounds_only_the_snapshots_older_than_the_window() -> None:
     small = admin.Repo("edge", 1, 0, 0, "X")
-    keep = [{"keep": [{"id": "a"}, {"id": "b"}]}]
-    restic = FakeRestic({"forget": admin.Done(0, json.dumps(keep), "")})
-    assert admin.maintain(restic, small, Path("/d"), "p", Clock(NOW)).retention_ok is False
-    exact = admin.Repo("edge", 2, 0, 0, "X")
-    assert admin.maintain(restic, exact, Path("/d"), "p", Clock(NOW)).ok is True
+    accepted = frozenset({"f"})
+    far, edge, near = (("f", A[1] + 7 * DAY + shift) for shift in (30 * DAY, 0, -1))
+    for keep, ok in (([far, A, B], False), ([far, A], True), ([edge, A, B], False)):
+        done = maintain(FakeRestic({"forget": groups((keep, []))}), small, accepted=accepted)
+        assert (done.outcome.ok, done.outcome.retention_ok) == (ok, ok)
+        assert done.outcome.snapshots == len(keep)
+    assert done.outcome.error == (
+        "restic kept 2 snapshots older than 7 days in 1 groups, the policy keeps 1"
+    )
+    done = maintain(FakeRestic({"forget": groups(([near, A, B], []))}), small, accepted=accepted)
+    assert (done.outcome.ok, done.outcome.retention_ok) == (True, True)
 
 
-def test_policy_flags_skip_zero_counts_and_bound_sums_them() -> None:
-    assert admin.Repo("x", 0, 2, 0, "X").flags() == ["--keep-weekly", "2"]
-    assert admin.Repo("x", 1, 0, 5, "X").flags() == ["--keep-daily", "1", "--keep-monthly", "5"]
+def planned(repo: Any, **times: float) -> tuple[str, str]:
+    snapshots = [admin.Snapshot(name, moment) for name, moment in sorted(times.items())]
+    plan = admin.make_plan(repo, 1, snapshots, NOW)
+    assert plan.groups == 1
+    kept, dropped = ("".join(snapshot.id for snapshot in part) for part in (plan.keep, plan.remove))
+    return kept, dropped
+
+
+def test_the_window_ends_with_the_newest_snapshot_that_is_not_in_the_future() -> None:
+    one = admin.Repo("edge", 1, 0, 0, "X")
+    week = 7 * DAY
+    assert planned(one, a=NOW - DAY - week, b=NOW - DAY, c=NOW - DAY - week + 1) == ("bc", "a")
+    assert planned(one, a=NOW - week, b=NOW, c=NOW - week + 1) == ("bc", "a")
+    assert planned(one, a=NOW - week, b=NOW, c=NOW - week + 1, d=NOW + DAY) == ("dbc", "a")
+    assert planned(one, a=NOW + 60, b=NOW + 120) == ("ba", "")
+    assert planned(one) == ("", "")
+
+
+def test_the_policy_keeps_the_newest_snapshot_of_each_utc_day_week_and_month() -> None:
+    days = {"a": day_of(10, 24), "b": day_of(10, 10, 23), "c": day_of(10, 10), "d": day_of(10, 9)}
+    assert planned(admin.Repo("edge", 2, 0, 0, "X"), **days) == ("ab", "cd")
+    assert planned(admin.Repo("edge", 3, 0, 0, "X"), **days) == ("abd", "c")
+    weeks = {"a": day_of(10, 24), "b": day_of(10, 11, 23), "c": day_of(10, 5), "d": day_of(10, 4)}
+    assert planned(admin.Repo("edge", 0, 2, 0, "X"), **weeks) == ("ab", "cd")
+    assert planned(admin.Repo("edge", 0, 3, 0, "X"), **weeks) == ("abd", "c")
+    months = {"a": day_of(10, 24), "b": day_of(9, 30, 23), "c": day_of(9, 1), "d": day_of(8, 31)}
+    assert planned(admin.Repo("edge", 0, 0, 2, "X"), **months) == ("ab", "cd")
+    assert planned(admin.Repo("edge", 0, 0, 3, "X"), **months) == ("abd", "c")
+    years = {"a": day_of(10, 24), "b": day_of(10, 24) - 364 * DAY, "c": day_of(10, 1) - 365 * DAY}
+    assert planned(admin.Repo("edge", 0, 0, 2, "X"), **years) == ("ab", "c")
+    assert planned(admin.Repo("edge", 0, 2, 0, "X"), **years) == ("ab", "c")
+
+
+def test_the_oldest_snapshot_stays_while_the_policy_has_a_count_left() -> None:
+    days = {"a": day_of(10, 24), "b": day_of(9, 9, 20), "c": day_of(9, 9, 10), "d": day_of(9, 9)}
+    assert planned(admin.Repo("edge", 2, 0, 0, "X"), **days) == ("ab", "cd")
+    for repo in (
+        admin.Repo("edge", 3, 0, 0, "X"),
+        admin.Repo("edge", 0, 3, 0, "X"),
+        admin.Repo("edge", 0, 0, 3, "X"),
+        REPO,
+    ):
+        assert planned(repo, **days) == ("abd", "c")
+
+
+def test_policy_flags_keep_a_window_of_at_least_a_week_and_bound_sums_the_counts() -> None:
+    within = ["--keep-within", "7d"]
+    assert admin.Repo("x", 0, 2, 0, "X").flags() == [*within, "--keep-weekly", "2"]
+    assert admin.Repo("x", 1, 0, 5, "X").flags() == [
+        *within,
+        "--keep-daily",
+        "1",
+        "--keep-monthly",
+        "5",
+    ]
+    assert admin.Repo("x", 8, 0, 0, "X").flags() == ["--keep-within", "8d", "--keep-daily", "8"]
+    policy = ["--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3"]
+    assert REPO.flags() == [*within, *policy]
     assert REPO.bound() == 14
+
+
+def test_the_first_pass_records_the_snapshots_and_removes_none() -> None:
+    restic = FakeRestic()
+    assert maintain(restic, baseline=None) == admin.Pass(
+        admin.Outcome(NOW + 1, True, "", NOW + 2, 3, None, 0),
+        admin.Baseline(NOW + 1, NOW - DAY, ("a", "b", "c")),
+        (),
+        "first pass, 3 snapshots recorded and none removed",
+    )
+    assert [call[2][0] for call in restic.calls] == ["unlock", "forget"]
+    assert "--dry-run" in restic.calls[1][2]
+    empty = maintain(FakeRestic({"forget": groups()}), baseline=None)
+    assert (empty.baseline, empty.outcome.ok) == (None, True)
+    assert empty.note == "first pass, 0 snapshots recorded and none removed"
+    assert admin.Plan(0, (), ()).newest() == 0.0
+    future = groups(([("f", NOW + 2 * DAY), A], []))
+    done = maintain(FakeRestic({"forget": future}), baseline=None)
+    assert (done.suspects, done.baseline) == (("f",), None)
+
+
+def test_a_back_dated_snapshot_stops_the_retention_before_it_removes_anything() -> None:
+    restic = FakeRestic({"forget": groups(([A, ("x", B[1] + 300)], [B, C]))})
+    done = maintain(restic)
+    assert done == admin.Pass(
+        admin.Outcome(
+            NOW + 1,
+            False,
+            "1 of 4 snapshots are older than the last seen one, in the future or too many for"
+            " the time passed: nothing was removed, see suspect-edge",
+            None,
+            4,
+            None,
+            1,
+        ),
+        None,
+        ("x",),
+    )
+    assert [call[2][0] for call in restic.calls] == ["unlock", "forget"]
+    accepted = maintain(restic, accepted=frozenset({"x"}))
+    assert accepted.outcome.ok is True
+    assert accepted.baseline.ids == ("a", "x", "b")
+
+
+def test_suspects_are_the_new_snapshots_out_of_order_or_too_many_for_the_time_passed() -> None:
+    base = admin.Baseline(NOW, 1000.0, ("old",))
+    old = admin.Snapshot("old", 10.0)
+
+    def found(now: float, *times: float) -> tuple[str, ...]:
+        fresh = [admin.Snapshot(f"n{index}", time) for index, time in enumerate(times)]
+        result: tuple[str, ...] = admin.find_suspects(
+            [old, *fresh], base, frozenset(), frozenset(), now
+        )
+        return result
+
+    assert found(NOW, 1000.0, 1000.5, 999.0) == ("n0", "n2")
+    assert found(NOW, NOW + 3600) == ()
+    assert found(NOW, NOW + 3601) == ("n0",)
+    assert found(NOW + DAY - 1, *[2000.0] * 3) == ()
+    assert found(NOW + DAY - 1, *[2000.0] * 4) == ("n0", "n1", "n2", "n3")
+    assert found(NOW + DAY, *[2000.0] * 4) == ()
+    assert found(NOW + DAY, *[2000.0] * 5) == ("n0", "n1", "n2", "n3", "n4")
+    many = [admin.Snapshot(str(index), 1.0) for index in range(50)]
+    assert admin.find_suspects(many, None, frozenset(), frozenset(), NOW) == ()
+
+
+def test_a_listed_snapshot_stays_suspect_until_it_is_accepted_or_gone() -> None:
+    base = admin.Baseline(NOW, 1000.0, ("old",))
+    new = [admin.Snapshot(name, 2000.0) for name in ("a", "b", "c", "d", "e")]
+
+    def found(baseline: Any, accepted: set[str], listed: set[str], count: int) -> str:
+        return "".join(
+            admin.find_suspects(new[:count], baseline, frozenset(accepted), frozenset(listed), NOW)
+        )
+
+    assert found(base, set(), {"b", "gone"}, 3) == "b"
+    assert found(None, set(), {"b", "gone"}, 3) == "b"
+    assert found(base, {"b"}, {"b", "c"}, 3) == "c"
+    assert found(base, {"b"}, {"b"}, 3) == ""
+    assert found(base, set(), {"b"}, 4) == "b"
+    assert found(base, set(), {"b"}, 5) == "abcde"
+
+
+class Repository:
+    def __init__(self) -> None:
+        self.held: dict[str, float] = {}
+        self.offsets: dict[str, int] = {}
+
+    def local(self, name: str) -> dt.datetime:
+        zone = dt.timezone(dt.timedelta(hours=self.offsets.get(name, 0)))
+        return dt.datetime.fromtimestamp(self.held[name], zone)
+
+    def bucketed(self, ordered: list[str], key: Any, count: int) -> set[str]:
+        keep: set[str] = set()
+        last = None
+        for name in ordered:
+            value = key(self.local(name))
+            if count and (value != last or name == ordered[-1]):
+                keep.add(name)
+                last, count = value, count - 1
+        return keep
+
+    def run(self, repo: str, password: str, args: Sequence[str]) -> Any:
+        if args[0] != "forget":
+            return admin.Done(0, "", "")
+        if "--dry-run" not in args:
+            for name in args[1:]:
+                del self.held[name]
+            return admin.Done(0, "", "")
+        options = dict(zip(args[3::2], args[4::2], strict=True))
+        ordered = sorted(self.held, key=lambda name: self.held[name], reverse=True)
+        since = self.held[ordered[0]] - int(options["--keep-within"].rstrip("d")) * DAY
+        keep = {name for name in ordered if self.held[name] > since}
+        keep |= self.bucketed(ordered, lambda day: day.date(), int(options.get("--keep-daily", 0)))
+        keep |= self.bucketed(
+            ordered, lambda day: day.isocalendar()[:2], int(options.get("--keep-weekly", 0))
+        )
+        keep |= self.bucketed(
+            ordered, lambda day: (day.year, day.month), int(options.get("--keep-monthly", 0))
+        )
+        rows = [(name, self.held[name], self.offsets.get(name, 0)) for name in ordered]
+        return groups(
+            ([row for row in rows if row[0] in keep], [row for row in rows if row[0] not in keep])
+        )
+
+
+def test_shadow_snapshots_of_a_taken_over_client_never_displace_the_real_history() -> None:
+    repository = Repository()
+    baseline = None
+    for day in range(200):
+        now = NOW + day * DAY
+        repository.held[f"real{day}"] = now - 6 * 3600
+        done = admin.maintain(
+            repository, REPO, Path("/data"), "pw", Clock(now), baseline, frozenset(), frozenset()
+        )
+        assert done.outcome.ok is True
+        baseline = done.baseline
+    real = dict(repository.held)
+    assert 11 <= len(real) <= 14
+    now = NOW + 200 * DAY
+    shadows = {f"shadow-{name}": moment + 300 for name, moment in real.items()}
+    repository.held |= shadows | {"shadow-first": min(real.values()) - DAY}
+    done = admin.maintain(
+        repository, REPO, Path("/data"), "pw", Clock(now), baseline, frozenset(), frozenset()
+    )
+    assert done.outcome.ok is False
+    assert set(real) <= set(repository.held)
+    assert done.outcome.suspects == len(shadows)
+    assert "shadow-real199" not in done.suspects
+
+
+@pytest.mark.parametrize(
+    ("repo", "boundary", "real"),
+    [
+        (
+            admin.Repo("edge", 0, 0, 3, "X"),
+            day_of(11, 1),
+            {"dropped": day_of(8, 31), "older": day_of(9, 30), "last": day_of(10, 31, 12)},
+        ),
+        (
+            admin.Repo("edge", 0, 3, 0, "X"),
+            day_of(11, 2),
+            {"dropped": day_of(10, 14), "older": day_of(10, 21), "last": day_of(11, 1, 12)},
+        ),
+    ],
+    ids=["month", "monday"],
+)
+def test_the_utc_offset_of_a_snapshot_does_not_move_it_into_another_month_or_week(
+    repo: Any, boundary: float, real: dict[str, float]
+) -> None:
+    repository = Repository()
+    repository.held = {**real, "n1": boundary - 60, "n2": boundary, "n3": boundary + 60}
+    repository.offsets = {"n1": 14, "n2": -12, "n3": 14}
+    seen = admin.Baseline(boundary - DAY / 2, real["last"], tuple(real))
+    clock = Clock(boundary + 3600)
+    done = admin.maintain(
+        repository, repo, Path("/data"), "pw", clock, seen, frozenset(), frozenset()
+    )
+    assert (done.outcome.ok, done.outcome.retention_ok, done.outcome.snapshots) == (True, True, 5)
+    assert set(repository.held) == {"older", "last", "n1", "n2", "n3"}
+    assert set(done.baseline.ids) == set(repository.held)
 
 
 def test_parse_repos_and_forget() -> None:
@@ -143,8 +431,16 @@ def test_parse_repos_and_forget() -> None:
     assert admin.parse_repos("") == ()
     with pytest.raises(ValueError, match="JSON list"):
         admin.parse_repos("{}")
-    assert admin.parse_forget("") == (0, 0)
-    assert admin.parse_forget('[{"keep": [{"id": "a"}]}, {"keep": null}]') == (2, 1)
+    assert admin.parse_forget("") == (0, ())
+    listed = (
+        '[{"keep": [{"id": "a", "time": "1970-01-01T01:00:01.123456789+01:00"}]},'
+        ' {"keep": null, "remove": [{"id": "b", "time": "1970-01-01T00:00:02Z"}]}]'
+    )
+    a, b = admin.Snapshot("a", 1.123456), admin.Snapshot("b", 2.0)
+    assert admin.parse_forget(listed) == (2, (a, b))
+    plan = admin.Plan(2, (a,), (b,))
+    assert plan.snapshots() == (a, b)
+    assert plan.newest() == 2.0
     with pytest.raises(ValueError, match="list"):
         admin.parse_forget("{}")
 
@@ -185,7 +481,7 @@ def replace_attempt(outcome: Any, attempt: float) -> Any:
 
 def store(tmp_path: Path, restic: FakeRestic, environ: dict[str, str], **kw: Any) -> Any:
     config = admin.Config(
-        repos=(REPO, admin.Repo("db", 1, 0, 0, "AYE_RESTSTORE_DB_RESTIC_PASSWORD")),
+        repos=(TWO_DAYS, admin.Repo("db", 1, 0, 0, "AYE_RESTSTORE_DB_RESTIC_PASSWORD")),
         schedule=(11, 0),
         timezone="UTC",
         retry_seconds=3600,
@@ -197,7 +493,8 @@ def store(tmp_path: Path, restic: FakeRestic, environ: dict[str, str], **kw: Any
         quota_bytes=1000,
         port=0,
     )
-    return admin.Store(config, restic, environ, clock=Clock(NOW), **kw)
+    baselines = {"edge": SEEN, "db": SEEN}
+    return admin.Store(config, restic, environ, clock=Clock(NOW), baselines=baselines, **kw)
 
 
 def test_tick_skips_repositories_that_do_not_exist_yet_and_names_a_missing_password(
@@ -237,6 +534,21 @@ def test_tick_runs_each_due_repository_once_and_keeps_the_last_success_on_failur
     assert run.outcomes["edge"].success == first
 
 
+def test_tick_reads_the_schedule_in_the_configured_timezone(tmp_path: Path) -> None:
+    (tmp_path / "edge").mkdir()
+    (tmp_path / "edge" / "config").write_text("c")
+    restic = FakeRestic()
+    run = store(tmp_path, restic, {"AYE_RESTSTORE_EDGE_RESTIC_PASSWORD": "s"})
+    run.config = admin.replace(run.config, timezone="Asia/Tokyo")
+    eleven_in_tokyo = utc(24, 2)
+    run.outcomes["edge"] = admin.Outcome(eleven_in_tokyo, True, "", eleven_in_tokyo)
+    run.tick()
+    assert restic.calls == []
+    run.outcomes["edge"] = admin.Outcome(eleven_in_tokyo - 1, True, "", eleven_in_tokyo - 1)
+    run.tick()
+    assert [call[2][0] for call in restic.calls] == ["unlock", "forget", "forget", "prune"]
+
+
 def test_tick_turns_a_crash_into_a_failed_outcome(tmp_path: Path) -> None:
     (tmp_path / "edge").mkdir()
     (tmp_path / "edge" / "config").write_text("c")
@@ -267,7 +579,7 @@ def test_sizes_are_measured_at_most_every_five_minutes(tmp_path: Path) -> None:
 
 def test_metrics_carry_the_repo_label_and_appear_only_after_an_attempt() -> None:
     db = admin.Repo("db", 1, 0, 0, "X")
-    outcome = admin.Outcome(100.0, True, "", 101.5, 3, True)
+    outcome = admin.Outcome(100.0, True, "", 101.5, 3, True, 2)
     text = admin.metrics_text(
         [REPO, db], {"edge": outcome}, {"edge": 50, "db": None}, 60, 1000, True
     )
@@ -282,6 +594,7 @@ def test_metrics_carry_the_repo_label_and_appear_only_after_an_attempt() -> None
         'ayeops_reststore_maintenance_last_attempt_timestamp_seconds{repo="edge"} 100\n'
         'ayeops_reststore_snapshots{repo="edge"} 3\n'
         'ayeops_reststore_retention_ok{repo="edge"} 1\n'
+        'ayeops_reststore_suspect_snapshots{repo="edge"} 2\n'
         'ayeops_reststore_repo_initialized{repo="db"} 0\n'
     )
     failed = admin.Outcome(100.0, False, "x")
@@ -312,7 +625,7 @@ def test_tree_bytes_sums_every_file_below_the_path(tmp_path: Path) -> None:
 def test_outcomes_survive_a_restart_and_a_broken_state_starts_empty(tmp_path: Path) -> None:
     path = tmp_path / "state.json"
     outcomes = {"edge": admin.Outcome(1.0, True, "", 2.0, 3, True)}
-    admin.save_outcomes(path, outcomes)
+    admin.save_state(path, outcomes)
     assert admin.load_outcomes(path) == outcomes
     path.write_text("{broken")
     assert admin.load_outcomes(path) == {}
@@ -422,12 +735,15 @@ def test_a_skipped_repository_does_not_stop_the_ones_after_it(
 ) -> None:
     (tmp_path / "db").mkdir()
     (tmp_path / "db" / "config").write_text("c")
-    restic = FakeRestic()
+    restic = FakeRestic({"forget": groups(([A], []), ([B], []))})
     run = store(tmp_path, restic, {"AYE_RESTSTORE_DB_RESTIC_PASSWORD": "d"})
     run.tick()
     assert set(run.outcomes) == {"db"}
     assert run.outcomes["db"].ok is False
-    assert "reststore-admin: db: restic kept 2 snapshots" in capsys.readouterr().err
+    assert (
+        "reststore-admin: db: restic kept 0 snapshots older than 7 days in 2 groups"
+        in capsys.readouterr().err
+    )
     (tmp_path / "edge").mkdir()
     (tmp_path / "edge" / "config").write_text("c")
     run.outcomes["edge"] = admin.Outcome(NOW, True, "", NOW + 5)
@@ -446,10 +762,9 @@ def test_a_missing_password_is_a_failure_and_a_pass_is_logged(
     run = store(tmp_path, FakeRestic(), {})
     run.tick()
     assert run.outcomes["edge"].ok is False
-    keep = [{"keep": [{"id": "a"}]}]
     run = store(
         tmp_path,
-        FakeRestic({"forget": admin.Done(0, json.dumps(keep), "")}),
+        FakeRestic(),
         {"AYE_RESTSTORE_EDGE_RESTIC_PASSWORD": "s"},
     )
     run.tick()
@@ -503,10 +818,10 @@ def test_value_types_are_frozen_and_an_outcome_has_no_error_by_default() -> None
 
 def test_state_is_written_with_sorted_keys(tmp_path: Path) -> None:
     path = tmp_path / "state.json"
-    admin.save_outcomes(path, {"edge": admin.Outcome(1.0, True, "", 2.0, 3, True)})
+    admin.save_state(path, {"edge": admin.Outcome(1.0, True, "", 2.0, 3, True)})
     assert path.read_text(encoding="utf-8") == (
         '{"edge": {"attempt": 1.0, "error": "", "ok": true, "retention_ok": true,'
-        ' "snapshots": 3, "success": 2.0}}'
+        ' "snapshots": 3, "success": 2.0, "suspects": null}}'
     )
 
 
@@ -716,14 +1031,15 @@ def test_a_pass_after_a_failure_takes_its_own_success_time_and_a_failure_keeps_t
     run = store(tmp_path, restic, {"AYE_RESTSTORE_EDGE_RESTIC_PASSWORD": "secret"})
     run.outcomes["edge"] = admin.Outcome(NOW - 7200, False, "x", 5.0)
     run.tick()
-    assert run.outcomes == {"edge": admin.Outcome(NOW + 2, True, "", NOW + 3, 2, True)}
-    assert [call[:2] for call in restic.calls] == [(str(tmp_path / "edge"), "secret")] * 3
+    assert run.outcomes == {"edge": admin.Outcome(NOW + 2, True, "", NOW + 3, 2, True, 0)}
+    assert [call[:2] for call in restic.calls] == [(str(tmp_path / "edge"), "secret")] * 4
     assert capsys.readouterr().err == "reststore-admin: edge: forget and prune passed\n"
     run.outcomes["edge"] = admin.Outcome(NOW - 7200, False, "x", 5.0)
+    run.baselines["edge"] = SEEN
     restic.replies["prune"] = admin.Done(1, "", "boom")
     run.tick()
     assert run.outcomes == {
-        "edge": admin.Outcome(NOW + 5, False, "restic prune failed (1): boom", 5.0, 2, True)
+        "edge": admin.Outcome(NOW + 5, False, "restic prune failed (1): boom", 5.0, 2, True, 0)
     }
     assert capsys.readouterr().err == "reststore-admin: edge: restic prune failed (1): boom\n"
 
@@ -731,18 +1047,31 @@ def test_a_pass_after_a_failure_takes_its_own_success_time_and_a_failure_keeps_t
 def test_the_state_is_replaced_through_a_tmp_file_next_to_it(tmp_path: Path) -> None:
     path = tmp_path / "state.json"
     outcomes = {"edge": admin.Outcome(1.0, False, "x")}
-    admin.save_outcomes(path, outcomes)
-    admin.save_outcomes(path, outcomes)
+    admin.save_state(path, outcomes)
+    admin.save_state(path, outcomes)
     assert sorted(entry.name for entry in tmp_path.iterdir()) == ["state.json"]
     assert path.read_bytes() == (
         b'{"edge": {"attempt": 1.0, "error": "x", "ok": false, "retention_ok": null,'
-        b' "snapshots": null, "success": null}}'
+        b' "snapshots": null, "success": null, "suspects": null}}'
     )
     assert admin.load_outcomes(path) == outcomes
     (tmp_path / "state.tmp").mkdir()
     with pytest.raises(OSError):
-        admin.save_outcomes(path, {})
+        admin.save_state(path, {})
     assert admin.load_outcomes(path) == outcomes
+
+
+def test_the_state_and_its_tmp_file_differ_only_in_the_suffix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    renamed: list[tuple[str, str]] = []
+
+    def rename(source: Path, target: Path) -> None:
+        renamed.append((str(source), str(target)))
+
+    monkeypatch.setattr(Path, "replace", rename)
+    admin.save_state(tmp_path / "state.json", {})
+    assert renamed == [(str(tmp_path / "state.tmp"), str(tmp_path / "state.json"))]
 
 
 class Reply:
@@ -1003,7 +1332,8 @@ def test_main_loads_the_state_serves_the_metrics_and_maintains_once_a_minute(
     monkeypatch.setattr(admin, "server_metrics", upstream)
     state = tmp_path / "state.json"
     saved = {"edge": admin.Outcome(100.0, True, "", 101.0, 3, True)}
-    admin.save_outcomes(state, saved)
+    admin.save_state(state, saved)
+    admin.save_state(tmp_path / "baselines.json", {"edge": SEEN})
     repo = {
         "name": "edge",
         "keep_daily": 7,
@@ -1030,6 +1360,7 @@ def test_main_loads_the_state_serves_the_metrics_and_maintains_once_a_minute(
     assert run.restic == admin.Process("/bin/restic", {"PATH": "/bin"})
     assert run.environ is environ
     assert run.outcomes == saved
+    assert run.baselines == {"edge": SEEN}
     assert (thread.args, sorted(thread.kwargs), thread.started) == ((), ["daemon", "target"], 1)
     assert thread.kwargs["daemon"] is True
     assert (server.args[0], len(server.args), server.kwargs) == (("", 9200), 2, {})
@@ -1038,11 +1369,13 @@ def test_main_loads_the_state_serves_the_metrics_and_maintains_once_a_minute(
     assert calls[0] == ("send_response", 200)
     assert page.decode() == admin.metrics_text((REPO,), saved, {}, None, None, True) + "up 1\n"
     assert asked == [("http://rest:8000", "m")]
+    (tmp_path / "baselines.json").unlink()
     written: list[dict[str, Any]] = []
 
     def tick() -> None:
         written.append(admin.load_outcomes(state))
         run.outcomes[f"db{len(written)}"] = admin.Outcome(5.0, False, "x")
+        run.baselines["db"] = admin.Baseline(float(len(written)), 1.0, ("d",))
 
     run.tick = tick
     with pytest.raises(Stop):
@@ -1051,3 +1384,206 @@ def test_main_loads_the_state_serves_the_metrics_and_maintains_once_a_minute(
     assert written == [saved, first]
     assert naps == [60, 60]
     assert admin.load_outcomes(state) == {**first, "db2": admin.Outcome(5.0, False, "x")}
+    assert admin.load_baselines(tmp_path / "baselines.json") == {
+        "edge": SEEN,
+        "db": admin.Baseline(2.0, 1.0, ("d",)),
+    }
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["baselines.json", "state.json"]
+
+
+def test_baselines_survive_a_restart_and_a_broken_file_starts_empty(tmp_path: Path) -> None:
+    path = tmp_path / "baselines.json"
+    admin.save_state(path, {"edge": SEEN})
+    assert admin.load_baselines(path) == {"edge": SEEN}
+    for text in ("{broken", '{"edge": {"at": 1}}', '{"edge": 1}', "[]"):
+        path.write_text(text)
+        assert admin.load_baselines(path) == {}
+    assert admin.load_baselines(tmp_path / "missing.json") == {}
+
+
+def test_suspects_are_listed_next_to_the_state_until_the_owner_accepts_them(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    initialized(data, "edge")
+    forged = ("x", B[1] + 300), ("y", B[1] + 600)
+    restic = FakeRestic({"forget": groups(([A, *forged], [B, C]))})
+    run = store(tmp_path, restic, {"AYE_RESTSTORE_EDGE_RESTIC_PASSWORD": "s"})
+    run.config = admin.replace(run.config, data=data)
+    run.tick()
+    listed = tmp_path / "suspect-edge"
+    assert listed.read_text(encoding="utf-8") == "x\ny\n"
+    assert (run.outcomes["edge"].suspects, run.baselines["edge"]) == (2, SEEN)
+    assert "nothing was removed, see suspect-edge\n" in capsys.readouterr().err
+    restic.replies["forget"] = admin.Done(1, "", "locked")
+    run.clock = Clock(NOW + 2 * 3600)
+    run.tick()
+    assert run.outcomes["edge"].error == "restic forget failed (1): locked"
+    assert run.outcomes["edge"].suspects == 2
+    assert listed.is_file()
+    listed.replace(tmp_path / "accepted-edge")
+    listed.write_text("x\n", encoding="utf-8")
+    restic.replies["forget"] = groups(([A, *forged], [B, C]))
+    run.clock = Clock(NOW + 4 * 3600)
+    run.tick()
+    assert (run.outcomes["edge"].ok, run.outcomes["edge"].suspects) == (True, 0)
+    assert run.baselines["edge"].ids == ("a", "y", "x", "b")
+    assert not listed.exists()
+
+
+def test_the_accepted_and_suspect_lists_are_named_after_the_repository_next_to_the_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read: list[str] = []
+    written: list[tuple[str, tuple[str, ...]]] = []
+
+    def read_ids(path: Path) -> frozenset[str]:
+        read.append(str(path))
+        return frozenset()
+
+    def write_ids(path: Path, ids: tuple[str, ...]) -> None:
+        written.append((str(path), ids))
+
+    monkeypatch.setattr(admin, "read_ids", read_ids)
+    monkeypatch.setattr(admin, "write_ids", write_ids)
+    forged = ("x", B[1] + 300)
+    run = store(tmp_path, FakeRestic({"forget": groups(([A, forged], [B, C]))}), {})
+    assert run.attend(REPO, "s").suspects == ("x",)
+    assert read == [str(tmp_path / "accepted-edge"), str(tmp_path / "suspect-edge")]
+    assert written == [(str(tmp_path / "suspect-edge"), ("x",))]
+
+
+def test_a_failure_keeps_the_last_success_and_the_suspects_it_did_not_count() -> None:
+    previous = admin.Outcome(1.0, False, "x", 5.0, 2, True, 3)
+    failure = admin.Outcome(9.0, False, "y")
+    assert admin.carried(failure, None) == failure
+    assert admin.carried(failure, previous) == admin.Outcome(9.0, False, "y", 5.0, None, None, 3)
+    counted = admin.Outcome(9.0, False, "y", suspects=0)
+    assert admin.carried(counted, previous).suspects == 0
+    passed = admin.Outcome(9.0, True, "", 10.0)
+    assert admin.carried(passed, previous) == passed
+
+
+@pytest.mark.parametrize("raw", BROKEN.values(), ids=BROKEN)
+def test_a_broken_metrics_response_reads_as_a_server_that_is_down(raw: bytes) -> None:
+    with answering(raw) as url:
+        assert admin.server_metrics(url.rstrip("/"), "m") is None
+
+
+def test_a_round_that_raises_is_logged_and_does_not_leave_the_loop(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = store(tmp_path, FakeRestic(), {})
+    run.baselines = {"edge": SEEN}
+    baselines = tmp_path / "baselines.json"
+    admin.work_once(run, baselines)
+    assert admin.load_baselines(baselines) == {"edge": SEEN}
+    assert capsys.readouterr().err == ""
+    baselines.unlink()
+
+    def crash() -> None:
+        raise RuntimeError("boom")
+
+    run.tick = crash
+    admin.work_once(run, baselines)
+    assert capsys.readouterr().err == "reststore-admin: round failed: RuntimeError('boom')\n"
+    assert not baselines.exists()
+
+
+def ten_daily_copies(tmp_path: Path) -> tuple[Any, Repository]:
+    data = tmp_path / "data"
+    data.mkdir()
+    initialized(data, "edge")
+    repository = Repository()
+    run = store(tmp_path, FakeRestic(), {"AYE_RESTSTORE_EDGE_RESTIC_PASSWORD": "s"})
+    run.config = admin.replace(run.config, data=data, repos=(REPO,))
+    run.restic = repository
+    run.baselines.clear()
+    for day in range(10):
+        repository.held[f"real{day}"] = NOW + (day - 0.25) * DAY
+        assert visit(run, NOW + day * DAY).ok is True
+    return run, repository
+
+
+def visit(run: Any, moment: float) -> Any:
+    run.clock = Clock(moment)
+    run.tick()
+    return run.outcomes["edge"]
+
+
+LATER = NOW + 10 * DAY
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"fast": LATER + 3 * 3600},
+        {f"burst{index}": LATER - 3600 + index for index in range(8)},
+        {"old": NOW + 1},
+    ],
+    ids=["future", "burst", "back-dated"],
+)
+@pytest.mark.parametrize("review", ["accepted", "removed"])
+def test_a_refusal_lasts_until_every_listed_snapshot_is_accepted_or_removed(
+    review: str, extra: dict[str, float], tmp_path: Path
+) -> None:
+    run, repository = ten_daily_copies(tmp_path)
+    repository.held |= extra
+    assert visit(run, LATER).ok is False
+    listed = tmp_path / "suspect-edge"
+    names = listed.read_text(encoding="utf-8")
+    assert set(names.split()) == set(extra)
+    held = dict(repository.held)
+    for days in (1, 5, 40):
+        outcome = visit(run, LATER + days * DAY)
+        assert (outcome.ok, outcome.suspects) == (False, len(extra))
+        assert listed.read_text(encoding="utf-8") == names
+        assert repository.held == held
+    if review == "accepted":
+        (tmp_path / "accepted-edge").write_text(names, encoding="utf-8")
+    else:
+        repository.held = {name: held[name] for name in held if name not in extra}
+    outcome = visit(run, LATER + 41 * DAY)
+    assert (outcome.ok, outcome.suspects) == (True, 0)
+    assert not listed.exists()
+
+
+def test_a_failed_write_of_the_suspects_does_not_end_the_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run, repository = ten_daily_copies(tmp_path)
+    repository.held |= {f"burst{index}": LATER - 3600 + index for index in range(8)}
+    assert visit(run, LATER).ok is False
+    listed = tmp_path / "suspect-edge"
+    names = listed.read_text(encoding="utf-8")
+    held = dict(repository.held)
+    write = Path.write_bytes
+
+    def on_a_full_disk(path: Path, content: bytes) -> int:
+        write(path, b"")
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "write_bytes", on_a_full_disk)
+        outcome = visit(run, LATER + 2 * 3600)
+        assert (outcome.ok, outcome.suspects) == (False, 8)
+        assert "No space left on device" in outcome.error
+    assert listed.read_text(encoding="utf-8") == names
+    outcome = visit(run, LATER + 8 * DAY)
+    assert (outcome.ok, outcome.suspects) == (False, 8)
+    assert repository.held == held
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_one_review_covers_back_dated_snapshots_and_too_many_new_ones(tmp_path: Path) -> None:
+    run, repository = ten_daily_copies(tmp_path)
+    old = {f"old{index}": NOW + index + 1 for index in range(2)}
+    manual = {f"manual{index}": LATER - 3600 + index for index in range(5)}
+    repository.held |= old | manual
+    assert visit(run, LATER).suspects == 7
+    listed = tmp_path / "suspect-edge"
+    assert set(listed.read_text(encoding="utf-8").split()) == set(old | manual)
+    listed.replace(tmp_path / "accepted-edge")
+    outcome = visit(run, LATER + 2 * 3600)
+    assert (outcome.ok, outcome.suspects) == (True, 0)

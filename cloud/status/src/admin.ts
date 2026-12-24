@@ -1,6 +1,8 @@
 import { ACCESS_HEADER, ACCESS_KEYS, type AccessKeys, accessConfig, verifyAccess } from "./access";
 import type { Database } from "./db";
+import { readHealth } from "./health";
 import { BodyError, isRecord, json, problem, readJson } from "./http";
+import { refreshSnapshot } from "./snapshot";
 import { componentIds, type Tenant } from "./tenant";
 
 export { ACCESS_HEADER };
@@ -232,6 +234,29 @@ export async function handleAdmin(
   if (!verdict.ok) {
     return problem(verdict.status, verdict.reason);
   }
+  if (path === "/api/admin/notices") {
+    return request.method === "GET"
+      ? json(200, { notices: await readHealth(db, tenant.id, now) })
+      : new Response(null, { status: 405, headers: { allow: "GET" } });
+  }
+  const response = await change(request, db, tenant, path, now);
+  if (response.ok) {
+    try {
+      await refreshSnapshot(db, tenant, now);
+    } catch (error) {
+      console.error(`snapshot of ${tenant.id} not rebuilt after an admin change`, error);
+    }
+  }
+  return response;
+}
+
+async function change(
+  request: Request,
+  db: Database,
+  tenant: Tenant,
+  path: string,
+  now: number,
+): Promise<Response> {
   const match = /^\/api\/admin\/(incidents|maintenance)(?:\/([1-9][0-9]{0,15}))?$/.exec(path);
   if (match === null) {
     return problem(404, "not found");

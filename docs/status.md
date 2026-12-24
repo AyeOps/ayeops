@@ -12,7 +12,9 @@ Cloudflare cron, every minute ─────┤  fetches public probe URLs, sen
 stack reporter ──POST /api/push────┤  signed internal states
 admin (behind Access) ─────────────┤  incidents, maintenance
                                    ▼
-                     minutes (2 days) + daily counts (90 days)
+       minutes (2 days) + daily counts (90 days) + one snapshot per tenant
+                                   │
+                          edge cache, 30 s
                                    │
               GET /  (HTML)   GET /api/status  (JSON)
 ```
@@ -136,6 +138,46 @@ with the time the state really began. A problem that clears before Telegram is b
 announced at all. The one way to get a message twice is the Worker dying between Telegram's
 answer and the write to `notices`.
 
+A chat that will never take a message (a wrong id, a bot that was removed, a revoked token) should
+not wait for an outage to show itself. The Worker asks Telegram for the chat of every tenant with
+`getChat` once an hour, on the next minute for a new chat and 5 minutes after a refusal. It
+keeps that answer, and the answer to every notice, in `notice_health`:
+
+| State | Meaning |
+|---|---|
+| `ok` | Telegram accepted the newest check, and the newest notice too if there was one |
+| `refused` | Telegram answered one of them with a `4xx` other than `429`, which no retry heals; `error` holds the status and Telegram's reason |
+| `unchecked` | no check has got through for 3 hours, or none yet: Telegram does not answer, or the Worker has no bot token |
+
+A refused notice proves that the chat takes no message, and a `getChat` that passes later does not
+prove the opposite. So the state stays `refused` after the outage is over, until a notice arrives,
+the chat in the manifest changes or `aye status deploy --test-notice` gets a message through.
+
+A group that became a supergroup has a new id, which Telegram names in its refusal. The Worker
+sends to that id from the next try on, until the chat in the manifest changes.
+
+The state is not public. It shows in two places:
+
+- the answer to an accepted [push](#push-contract), which the [reporter](#reporter) turns into
+  the metric `ayeops_status_notices_ok` and the alert
+  [`status-notices-failing`](runbooks/status-notices-failing.md);
+- `GET /api/admin/notices` of the [admin API](#admin), the place to look for a page with
+  probe-only components, which has no reporter.
+
+`aye status deploy` does not show it. The command ends with a `getChat` of its own and fails when
+Telegram refuses that, but it prints `ok` when the check passes while the Worker still holds a
+refused notice.
+
+`getChat` proves the token and that the bot knows the chat, not the right to write. It proves
+the membership only for a private supergroup or a private channel: a bot that has left a basic
+group or a public chat, or that a person has blocked, may still pass it. So run
+`aye status deploy --test-notice` after every change of the chat or of the bot's rights in it: it
+sends a real message from the machine that deploys, with the same token and chat, and fails unless
+Telegram accepts it. An accepted one also clears a `refused` the Worker holds, and the Worker
+checks the chat anew on its next minute. To see
+the Worker itself send, set `min_state: no_data`, stop the reporter for 8 minutes
+(`docker compose stop status-reporter`) and start it again: one notice and one recovery arrive.
+
 Use it with the sentinel, not instead of it, when the fleet has more than one failure domain:
 the sentinel sees Grafana, VictoriaMetrics and stale samples inside the fleet, the Worker only
 what is public or pushed. When every host, the sentinel's included, sits with one provider, the
@@ -159,7 +201,7 @@ Worker is the only watcher left standing in that provider's outage.
 | `ts` (unix seconds) more than 300 s away from the Worker clock | 401 |
 | the same component twice | 400 |
 | a component id the tenant does not have | 422 |
-| accepted | 202 `{"accepted": <n>}` |
+| accepted | 202 `{"accepted": <n>, "notices": {"state": "ok", "error": ""}}`; `notices` is the [state of the Telegram chat](#notices), `null` for a tenant without `notify` |
 
 Pushes are idempotent: the Worker keeps the latest state per component and only replaces it
 with a push whose `ts` is not older, so a replay inside the 300 s window changes nothing and an
@@ -182,6 +224,11 @@ Cloudflare Access application for `<status hostname>/api/admin`.
 | `PATCH /api/admin/incidents/<id>` | any of the fields above; `state: resolved` sets the resolution time |
 | `POST /api/admin/maintenance` | `title`, `starts_at`, `ends_at` (ISO 8601), optional `body`, `components` |
 | `DELETE /api/admin/maintenance/<id>` | none |
+| `GET /api/admin/notices` | none; answers `{"notices": {"state", "error", "checked_at", "moved_to"}}`, or `{"notices": null}` without `notify` |
+
+An accepted change rebuilds the [snapshot](#caching) of the tenant, so it is on the page within
+the 30 s of the edge cache. When only that rebuild fails, the answer is still the `2xx` of the
+saved change, so do not send it again: the next cron minute puts it on the page.
 
 Access puts a signed JWT into the `Cf-Access-Jwt-Assertion` header of every request it lets
 through. The Worker does not trust the header for being there, since a route that skips Access
@@ -261,6 +308,20 @@ placeholder.
 
 `GET /api/status` returns the same data as JSON with CORS open, for widgets and checks.
 
+### Caching
+
+A view never reads the history. After each minute the cron writes everything the page shows into
+one row per tenant, `snapshots`, and a view reads the tenant and that row. In front of it sits
+the Cloudflare edge cache (the Workers Cache API) with one entry per hostname for the JSON and
+one per language for the page. An entry lives 30 s, the `max-age` of both answers, and nothing
+purges it; a hit runs no D1 query. Other query parameters and headers do not make new entries.
+
+So a new state is on the page at most 30 s after its minute is recorded, plus up to 30 s in a
+browser that has just loaded it. A changed title or component shows after the next cron minute. A
+tenant without a snapshot, before its first cron minute, gets one from its first view. The cron
+reads the closed days of the history once per UTC day and on a change of the components, and only
+today's rows in between.
+
 ## Storage
 
 | Table | Holds | Kept |
@@ -272,6 +333,8 @@ placeholder.
 | `daily` | minutes per state per component and UTC day, incremented by the minute | 90 days |
 | `runs` | one row per cron minute, so a duplicate run writes nothing | 2 days |
 | `notices` | the last announced state per component and when its problem began | while the component exists |
+| `notice_health` | the newest answer of Telegram per tenant with `notify`, and the refusal of its newest notice | |
+| `snapshots` | what the page shows, one row per tenant, replaced every minute | |
 | `incidents`, `maintenance` | admin records | |
 
 Retention runs at the top of every hour. R2 is not needed.
@@ -283,20 +346,30 @@ Per day, with N components across all tenants:
 | Resource | Use | Workers Free / D1 Free limit |
 |---|---|---|
 | Worker invocations | 1 440 cron runs + page views + pushes (1 440 per reporter at one push a minute) | 100 000 requests |
-| D1 rows written | per component: 1 440 minutes, 1 440 daily increments, 1 440 retention deletes, up to 1 440 push upserts; plus 2 880 for `runs` and one row per announced change | 100 000 |
-| D1 rows read | cron: about 6 N per minute (the component, its previous minute and its notice), plus the length of the current streak of each component in a minute that announces it; page view: about 90 N plus a few per component | 5 000 000 |
-| Subrequests per cron run | one fetch per unique probe URL, a second one when it fails, and one Telegram call per tenant with something to announce: 2 U + T at worst | 50 |
-| D1 queries per cron run | 6 reads (5 without a bot token) and one batch of 2 N + 1 statements (3 more at the top of the hour), plus one read and one upsert in a minute that announces anything, for all tenants together | 50 per invocation, if every batched statement counts |
+| D1 rows written | per component: 1 440 minutes, 1 440 daily increments, 1 440 retention deletes, up to 1 440 push upserts; plus 2 880 for `runs`, 1 440 snapshots and 24 chat checks per tenant, and one row per announced change | 100 000 |
+| D1 rows read | cron: about 8 N per minute (the component, its previous minute, its notice and its counts of today), 90 N once a day for the history, plus the length of the current streak of each component in a minute that announces it; retention: about 71 000 N, since each hour scans `minutes` and `daily`; page view: the tenant and its snapshot, or nothing on a hit of the edge cache | 5 000 000 |
+| Subrequests per cron run | one fetch per unique probe URL, a second one when it fails, and at most one Telegram call per tenant, a notice or the hourly check of its chat: 2 U + T at worst | 50 |
+| D1 queries per cron run | 6 reads (5 without a bot token), one batch of 3 statements (3 more at the top of the hour), 3 for the snapshots, one more in a minute that checks a chat, and one read and two upserts in a minute that announces anything: 18 at worst, for all tenants and components together | 50 per invocation, if every batched statement counts |
 | Cron triggers | 1 | 5 per account |
 
-About 5 760 rows written per pushed component and day, so the free plan carries about 16 pushed
-components, or about 22 probe-only ones. The per-invocation query limit allows 2 N + 7 in a
-quiet minute and 2 N + 12 at the top of an hour that also announces, so about 21 components,
-19 in the worst minute. Notices cost subrequests only when something changes, but they come
+So a day writes 5 760 rows per pushed component, 4 320 per probe-only one, 1 464 per tenant (its
+snapshots and chat checks) and 2 880 for `runs`, and the sum must stay under 100 000. For one
+tenant that is about 16 pushed components, or 22 probe-only ones. A further tenant costs about a
+third of a probe-only component: 22 probe-only components fit one tenant and 21 fit four, 16
+pushed ones fit three tenants. Past the limit D1 refuses queries until 00:00 UTC,
+which stops the cron and the notices. With 22 components the cron and the retention read
+about 1.8 million rows a day, and page views cannot use up the rest: all 100 000 requests of a
+day, every one missing the edge cache, read a few hundred thousand rows. Notices cost subrequests only when something changes, but they come
 when everything changes at once: with U probe URLs that all fail twice, 2 U + T must stay
 under 50, so 20 failing URLs leave room for 10 tenants. Pushing every two minutes instead of every minute
 halves the push share; the 5 minute silence threshold tolerates it. Beyond that the Workers Paid
 plan includes 50 million D1 rows written a month.
+
+What anonymous traffic can still use up on the free plan is the 100 000 Worker requests a day,
+because a Worker runs before the cache. Past that limit Cloudflare answers the page and the
+pushes with an error until 00:00 UTC. Add a rate limiting rule for the status hostname (Security >
+Security rules in the Cloudflare dashboard, for example 50 requests per 10 seconds and IP
+address); rules run before the Worker, so what they block is not counted.
 
 ## Deploy
 
@@ -352,6 +425,11 @@ The steps, each through `npx wrangler@4.148.0` and each safe to run again:
    `POST /api/push` gets 401. A failed check leaves the Worker deployed; a new custom domain
    can take a few minutes to resolve and get its certificate, so run the command again or pass
    a longer `--wait`.
+10. With `status_page.notify`, ask Telegram for the chat with the bot token (`getChat`), or with
+   `--test-notice` send it a test message. A refusal fails the command and prints Telegram's
+   reason; when Telegram does not answer, the command says so and only `--test-notice` fails.
+   An accepted test message deletes the row of the tenant in `notice_health`, so the Worker
+   forgets an earlier refusal and checks the chat on its next minute.
 
 The secrets never reach a command line, where a process list or a CI log would show them:
 wrangler gets the Cloudflare variables in its environment and nothing else of the four, the bot
@@ -404,6 +482,9 @@ probe's.
    `ayeops_status_push_failures_total{reason}`; the alert `status-push-failing` fires after 5
    minutes without an accepted push, the moment the page turns to `no_data`, so a silent reporter
    is noticed on the stack side as well as on the page.
+5. It reads the state of the [Telegram notices](#notices) from the answer to the push and exposes
+   it as `ayeops_status_notices_ok`; the alert `status-notices-failing` fires after 15 minutes of
+   anything but `ok`.
 
 ## Development
 

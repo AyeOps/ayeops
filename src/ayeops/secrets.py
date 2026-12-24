@@ -32,10 +32,14 @@ IDENTITY_KEYS = frozenset(f"{PREFIX}{field.upper()}" for field in IDENTITY_FIELD
 REQUIRED = ("url", "client_id", "client_secret", "project_id", "environment")
 KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 LINE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
+QUOTED = re.compile(r"""^[^=:'"#]*[=:]\s*(['"])(.*)$""")
+CLOSED = {"'": re.compile(r"(?:[^'\\]|\\.)*'"), '"': re.compile(r'(?:[^"\\]|\\.)*"')}
+PADDING = "="
 SAFE = re.compile(r"^[A-Za-z0-9_./:@%+=,-]*$")
 DOUBLE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "$": "$"}
 BATCH = 100
 TIMEOUT = 30
+LOCAL_ONLY = "which stays in the .env of the host that runs the secrets manager"
 PROVIDER_FLAGS = {
     "identity": "--identity",
     "url": "--url",
@@ -396,15 +400,112 @@ def where(scope: Scope) -> str:
     return f"{scope.environment}:{scope.path}"
 
 
+def local_names() -> frozenset[str]:
+    catalog = catalog_generated(load_modules())
+    return frozenset(env for env, item in catalog.items() if item.local)
+
+
+def open_quote(line: str, quote: str) -> str:
+    rest = line
+    if not quote:
+        match = QUOTED.match(line)
+        if match is None:
+            return ""
+        quote, rest = match.groups()
+    return "" if CLOSED[quote].match(rest) else quote
+
+
+def old_values(
+    path: Path, text: str, names: frozenset[str]
+) -> tuple[dict[str, str], dict[str, str | None], set[str]]:
+    local: dict[str, str] = {}
+    others: dict[str, str | None] = {}
+    unnamed: set[str] = set()
+    quote = ""
+    for number, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+        inside = quote != ""
+        quote = open_quote(line, quote)
+        match = LINE.match(line)
+        if match is None:
+            continue
+        key = match.group(1)
+        if key not in names and (inside or match.group(2) == PADDING):
+            unnamed.add(f"{key}={match.group(2)}")
+            continue
+        try:
+            value = parse_value(match.group(2), number)
+        except SecretsError as error:
+            if key in names:
+                raise SecretsError(f"{path.as_posix()}: {error}, nothing written") from None
+            others[key] = None
+            continue
+        if not inside:
+            quote = ""
+        if key in names:
+            local[key] = value
+        else:
+            others[key] = value
+    return (
+        {key: value for key, value in local.items() if value},
+        {key: value for key, value in others.items() if value != ""},
+        unnamed,
+    )
+
+
+def refuse_changed(
+    kept: Mapping[str, str], values: Mapping[str, str], folder: str, out: Path
+) -> None:
+    changed = ", ".join(sorted(key for key in kept if values.get(key, kept[key]) != kept[key]))
+    if changed:
+        raise SecretsError(
+            f"{folder} holds another value of {changed} than {out}, the one the secrets manager"
+            f" runs with; nothing written. Delete {changed} from {folder}, {LOCAL_ONLY}"
+        )
+
+
 def pull(provider: SecretsProvider, identity: Identity, out: Path) -> str:
+    names = local_names()
+    old = read_env_file(out) if out.is_file() else ""
+    kept, others, unnamed = old_values(out, old, names)
     provider.login(identity.client_id, identity.client_secret)
     values = provider.read(identity.scope)
-    write_private(out, env_text(values))
-    return f"{len(values)} secret(s) from {where(identity.scope)} written to {out}"
+    folder = where(identity.scope)
+    refuse_changed(kept, values, folder, out)
+    text = env_text({**values, **kept})
+    changed = sorted(key for key in others if values.get(key, others[key]) != others[key])
+    dropped = sorted(others.keys() - values.keys())
+    previous = out.with_name(f"{out.name}.previous")
+    replaced = bool(changed or dropped or unnamed - set(text.splitlines()))
+    if replaced:
+        write_private(previous, old)
+    write_private(out, text)
+    lines = [f"{len(values)} secret(s) from {folder} written to {out}"]
+    own = sorted(kept.keys() - values.keys())
+    if own:
+        lines.append(f"kept {', '.join(own)} of the existing file, which the folder does not hold")
+    if changed:
+        lines.append(f"changed {', '.join(changed)} of the existing file")
+    if dropped:
+        lines.append(
+            f"dropped {', '.join(dropped)} of the existing file, which the folder does not hold"
+        )
+    if replaced:
+        lines.append(
+            f"the existing file is kept as {previous} until a later pull changes or drops a value"
+        )
+    lines.extend(
+        f"{key} taken from {folder}, the existing file has none: check that it is the value the"
+        f" running secrets manager uses before docker compose up, then delete it from {folder}"
+        for key in sorted((names & values.keys()) - kept.keys())
+    )
+    return "\n".join(lines)
 
 
 def push(provider: SecretsProvider, identity: Identity, source: Path) -> str:
-    values = parse_env(source.read_text(encoding="utf-8"))
+    found = parse_env(source.read_text(encoding="utf-8"))
+    names = local_names()
+    values = {key: value for key, value in found.items() if key not in names}
     provider.login(identity.client_id, identity.client_secret)
     try:
         existing = provider.keys(identity.scope)
@@ -416,7 +517,11 @@ def push(provider: SecretsProvider, identity: Identity, source: Path) -> str:
         provider.create(identity.scope, missing)
     kept = len(values) - len(missing)
     added = ", ".join(sorted(missing)) or "nothing"
-    return f"{where(identity.scope)}: added {added}; kept {kept} existing value(s)"
+    message = f"{where(identity.scope)}: added {added}; kept {kept} existing value(s)"
+    local = sorted(found.keys() - values.keys())
+    if local:
+        message += f"\nleft out {', '.join(local)}, {LOCAL_ONLY}"
+    return message
 
 
 def announce(message: str) -> None:
@@ -468,6 +573,11 @@ def gen_shape(
         raise SecretsError(
             f"{key} is copied from another AyeOps host ({found.module} module), never generated;"
             " aye permissions names its source"
+        )
+    if found.local:
+        raise SecretsError(
+            f"nothing stored for {key}, {LOCAL_ONLY};"
+            " aye secrets gen --manifest <file> --host <host> --env-file <path> writes it there"
         )
     declared = f"{key} is {found.shape()} in the {found.module} module"
     if kind is not None and kind != found.format:
@@ -596,7 +706,9 @@ def gen_local(args: argparse.Namespace) -> str:
 def gen_missing(provider: SecretsProvider, identity: Identity, wanted: list[Generated]) -> str:
     provider.login(identity.client_id, identity.client_secret)
     existing = existing_keys(provider, identity.scope)
-    missing = [item for item in wanted if item.env not in existing]
+    local = [item.env for item in wanted if item.local]
+    stored = [item for item in wanted if not item.local]
+    missing = [item for item in stored if item.env not in existing]
     fresh = {
         item.env: secretkeys.generate(item.size or 0, item.format)
         for item in missing
@@ -607,10 +719,16 @@ def gen_missing(provider: SecretsProvider, identity: Identity, wanted: list[Gene
         provider.create(identity.scope, fresh)
     folder = where(identity.scope)
     lines = [secretkeys.describe(key, folder, value, created=True) for key, value in fresh.items()]
-    kept = len(wanted) - len(missing)
+    kept = len(stored) - len(missing)
     lines.append(f"{folder}: generated {len(fresh)}, kept {kept} existing value(s)")
     lines.extend(
         f"{item.env} in {folder}: missing, copy {item.source}" for item in missing if item.copied
+    )
+    lines.extend(
+        f"{env} in {folder}: delete it here, {LOCAL_ONLY}"
+        if env in existing
+        else f"{env}: not stored, {LOCAL_ONLY}"
+        for env in local
     )
     return "\n".join(lines)
 
@@ -662,7 +780,10 @@ def run_with(
     values = provider.read(identity.scope)
     drop = [*IDENTITY_KEYS]
     env = secretkeys.child_env(environ, drop)
-    env.update(values)
+    local = sorted(local_names() & values.keys())
+    env.update({key: value for key, value in values.items() if key not in local})
+    if local:
+        print(f"secrets: not passed on: {', '.join(local)}, {LOCAL_ONLY}", file=sys.stderr)
     return secretkeys.run_masked(command, env, [*values.values(), identity.client_secret])
 
 

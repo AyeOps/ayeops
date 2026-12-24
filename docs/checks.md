@@ -57,6 +57,17 @@ nothing, like every service alert, so a check that stopped reporting is a firing
 Redirects are followed and IPv4 is preferred. Metrics: `probe_success{check}`,
 `probe_duration_seconds{check}`, `probe_http_status_code{check}`.
 
+A check of an [ingress route behind the sign-in](modules.md#probes-of-ingress-routes) would
+follow the redirect and report the status and certificate of the identity provider, so
+`aye check` refuses its URL (`check-route`). Ask the service from the host of the ingress over
+the compose network instead: `url: http://<service>:<port>/<path>`, or a `tcp` check of
+`<service>:<port>`. For the sign-in itself check `https://auth.<domain>/ping`. Of a Grafana route
+only `/metrics` is behind the sign-in, so any other path of it is accepted. With voice calls
+(`twilio: true` of [oncall](modules.md#oncall)) `aye check` accepts a `POST` check of one of the
+two Twilio callback paths of the GoAlert route, because the ingress lets those through without the
+sign-in. Give it `expect_status: 400`: that is GoAlert's answer to a request without the signature
+of Twilio.
+
 ## tcp
 
 | Field | Default | Meaning |
@@ -152,7 +163,7 @@ Exit code `0` passes. Lines `<metric name> <number>` on stdout become
 intervals plus the timeout and a minute of scrape lag.
 
 Script checks run in a small Python runner, `check-scripts` without network or
-`check-scripts-net` with it, on `python:3.13.18-alpine3.23`: read-only root filesystem, a
+`check-scripts-net` with it, on `python:3.13.18-alpine3.25`: read-only root filesystem, a
 16 MiB `/tmp`, every capability dropped except the two that let the runner switch to
 `nobody` (uid 65534) before each command, `no-new-privileges`, 64 processes, 64 MiB. The command
 gets `PATH`, `HOME=/tmp` and the variables listed in `env`, nothing else; it can use busybox and
@@ -209,7 +220,7 @@ Metrics, with `check` and `service`: `ayeops_check_sql_value` (plus `label` when
 `ayeops_check_sql_ok` (`1` when psql exited `0`), `ayeops_check_sql_duration_seconds`,
 `ayeops_check_sql_last_run_timestamp_seconds`. Without `label` only the first row counts.
 
-SQL checks run in `check-sql` on `postgres:18.6-alpine3.24`: `psql` driven by a shell loop, one
+SQL checks run in `check-sql` on `postgres:18.7-alpine3.24`: `psql` driven by a shell loop, one
 query at a time so a role with a connection limit is not exhausted, read-only root filesystem, a
 16 MiB `/tmp`, every capability dropped, `no-new-privileges`, 64 processes, 64 MiB. It gets the
 `password_env` variables of its datasources from the host `.env`, connects with the application

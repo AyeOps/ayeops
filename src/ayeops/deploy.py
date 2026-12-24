@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic, sleep
 from typing import Any, TextIO
 
 import yaml
@@ -38,6 +39,10 @@ STAGING = ".aye-staging"
 EXECUTABLE = (".sh", ".py")
 TIMEOUT = 1800
 TIMED_OUT = 124
+HEALTH_TIMEOUT = 600
+HEALTH_POLL = 5
+RECONNECTS = 3
+RECONNECT_PAUSE = 10
 HOSTSIDE = Path(__file__).parent / "hostside"
 HELPER_DIR = "/usr/local/libexec/ayeops"
 HELPER = f"{HELPER_DIR}/aye-host"
@@ -52,6 +57,8 @@ SKIPPED = "skipped"
 TIMED_OUT_RESULT = "timed out"
 UNREACHABLE = 255
 STAGED = "staged"
+DETACHED = "detached"
+STARTING = "starting"
 RECORDED = "recorded"
 OK = "ok"
 UNHEALTHY = "unhealthy"
@@ -163,6 +170,10 @@ def swap_script(directory: str) -> str:
     return f"set -- {shlex.quote(directory)}\n{hostside('swap.sh')}"
 
 
+def up_script(directory: str) -> str:
+    return f"set -- {shlex.quote(directory)}\n{hostside('up.sh')}"
+
+
 def diff_script(directory: str) -> str:
     return f"set -- {shlex.quote(directory)}\n{hostside('diff.sh')}"
 
@@ -200,7 +211,7 @@ def remote_steps(target: str, sudo: bool, helper: bool) -> dict[str, str]:
         "login": remote(login_script(target), sudo),
         "pull": remote(pull_script(target), sudo),
         "swap": remote(swap_script(target), sudo),
-        "up": remote(compose_script(target, "up -d --remove-orphans"), sudo),
+        "up": remote(up_script(target), sudo),
         "ps": remote(compose_script(target, "ps --all --format json"), sudo),
         "diff": remote(diff_script(target), sudo),
         "timers": remote(timers_script(target), sudo),
@@ -293,7 +304,82 @@ def status_rows(
 
 
 def healthy(row: tuple[str, str, str, str]) -> bool:
-    return row[1] == "running" and row[2] != "unhealthy"
+    return row[1] == "running" and row[2] not in ("unhealthy", STARTING)
+
+
+def starting(rows: Iterable[tuple[str, str, str, str]]) -> list[str]:
+    return sorted({row[0] for row in rows if row[1] == "running" and row[2] == STARTING})
+
+
+def reached(alias: str, step: str, runner: Runner, timeout: float, err: TextIO) -> Result:
+    for _ in range(RECONNECTS):
+        done = runner(["ssh", alias, step], None, timeout)
+        if done.code != UNREACHABLE:
+            return done
+        print(f"{alias}: connection lost, trying again in {RECONNECT_PAUSE}s", file=err)
+        sleep(RECONNECT_PAUSE)
+    return runner(["ssh", alias, step], None, timeout)
+
+
+def bring_up(
+    alias: str, steps: dict[str, str], runner: Runner, timeout: float, err: TextIO
+) -> bool:
+    up = reached(alias, steps["up"], runner, timeout, err)
+    if up.code != 0:
+        print(up.err.strip(), file=err)
+        print(f"{alias}: docker compose up failed", file=err)
+    if up.code == TIMED_OUT:
+        print(
+            f"{alias}: docker compose may still be running on the host, "
+            "deploy again to see how it ends",
+            file=err,
+        )
+    elif (
+        steps["up"].startswith(f"sudo -n {HELPER} ")
+        and up.code != UNREACHABLE
+        and DETACHED not in up.out.splitlines()
+    ):
+        print(
+            f"{alias}: the up step of {HELPER} predates the detached docker compose up, "
+            "a lost connection can stop it half way; "
+            "run the aye host-init script of this host again",
+            file=err,
+        )
+    return up.code == 0
+
+
+def list_starting(
+    alias: str, steps: dict[str, str], runner: Runner, timeout: float, err: TextIO
+) -> tuple[Result, list[str]]:
+    listed = reached(alias, steps["ps"], runner, timeout, err)
+    if listed.code != 0:
+        return listed, []
+    return listed, starting(status_rows(parse_ps(listed.out), {}))
+
+
+def list_settled(
+    alias: str,
+    steps: dict[str, str],
+    runner: Runner,
+    timeout: float,
+    health: float,
+    out: TextIO,
+    err: TextIO,
+) -> Result:
+    deadline = monotonic() + health
+    listed, waiting = list_starting(alias, steps, runner, timeout, err)
+    if waiting and monotonic() < deadline:
+        print(
+            f"{alias}: waiting up to {health:g}s for the health of {', '.join(waiting)}",
+            file=out,
+            flush=True,
+        )
+    while waiting and monotonic() < deadline:
+        sleep(HEALTH_POLL)
+        listed, waiting = list_starting(alias, steps, runner, timeout, err)
+    if waiting:
+        print(f"{alias}: still {STARTING} after {health:g}s: {', '.join(waiting)}", file=err)
+    return listed
 
 
 def table(rows: list[tuple[str, str, str, str]]) -> str:
@@ -486,12 +572,15 @@ def service_sums(compose: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def record_input(note: Note, result: str, compose: dict[str, Any], touched: Iterable[str]) -> bytes:
+def record_input(
+    note: Note, result: str, compose: dict[str, Any], touched: Iterable[str], ago: int
+) -> bytes:
     lines = [
         f"result {result}",
         f"commit {one_line(note.commit)}",
         f"build_time {one_line(note.build_time)}",
         f"by {one_line(note.by)}",
+        f"ago {ago}",
     ]
     lines += [f"service {name} {sum_}" for name, sum_ in sorted(service_sums(compose).items())]
     lines += [f"touched {name}" for name in sorted(touched)]
@@ -533,6 +622,7 @@ def record(
     result: str,
     compose: dict[str, Any],
     touched: Iterable[str],
+    ago: int,
     alias: str,
     steps: dict[str, str],
     runner: Runner,
@@ -541,7 +631,9 @@ def record(
     err: TextIO,
 ) -> bool:
     done = runner(
-        ["ssh", alias, steps["record"]], record_input(note, result, compose, touched), timeout
+        ["ssh", alias, steps["record"]],
+        record_input(note, result, compose, touched, ago),
+        timeout,
     )
     found = parse_record(done.out) if done.code == 0 else None
     if found is None:
@@ -572,16 +664,12 @@ def settle(
     timeout: float,
     out: TextIO,
     err: TextIO,
+    health: float = HEALTH_TIMEOUT,
 ) -> tuple[int, str]:
     removed = parse_swap(shipped.out)[1]
-    up = runner(["ssh", alias, steps["up"]], None, timeout)
-    if up.code != 0:
-        print(up.err.strip(), file=err)
-        print(f"{alias}: docker compose up failed", file=err)
-        return 1, UP_FAILED
     installed = installed_units(shipped.out)
     timers = install_timers(files, removed, installed, alias, steps, runner, timeout, out, err)
-    listed = runner(["ssh", alias, steps["ps"]], None, timeout)
+    listed = list_settled(alias, steps, runner, timeout, health, out, err)
     if listed.code != 0:
         print(listed.err.strip(), file=err)
         return 1, PS_FAILED
@@ -606,6 +694,7 @@ def finish(
     out: TextIO,
     err: TextIO,
     note: Note | None = None,
+    health: float = HEALTH_TIMEOUT,
 ) -> int:
     shipped = runner(["ssh", alias, steps["swap"]], tarball(files), timeout)
     if shipped.code == TIMED_OUT:
@@ -622,10 +711,17 @@ def finish(
     changed, removed = parse_swap(shipped.out)
     print(f"{alias}:{target}: {len(changed)} file(s) changed, {len(removed)} removed", file=out)
     compose = yaml.safe_load(files["compose.yaml"]) or {}
-    code, result = settle(files, compose, changed, shipped, alias, steps, runner, timeout, out, err)
+    code, result = 1, UP_FAILED
+    started = bring_up(alias, steps, runner, timeout, err)
+    since = monotonic()
+    if started:
+        code, result = settle(
+            files, compose, changed, shipped, alias, steps, runner, timeout, out, err, health
+        )
     if note is not None:
         touched = services_touching(compose, changed)
-        record(note, result, compose, touched, alias, steps, runner, timeout, out, err)
+        ago = int(monotonic() - since)
+        record(note, result, compose, touched, ago, alias, steps, runner, timeout, out, err)
     return code
 
 
@@ -641,10 +737,11 @@ def ship(
     helper: bool = False,
     note: Note | None = None,
     logins: Sequence[Login] = (),
+    health: float = HEALTH_TIMEOUT,
 ) -> int:
     if not prepare(files, alias, steps, runner, timeout, out, err, helper, logins):
         return 1
-    return finish(files, alias, target, steps, runner, timeout, out, err, note)
+    return finish(files, alias, target, steps, runner, timeout, out, err, note, health)
 
 
 def deploy(
@@ -658,6 +755,7 @@ def deploy(
     commit: str | None = None,
     timeout: float = TIMEOUT,
     helper: bool = False,
+    health: float = HEALTH_TIMEOUT,
 ) -> int:
     if helper and sudo:
         print("--helper and --sudo exclude each other", file=sys.stderr)
@@ -693,6 +791,7 @@ def deploy(
         reach.helper,
         note,
         logins_of(manifest, host, files),
+        health,
     )
 
 
@@ -739,6 +838,7 @@ def fleet(
     helper: bool = False,
     parallel: int = 1,
     dry_run: bool = False,
+    health: float = HEALTH_TIMEOUT,
 ) -> int:
     if helper and sudo:
         print("--helper and --sudo exclude each other", file=sys.stderr)
@@ -821,6 +921,7 @@ def fleet(
                     self.out,
                     self.err,
                     note,
+                    health,
                 )
             except Exception as error:
                 print(f"{self.host}: {error!r}", file=self.err)
@@ -915,6 +1016,13 @@ def add_parser(commands: Any) -> None:
         help=f"seconds each ssh call may take, default {TIMEOUT}",
     )
     parser.add_argument(
+        "--health-timeout",
+        type=seconds,
+        default=HEALTH_TIMEOUT,
+        help="seconds the containers of a host may take to leave the health state starting,"
+        f" default {HEALTH_TIMEOUT}",
+    )
+    parser.add_argument(
         "--parallel",
         type=positive,
         default=1,
@@ -956,6 +1064,7 @@ def run(args: argparse.Namespace) -> int:
             commit=args.commit,
             timeout=args.timeout,
             helper=args.helper,
+            health=args.health_timeout,
         )
     return fleet(
         args.manifest,
@@ -969,4 +1078,5 @@ def run(args: argparse.Namespace) -> int:
         helper=args.helper,
         parallel=args.parallel,
         dry_run=args.dry_run,
+        health=args.health_timeout,
     )

@@ -18,6 +18,7 @@ import yaml
 
 from ayeops import grafana_reader as convention
 from ayeops.registry import Module
+from tests.broken_http import BROKEN, answering
 from tests.conftest import ROOT, manifest_from, render_once, rules_hit
 
 SCRIPT = ROOT / "src" / "ayeops" / "modules" / "grafana" / "files" / "grafana_reader.py"
@@ -754,3 +755,69 @@ def test_the_drill_settings_come_from_the_environment() -> None:
     assert reader.from_env(environ).delivery == reader.Delivery(
         "slack", 691200, Path("/tmp/delivery.json")
     )
+
+
+@pytest.mark.parametrize("raw", BROKEN.values(), ids=BROKEN)
+def test_a_broken_response_fails_the_round_without_ending_the_loop(
+    tmp_path: Path, raw: bytes
+) -> None:
+    with answering(raw) as url:
+        client = reader.Grafana(url.rstrip("/"), reader.urlopen_http)
+        delivery = reader.Delivery("telegram", 9, tmp_path / "delivery.json")
+        made = reader.Reconciler(
+            client,
+            ADMIN,
+            tmp_path / "token",
+            clock=lambda: 1.0,
+            writer=plain_writer,
+            delivery=delivery,
+        )
+        report = made.refresh()
+    assert not report.ok
+    assert report.error
+    assert made.state.dashboards_error
+    assert made.state.delivery_error
+
+
+def test_a_round_that_raises_is_logged_and_the_next_one_still_runs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Stop(Exception):
+        pass
+
+    class Crashing:
+        def refresh(self) -> None:
+            raise RuntimeError("boom")
+
+    targets: list[Any] = []
+    naps: list[float] = []
+
+    class Thread:
+        def __init__(self, target: Any, daemon: bool) -> None:
+            targets.append(target)
+
+        def start(self) -> None:
+            return None
+
+    class Server:
+        def __init__(self, *args: Any) -> None:
+            return None
+
+        def serve_forever(self) -> None:
+            return None
+
+    def sleep(seconds: float) -> None:
+        naps.append(seconds)
+        if len(naps) == 2:
+            raise Stop
+
+    monkeypatch.setattr(reader, "from_env", lambda environ: Crashing())
+    monkeypatch.setattr(reader, "ThreadingHTTPServer", Server)
+    monkeypatch.setattr(reader.threading, "Thread", Thread)
+    monkeypatch.setattr(reader.time, "sleep", sleep)
+    reader.main({})
+    with pytest.raises(Stop):
+        targets[0]()
+    assert naps == [300.0, 300.0]
+    line = "grafana-reader: round failed: RuntimeError('boom')\n"
+    assert capsys.readouterr().err == line * 2

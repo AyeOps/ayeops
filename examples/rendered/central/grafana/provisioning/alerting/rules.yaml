@@ -92,7 +92,7 @@ groups:
     data:
     - datasourceUid: victoriametrics
       model:
-        expr: (sum by (provider) (ayeops_ai_cost_day_usd) > bool 3 * on (provider) ayeops_ai_cost_daily_median_7d_usd and sum by (provider) (ayeops_ai_cost_day_usd) > on (provider) ayeops_ai_spike_floor_usd) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (sum by (provider) (ayeops_ai_cost_day_usd) > bool 3 * on (provider) ayeops_ai_cost_daily_median_7d_usd and sum by (provider) (ayeops_ai_cost_day_usd) > on (provider) ayeops_ai_spike_floor_usd)
+        expr: (sum by (provider) (ayeops_ai_cost_day_usd) > bool on (provider) (3 * ayeops_ai_cost_daily_median_7d_usd) and sum by (provider) (ayeops_ai_cost_day_usd) > on (provider) ayeops_ai_spike_floor_usd) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (sum by (provider) (ayeops_ai_cost_day_usd) > bool on (provider) (3 * ayeops_ai_cost_daily_median_7d_usd) and sum by (provider) (ayeops_ai_cost_day_usd) > on (provider) ayeops_ai_spike_floor_usd)
         instant: true
         refId: A
       refId: A
@@ -200,6 +200,45 @@ groups:
     noDataState: OK
     title: AI provider API key expires soon
     uid: aye-ai-key-expiring
+  - annotations:
+      __dashboardUid__: ayeops-ai
+      __panelId__: '17'
+      runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/ai-usage-exporter-stale.md
+      summary: The AI usage exporter on {{ .Labels.host }} has not finished a poll for more than three intervals, its numbers are frozen
+    condition: C
+    data:
+    - datasourceUid: victoriametrics
+      model:
+        expr: (time() - max by (host, project, group) (ayeops_ai_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_ai_poll_max_age_seconds)) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (time() - max by (host, project, group) (ayeops_ai_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_ai_poll_max_age_seconds))
+        instant: true
+        refId: A
+      refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+    - datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        expression: A
+        refId: C
+        type: threshold
+      refId: C
+      relativeTimeRange:
+        from: 0
+        to: 0
+    execErrState: Error
+    for: 10m
+    labels:
+      module: ai-usage
+      scope: '{{ if $$labels.group }}{{ $$labels.group }}{{ else if $$labels.host }}{{ $$labels.host }}{{ end }}'
+      severity: warning
+    noDataState: OK
+    title: AI usage exporter stopped polling
+    uid: aye-ai-usage-exporter-stale
 - folder: AyeOps
   interval: 1m
   name: autopilot
@@ -638,6 +677,45 @@ groups:
     noDataState: OK
     title: Cloudflare analytics query failing
     uid: aye-cloudflare-query-failing
+  - annotations:
+      __dashboardUid__: ayeops-cloudflare
+      __panelId__: '17'
+      runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/cloudflare-exporter-stale.md
+      summary: The Cloudflare exporter on {{ .Labels.host }} has not finished a poll for more than three intervals, its numbers are frozen
+    condition: C
+    data:
+    - datasourceUid: victoriametrics
+      model:
+        expr: (time() - max by (host, project, group) (ayeops_cloudflare_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_cloudflare_poll_max_age_seconds)) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (time() - max by (host, project, group) (ayeops_cloudflare_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_cloudflare_poll_max_age_seconds))
+        instant: true
+        refId: A
+      refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+    - datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        expression: A
+        refId: C
+        type: threshold
+      refId: C
+      relativeTimeRange:
+        from: 0
+        to: 0
+    execErrState: Error
+    for: 10m
+    labels:
+      module: cloudflare
+      scope: '{{ if $$labels.group }}{{ $$labels.group }}{{ else if $$labels.host }}{{ $$labels.host }}{{ end }}'
+      severity: warning
+    noDataState: OK
+    title: Cloudflare exporter stopped polling
+    uid: aye-cloudflare-exporter-stale
 - folder: AyeOps
   interval: 1m
   name: containers
@@ -1252,7 +1330,7 @@ groups:
       __dashboardUid__: ayeops-delivery
       __panelId__: '20'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/github-report-import-failing.md
-      summary: The aye report artifacts of {{ .Labels.repo }} have not been imported for 30 minutes
+      summary: The aye report artifacts of {{ .Labels.repo }} have not been imported, or only in part, for 30 minutes
     condition: C
     data:
     - datasourceUid: victoriametrics
@@ -1287,6 +1365,45 @@ groups:
     noDataState: OK
     title: aye report artifacts not imported
     uid: aye-github-report-import-failing
+  - annotations:
+      __dashboardUid__: ayeops-delivery
+      __panelId__: '18'
+      runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/github-exporter-stale.md
+      summary: The GitHub exporter on {{ .Labels.host }} has not finished a poll for more than three intervals, its numbers are frozen
+    condition: C
+    data:
+    - datasourceUid: victoriametrics
+      model:
+        expr: (time() - max by (host, project, group) (ayeops_github_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_github_poll_max_age_seconds)) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (time() - max by (host, project, group) (ayeops_github_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_github_poll_max_age_seconds))
+        instant: true
+        refId: A
+      refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+    - datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        expression: A
+        refId: C
+        type: threshold
+      refId: C
+      relativeTimeRange:
+        from: 0
+        to: 0
+    execErrState: Error
+    for: 10m
+    labels:
+      module: github
+      scope: '{{ if $$labels.group }}{{ $$labels.group }}{{ else if $$labels.host }}{{ $$labels.host }}{{ end }}'
+      severity: warning
+    noDataState: OK
+    title: GitHub exporter stopped polling
+    uid: aye-github-exporter-stale
 - folder: AyeOps
   interval: 1m
   name: gpu
@@ -2412,7 +2529,8 @@ groups:
     data:
     - datasourceUid: victoriametrics
       model:
-        expr: (1 - (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) + on (host) group_right () (0 * last_over_time(up{job="node"}[1d])))) unless on (host) (label_replace(max by (peer) (probe_success{job="blackbox-link"} unless on (zone) (max by (zone) (probe_success{job="blackbox-link"}) > 0)), "host", "$$1", "peer", "(.+)")) or 0 * (1 - (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) + on (host) group_right () (0 * last_over_time(up{job="node"}[1d]))))
+        expr: (WITH (declared = WITH (v1(x) = label_set(label_set(1, "project", "acme"), "host", x)) union(v1("central"), v1("edge"))) declared - on (host) group_left () (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180))) or declared or (1 - (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) + on (host) group_right () (0 * last_over_time(up{job="node"}[1d])))) unless on (host) (declared)) unless on (host) (label_replace(max by (peer) (probe_success{job="blackbox-link", host=~"central"} unless on (zone) (max by (zone) (probe_success{job="blackbox-link", host=~"central"}) > 0)), "host", "$$1", "peer", "(.+)")) or 0 * (WITH (declared = WITH (v1(x) = label_set(label_set(1, "project", "acme"), "host", x)) union(v1("central"), v1("edge"))) declared - on (host) group_left () (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180))) or declared or (1 - (max by (host) (last_over_time(up{job="node"}[1d])
+          * (lag(up{job="node"}[1d]) < bool 180)) + on (host) group_right () (0 * last_over_time(up{job="node"}[1d])))) unless on (host) (declared))
         instant: true
         refId: A
       refId: A
@@ -2801,7 +2919,7 @@ groups:
       __dashboardUid__: ayeops-reliability
       __panelId__: '11'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/offsite-stale.md
-      summary: The newest off-site snapshot of {{ .Labels.host }} is older than 26 hours, or than the rpo of a service whose dump it copies
+      summary: The off-site copy of {{ .Labels.host }} has not held every dump due for 26 hours, or for the rpo of a service whose dump it copies
     condition: C
     data:
     - datasourceUid: victoriametrics
@@ -2996,6 +3114,43 @@ groups:
     title: On-call bridge has not reached Telegram for 10 minutes
     uid: aye-oncall-telegram-silent
   - annotations:
+      runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/oncall-repeats-stalled.md
+      summary: The on-call bridge on {{ .Labels.host }} has not run its repeat loop for 5 minutes, so an unacknowledged alert is not repeated and quiet hours do not end
+    condition: C
+    data:
+    - datasourceUid: victoriametrics
+      model:
+        expr: (time() - max by (host, project, group) (ayeops_oncall_last_tick_timestamp_seconds) > bool 300) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (time() - max by (host, project, group) (ayeops_oncall_last_tick_timestamp_seconds) > bool 300)
+        instant: true
+        refId: A
+      refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+    - datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        expression: A
+        refId: C
+        type: threshold
+      refId: C
+      relativeTimeRange:
+        from: 0
+        to: 0
+    execErrState: Error
+    for: 5m
+    labels:
+      module: oncall
+      scope: '{{ if $$labels.group }}{{ $$labels.group }}{{ else if $$labels.host }}{{ $$labels.host }}{{ end }}'
+      severity: warning
+    noDataState: Alerting
+    title: On-call bridge has not repeated alerts for 5 minutes
+    uid: aye-oncall-repeats-stalled
+  - annotations:
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/oncall-failing.md
       summary: The on-call bridge on {{ .Labels.host }} failed {{ .Labels.op }} more than twice in 15 minutes
     condition: C
@@ -3032,6 +3187,43 @@ groups:
     noDataState: OK
     title: On-call bridge fails to deliver
     uid: aye-oncall-failing
+  - annotations:
+      runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/oncall-method-disabled.md
+      summary: GoAlert on {{ .Labels.host }} keeps the contact method {{ .Labels.method }} disabled, so it notifies nobody until it is verified
+    condition: C
+    data:
+    - datasourceUid: victoriametrics
+      model:
+        expr: (max by (host, project, group, method) (ayeops_oncall_contact_method_disabled) == bool 1) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (max by (host, project, group, method) (ayeops_oncall_contact_method_disabled) == bool 1)
+        instant: true
+        refId: A
+      refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+    - datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        expression: A
+        refId: C
+        type: threshold
+      refId: C
+      relativeTimeRange:
+        from: 0
+        to: 0
+    execErrState: Error
+    for: 30m
+    labels:
+      module: oncall
+      scope: '{{ if $$labels.group }}{{ $$labels.group }}{{ else if $$labels.host }}{{ $$labels.host }}{{ end }}'
+      severity: warning
+    noDataState: OK
+    title: On-call contact method is disabled in GoAlert
+    uid: aye-oncall-method-disabled
   - annotations:
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/oncall-topics-unavailable.md
       summary: The on-call bridge on {{ .Labels.host }} cannot create forum topics in the ops group, so incidents reach the person on call only in direct messages
@@ -3078,7 +3270,7 @@ groups:
       __dashboardUid__: ayeops-probes
       __panelId__: '1'
       runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/probe-failing.md
-      summary: '{{ .Labels.instance }} does not answer with 2xx'
+      summary: '{{ .Labels.instance }} does not answer its probe'
     condition: C
     data:
     - datasourceUid: victoriametrics
@@ -3113,6 +3305,43 @@ groups:
     noDataState: OK
     title: Probe failing
     uid: aye-probe-failing
+  - annotations:
+      runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/route-backend-down.md
+      summary: '{{ .Labels.instance }}, the service of the ingress route {{ .Labels.route }}, accepts no connections'
+    condition: C
+    data:
+    - datasourceUid: victoriametrics
+      model:
+        expr: (probe_success{job="blackbox-route"} == bool 0) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (probe_success{job="blackbox-route"} == bool 0)
+        instant: true
+        refId: A
+      refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+    - datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        expression: A
+        refId: C
+        type: threshold
+      refId: C
+      relativeTimeRange:
+        from: 0
+        to: 0
+    execErrState: Error
+    for: 5m
+    labels:
+      module: probes
+      scope: '{{ if $$labels.group }}{{ $$labels.group }}{{ else if $$labels.host }}{{ $$labels.host }}{{ end }}'
+      severity: warning
+    noDataState: OK
+    title: Service of an ingress route down
+    uid: aye-route-backend-down
   - annotations:
       __dashboardUid__: ayeops-probes
       __panelId__: '5'
@@ -3347,6 +3576,45 @@ groups:
     noDataState: OK
     title: Domain expiry unknown
     uid: aye-domain-expiry-unknown
+  - annotations:
+      __dashboardUid__: ayeops-probes
+      __panelId__: '4'
+      runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/rdap-exporter-stale.md
+      summary: The RDAP exporter on {{ .Labels.host }} has not finished a poll for more than three intervals, its numbers are frozen
+    condition: C
+    data:
+    - datasourceUid: victoriametrics
+      model:
+        expr: (time() - max by (host, project, group) (ayeops_rdap_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_rdap_poll_max_age_seconds)) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (time() - max by (host, project, group) (ayeops_rdap_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_rdap_poll_max_age_seconds))
+        instant: true
+        refId: A
+      refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+    - datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        expression: A
+        refId: C
+        type: threshold
+      refId: C
+      relativeTimeRange:
+        from: 0
+        to: 0
+    execErrState: Error
+    for: 10m
+    labels:
+      module: probes
+      scope: '{{ if $$labels.group }}{{ $$labels.group }}{{ else if $$labels.host }}{{ $$labels.host }}{{ end }}'
+      severity: warning
+    noDataState: OK
+    title: RDAP exporter stopped polling
+    uid: aye-rdap-exporter-stale
 - folder: AyeOps
   interval: 1m
   name: reconciler
@@ -3895,6 +4163,43 @@ groups:
     noDataState: OK
     title: Status page reporter cannot read Grafana
     uid: aye-status-query-failing
+  - annotations:
+      runbook_url: https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/status-notices-failing.md
+      summary: Telegram refuses the status page Worker, or the Worker has not reached Telegram for 3 hours, so an outage of the whole fleet would be announced to nobody
+    condition: C
+    data:
+    - datasourceUid: victoriametrics
+      model:
+        expr: (ayeops_status_notices_ok == bool 0) unless on (host) (max by (host) (last_over_time(up{job="node"}[1d]) * (lag(up{job="node"}[1d]) < bool 180)) == 0) or 0 * (ayeops_status_notices_ok == bool 0)
+        instant: true
+        refId: A
+      refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+    - datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        expression: A
+        refId: C
+        type: threshold
+      refId: C
+      relativeTimeRange:
+        from: 0
+        to: 0
+    execErrState: Error
+    for: 15m
+    labels:
+      module: status
+      scope: '{{ if $$labels.group }}{{ $$labels.group }}{{ else if $$labels.host }}{{ $$labels.host }}{{ end }}'
+      severity: warning
+    noDataState: OK
+    title: Status page cannot send Telegram notices
+    uid: aye-status-notices-failing
 - folder: AyeOps
   interval: 1m
   name: updates

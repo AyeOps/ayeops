@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -193,6 +194,7 @@ PICKED = {
         "${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.runner == 'self-hosted'"
         " && vars.AYE_RUNS_ON || '\"ubuntu-latest\"') }}"
     ),
+    ("release.yml", "build"): "ubuntu-latest",
     ("release.yml", "release"): "ubuntu-latest",
 }
 
@@ -409,13 +411,13 @@ def release() -> dict[Any, Any]:
     return load(RELEASE)
 
 
-def release_steps() -> list[dict[str, Any]]:
-    steps: list[dict[str, Any]] = release()["jobs"]["release"]["steps"]
+def release_steps(job: str) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = release()["jobs"][job]["steps"]
     return steps
 
 
-def release_runs() -> list[str]:
-    return [str(step.get("run", "")) for step in release_steps()]
+def release_runs(job: str) -> list[str]:
+    return [str(step.get("run", "")) for step in release_steps(job)]
 
 
 def test_a_release_runs_on_a_pushed_version_tag_only() -> None:
@@ -425,10 +427,12 @@ def test_a_release_runs_on_a_pushed_version_tag_only() -> None:
 def test_a_release_runs_on_github_and_only_it_may_write_and_sign() -> None:
     workflow = release()
     assert workflow["permissions"] == {"contents": "read"}
-    job = workflow["jobs"]["release"]
-    assert job["runs-on"] == "ubuntu-latest"
+    assert list(workflow["jobs"]) == ["build", "release"]
+    build, job = workflow["jobs"]["build"], workflow["jobs"]["release"]
+    assert build["runs-on"] == job["runs-on"] == "ubuntu-latest"
+    assert build["permissions"] == {"actions": "read", "contents": "read"}
+    assert job["needs"] == "build"
     assert job["permissions"] == {
-        "actions": "read",
         "contents": "write",
         "id-token": "write",
         "attestations": "write",
@@ -440,7 +444,7 @@ def test_a_release_runs_on_github_and_only_it_may_write_and_sign() -> None:
 
 
 def test_a_release_needs_a_full_mutation_run_that_passed_on_the_tagged_commit() -> None:
-    (run,) = [run for run in release_runs() if "mutants.yml/runs" in run]
+    (run,) = [run for run in release_runs("build") if "mutants.yml/runs" in run]
     query = run.split("mutants.yml/runs?", 1)[1].split('"', 1)[0]
     expected = ["event=workflow_dispatch", "head_sha=$sha", "status=success"]
     assert sorted(query.split("&")) == expected
@@ -449,27 +453,84 @@ def test_a_release_needs_a_full_mutation_run_that_passed_on_the_tagged_commit() 
 
 
 def test_a_release_checks_the_tag_and_main_before_it_builds_and_publishes() -> None:
-    runs = release_runs()
-    needles = ('"v$version"', "origin/main", "mutants.yml/runs", "uv build", "gh release create")
+    runs = release_runs("build")
+    needles = ('"v$version"', "origin/main", "mutants.yml/runs", "uv build")
     order = [next(i for i, run in enumerate(runs) if needle in run) for needle in needles]
     assert order == sorted(order)
-    publish = runs[order[-1]]
+    [publish] = [run for run in release_runs("release") if "gh release create" in run]
     assert all(flag in publish for flag in ("--verify-tag", "--generate-notes", "dist/*"))
 
 
 def test_a_release_attests_the_provenance_of_what_it_publishes() -> None:
-    steps = release_steps()
-    uses = [str(step.get("uses", "")) for step in steps]
-    (attest,) = [i for i, use in enumerate(uses) if "attest-build-provenance" in use]
-    build = next(i for i, run in enumerate(release_runs()) if "uv build" in run)
-    publish = next(i for i, run in enumerate(release_runs()) if "gh release create" in run)
-    assert build < attest < publish
+    steps = release_steps("release")
+    uses = [str(step.get("uses", "")).split("@")[0] for step in steps]
+    assert uses == ["actions/download-artifact", "actions/attest-build-provenance", ""]
+    attest = 1
+    assert "gh release create" in steps[2]["run"]
+    assert steps[0]["with"] == {"name": "dist", "path": "dist"}
     assert steps[attest]["with"] == {"subject-path": "dist/*"}
     assert ATTEST.search(RELEASE.read_text(encoding="utf-8"))
 
 
+def test_the_job_that_may_publish_runs_nothing_but_gh() -> None:
+    assert [run for run in release_runs("release") if run] == [
+        'gh release create "$TAG" dist/* --verify-tag --generate-notes --title "AyeOps $TAG"'
+    ]
+
+
+def test_a_release_builds_with_the_locked_backend_and_hands_over_the_two_files() -> None:
+    steps = release_steps("build")
+    [build] = [i for i, step in enumerate(steps) if "uv build" in str(step.get("run", ""))]
+    assert steps[build]["run"].splitlines() == [
+        "uv export --frozen --only-group build --format requirements.txt"
+        ' --output-file "$RUNNER_TEMP/build.txt"',
+        'uv build --no-sources --build-constraints "$RUNNER_TEMP/build.txt" --require-hashes',
+    ]
+    upload = steps[build + 1]
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["name"] == "dist"
+    assert upload["with"]["path"].split() == ["dist/*.whl", "dist/*.tar.gz"]
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert build + 2 == len(steps)
+
+
+def test_the_build_backend_and_its_dependencies_are_pinned_and_locked_with_hashes() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    pins = project["build-system"]["requires"]
+    assert project["dependency-groups"]["build"] == pins
+    assert all(re.fullmatch(r"[a-z-]+==\d+(\.\d+)+", pin) for pin in pins), pins
+    versions = dict(pin.split("==") for pin in pins)
+    locked = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
+    packages = {package["name"]: package for package in locked}
+    reached, waiting = set(), ["hatchling"]
+    while waiting:
+        name = waiting.pop()
+        reached.add(name)
+        assert packages[name]["version"] == versions[name]
+        files = [packages[name]["sdist"], *packages[name]["wheels"]]
+        assert all(file["hash"].startswith("sha256:") for file in files)
+        waiting += [d["name"] for d in packages[name].get("dependencies", [])]
+    assert reached == set(versions)
+
+
+def test_every_job_installs_one_uv_version_by_checksum_and_renovate_runs_the_same() -> None:
+    steps = [
+        step
+        for _, _, job in jobs()
+        for step in job["steps"]
+        if "astral-sh/setup-uv@" in str(step.get("uses", ""))
+    ]
+    assert len(steps) > 5
+    renovate = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
+    version = renovate["constraints"]["uv"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version)
+    assert {step["with"].get("version") for step in steps} == {version}
+    assert box_setting("uv_image").startswith(f"ghcr.io/astral-sh/uv:{version}@sha256:")
+    assert all(step["with"].get("require-checksums") is True for step in steps)
+
+
 def test_a_release_restores_no_cache() -> None:
-    for step in release_steps():
+    for step in release_steps("build"):
         if "setup-uv" in str(step.get("uses", "")):
             assert step["with"]["enable-cache"] is False
 
@@ -604,20 +665,23 @@ def test_the_box_images_are_pinned_by_version_and_digest() -> None:
     assert uv_image.startswith("ghcr.io/astral-sh/uv:")
 
 
-def test_renovate_bumps_the_images_of_the_box() -> None:
+def test_renovate_reads_the_images_of_the_box_from_its_script() -> None:
     config = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
-    for name in ("image", "uv_image"):
-        image = box_setting(name)
-        found = False
-        for manager in config["customManagers"]:
-            patterns = [p.strip("/") for p in manager["managerFilePatterns"]]
-            if not any(re.search(p, "tests/e2e/box.sh") for p in patterns):
-                continue
+    found = set()
+    for manager in config["customManagers"]:
+        patterns = [p.strip("/") for p in manager["managerFilePatterns"]]
+        if any(re.search(p, "tests/e2e/box.sh") for p in patterns):
             for match in manager["matchStrings"]:
                 python_match = re.sub(r"\(\?<(?=[A-Za-z])", "(?P<", match)
-                hit = re.search(python_match, f" {image}")
-                found = found or bool(hit and hit.group("currentDigest"))
-        assert found, image
+                for hit in re.finditer(python_match, BOX.read_text(encoding="utf-8")):
+                    found.add(f"{hit['depName']}:{hit['currentValue']}@{hit['currentDigest']}")
+    assert found == {box_setting("image"), box_setting("uv_image")}
+
+
+def test_the_uv_image_of_the_box_does_not_move_before_the_uv_of_the_workflows() -> None:
+    rules = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))["packageRules"]
+    named = [r for r in rules if "ghcr.io/astral-sh/uv" in r.get("matchPackageNames", [])]
+    assert [rule["enabled"] for rule in named] == [False]
 
 
 def test_each_run_and_attempt_has_its_own_box_and_always_removes_it() -> None:

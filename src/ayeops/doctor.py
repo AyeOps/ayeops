@@ -57,7 +57,9 @@ REQUIRED = re.compile(r"\$\{([A-Z][A-Z0-9_]*):\?")
 VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 ARCHES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 HELPER_KEY = "this key runs"
+TOOLS = ("setsid", "flock")
 PULL_POLICY_COMPOSE = (2, 22)
+VOLUME_PRUNE_ENGINE = 23
 IMAGE_REF = re.compile(r"^[A-Za-z0-9._/:@-]+$")
 NO_TAG = ("no such manifest", "manifest unknown")
 DETAIL_LIMIT = 160
@@ -190,13 +192,25 @@ def disk_row(check: str, line: str, path: str) -> tuple[str, str, str]:
     return check, OK, detail
 
 
+def engine_row(text: str) -> tuple[str, str, str]:
+    engine = version(text)
+    if engine and int(engine.split(".")[0]) < VOLUME_PRUNE_ENGINE:
+        return (
+            "docker",
+            WARN,
+            f"{engine}; its volume prune deletes named volumes too, so hygiene refuses"
+            f" volumes: true before Docker Engine {VOLUME_PRUNE_ENGINE}",
+        )
+    return "docker", OK, engine or text or "present"
+
+
 def docker_rows(facts: Facts, mode: str) -> list[tuple[str, str, str]]:
     if "docker" not in facts.values:
         return [
             ("docker", FAIL, "docker is not on PATH"),
             ("compose", FAIL, "needs docker"),
         ]
-    rows = [("docker", OK, version(facts.get("docker")) or facts.get("docker") or "present")]
+    rows = [engine_row(facts.get("docker"))]
     compose = version(facts.get("compose"))
     if compose and tuple(int(part) for part in compose.split(".")[:2]) < PULL_POLICY_COMPOSE:
         rows.append(
@@ -227,6 +241,18 @@ def docker_rows(facts: Facts, mode: str) -> list[tuple[str, str, str]]:
             )
         )
     return rows
+
+
+def tools_row(facts: Facts) -> tuple[str, str, str]:
+    absent = [tool for tool in TOOLS if facts.get(tool) != "yes"]
+    if absent:
+        return (
+            "tools",
+            FAIL,
+            f"{' and '.join(absent)} not on PATH; aye deploy starts the containers with"
+            " setsid and flock of util-linux or busybox",
+        )
+    return "tools", OK, "setsid and flock"
 
 
 def arch_row(facts: Facts, declared: str) -> tuple[str, str, str]:
@@ -541,6 +567,7 @@ def probe(
         ("ssh", OK, f"{target.alias} runs as {facts.get('user') or 'unknown'}")
     ]
     checks += docker_rows(facts, mode)
+    checks.append(tools_row(facts))
     checks.append(arch_row(facts, target.arch))
     checks += dir_rows(facts, target.directory, mode)
     sudo_check = sudo_row(facts, mode)

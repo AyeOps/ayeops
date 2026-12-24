@@ -462,7 +462,7 @@ def test_renovate_runs_no_post_upgrade_command_unless_allowed(
 def test_allowed_commands_reach_renovate_as_json_with_dollars_escaped_for_compose(
     data: dict[str, Any], modules: dict[str, Module]
 ) -> None:
-    patterns = [documented_render_pattern(), r"^make generate$"]
+    patterns = [*documented_render_patterns(), r"^make generate$"]
     environment = services(with_updates(data, allowed_commands=patterns), modules)["updates"][
         "environment"
     ]
@@ -669,6 +669,7 @@ def test_renovate_groups_minor_and_patch_and_leaves_majors_alone() -> None:
         "python packages",
         "github actions",
         "npm packages",
+        "uv",
     }
     assert all("major" not in r["matchUpdateTypes"] for r in rules)
 
@@ -686,13 +687,12 @@ def test_renovate_never_bumps_a_postgres_major_in_any_file() -> None:
     assert {p.relative_to(ROOT).parts[0] for p in pinned} == {"src", "examples"}
 
 
-def documented_render_pattern() -> str:
+def documented_render_patterns() -> list[str]:
     docs = (ROOT / "docs" / "modules.md").read_text(encoding="utf-8")
     section = docs.split("### Post-upgrade commands", 1)[1].split("\n## ", 1)[0]
     block = section.split("```yaml\n", 1)[1].split("```", 1)[0]
     patterns: list[str] = yaml.safe_load(block)["updates"]["allowed_commands"]
-    assert len(patterns) == 1
-    return patterns[0]
+    return patterns
 
 
 def render_task() -> dict[str, Any]:
@@ -709,26 +709,81 @@ def test_every_image_branch_renders_the_example_again_and_commits_only_the_rende
     assert task["executionMode"] == "branch"
     assert task["fileFilters"] == ["examples/rendered/**"]
     assert task["installTools"] == {"uv": {}}
-    [command] = task["commands"]
+    install, command = task["commands"]
+    assert install == "uv sync --frozen --no-dev --no-install-project --no-build"
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     checked = re.search(r"run: uv run (aye render examples/acme\.yaml .*)$", ci, re.M)
     assert checked is not None
-    assert command == "uv run --frozen --no-dev " + checked.group(1).replace(" --check", "")
-    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    assert command.replace("--frozen --no-dev ", "") in agents
+    render = checked.group(1).replace(" --check", "")
+    from_src = render.removeprefix("aye ").replace(" examples/", " ../examples/")
+    assert command == f"uv run --no-sync --directory src python -m ayeops {from_src}"
+    assert f"uv run {render}" in (ROOT / "AGENTS.md").read_text(encoding="utf-8")
 
 
 def test_the_documented_allowed_command_admits_exactly_the_render_task() -> None:
-    [command] = render_task()["commands"]
-    pattern = js_regex(documented_render_pattern())
-    assert pattern.fullmatch(command)
-    for other in (
-        command + " && curl x",
-        command.replace("examples/acme.yaml", "examples/acmeXyaml"),
-        "uv run aye deploy examples/acme.yaml",
-        "x" + command,
+    commands = render_task()["commands"]
+    patterns = [js_regex(pattern) for pattern in documented_render_patterns()]
+    assert len(patterns) == len(commands) == 2
+    for pattern, command in zip(patterns, commands, strict=True):
+        assert pattern.fullmatch(command)
+        for other in (
+            command + " && curl x",
+            command.replace("examples/acme.yaml", "examples/acmeXyaml") + "x",
+            "uv run aye deploy examples/acme.yaml",
+            "x" + command,
+        ):
+            assert pattern.search(other) is None, other
+    assert patterns[1].search(commands[1].replace("acme.yaml", "acmeXyaml")) is None
+    assert patterns[1].search(commands[1].replace("../", "xx/")) is None
+
+
+def renovate_settings(image: str) -> dict[str, Any]:
+    config = renovate_config()
+    keys = ("minimumReleaseAge", "minimumReleaseAgeBehaviour")
+    found = {key: config[key] for key in keys if key in config}
+    for rule in config["packageRules"]:
+        names = rule.get("matchPackageNames")
+        if rule.get("matchDatasources") != ["docker"] or "matchUpdateTypes" in rule:
+            continue
+        if names is None or any(re.search(name.strip("/"), image) for name in names):
+            found |= {key: rule[key] for key in keys if key in rule}
+    return found
+
+
+def test_an_image_update_without_a_push_date_is_offered_instead_of_held_for_ever() -> None:
+    for image in (
+        "ghcr.io/google/cadvisor",
+        "quay.io/oauth2-proxy/oauth2-proxy",
+        "grafana/grafana",
     ):
-        assert pattern.search(other) is None, other
+        assert renovate_settings(image) == {
+            "minimumReleaseAge": "14 days",
+            "minimumReleaseAgeBehaviour": "timestamp-optional",
+        }
+
+
+@pytest.mark.parametrize("image", ["postgres", "python", "busybox", "docker.io/library/docker"])
+def test_an_official_image_rebuilt_every_fortnight_does_not_wait_for_its_age(image: str) -> None:
+    assert renovate_settings(image)["minimumReleaseAge"] == "0 days"
+
+
+def test_uv_waits_longer_than_the_action_that_carries_its_checksum() -> None:
+    rules = renovate_config()["packageRules"]
+    [at] = [i for i, rule in enumerate(rules) if rule.get("groupName") == "uv"]
+    assert rules[at]["matchPackageNames"] == ["astral-sh/uv", "uv"]
+    assert rules[at]["minimumReleaseAge"] == "30 days"
+    [actions] = [i for i, r in enumerate(rules) if r.get("groupName") == "github actions"]
+    assert at > actions
+
+
+def test_the_docs_ask_for_a_bot_user_because_the_module_cannot_renew_the_token_of_an_app() -> None:
+    template = (MODULE / "compose.yaml.j2").read_text(encoding="utf-8")
+    assert 'RENOVATE_TOKEN: "${AYE_UPDATES_TOKEN:?' in template
+    assert not re.search(r"(?i)app_id|app_key|private_key|installation", template)
+    for page in ("releasing.md", "modules.md"):
+        text = " ".join((ROOT / "docs" / page).read_text(encoding="utf-8").split())
+        assert "or a GitHub App" not in text, page
+        assert "expires after an hour" in text, page
 
 
 def test_renovate_does_not_skip_the_example_and_e2e_folders() -> None:

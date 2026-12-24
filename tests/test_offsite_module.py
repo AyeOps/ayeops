@@ -1,10 +1,21 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
 
-from ayeops.offsite import offsite_context, offsite_problems, quota_bytes, source_dir
+from ayeops.offsite import (
+    Source,
+    may_share_a_name,
+    offsite_context,
+    offsite_problems,
+    output_files,
+    quota_bytes,
+    source_dir,
+    source_of,
+    sources,
+)
 from ayeops.portal.graph import build_graph
 from ayeops.registry import Module
 from ayeops.render import grafana_rules, host_compose
@@ -35,6 +46,12 @@ def agent_env(data: dict[str, Any], modules: dict[str, Module]) -> dict[str, str
         ("provider", "borg"),
         ("source", "relative/*.dump"),
         ("source", "/var/backups/"),
+        ("source", {}),
+        ("source", {"Acme": "/var/backups/acme/*.dump"}),
+        ("source", {"acme-db": "acme/*.dump"}),
+        ("source", {"acme-db": {"verify": "none"}}),
+        ("source", {"acme-db": {"files": "/a/*.dump", "verify": "sha"}}),
+        ("source", {"acme-db": {"files": "/a/*.dump", "lag": 5}}),
         ("target", {"host": "central", "url": URL}),
         ("target", {}),
         ("target", {"url": "https://not-a-restic-repo"}),
@@ -70,6 +87,76 @@ def test_source_and_target_are_required(data: dict[str, Any]) -> None:
 def test_offsite_needs_node_for_its_textfile(data: dict[str, Any]) -> None:
     del data["hosts"]["edge"]["modules"]["node"]
     assert "module-requires" in rules_hit(data)
+
+
+def test_every_source_directory_is_mounted_once(
+    data: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    offsite(data)["source"] = {
+        "acme-db": "/var/backups/acme/a-*.dump",
+        "files": "/srv/files/*.tar",
+        "shop": "/var/backups/acme/b-*.dump",
+    }
+    mounts = [v for v in services(data, modules)["offsite"]["volumes"] if v.endswith(":ro")]
+    assert mounts[-2:] == ["/srv/files:/srv/files:ro", "/var/backups/acme:/var/backups/acme:ro"]
+    assert len(mounts) == 4
+
+
+def test_a_source_is_one_pattern_or_one_per_job() -> None:
+    assert sources({"source": "/a/*", "verify": "none"}) == [Source("", "/a/*", "none")]
+    settings = {
+        "source": {"b": {"files": "/b/*", "verify": "none"}, "a": "/a/*", "c": {"files": "/c/*"}},
+        "verify": "pg_dump",
+    }
+    assert sources(settings) == [
+        Source("a", "/a/*", "pg_dump"),
+        Source("b", "/b/*", "none"),
+        Source("c", "/c/*", "pg_dump"),
+    ]
+    assert source_of(settings, "b") == Source("b", "/b/*", "none")
+    assert source_of(settings, "d") is None
+    assert source_of({"source": "/a/*", "verify": "none"}, "d") == Source("", "/a/*", "none")
+
+
+@pytest.mark.parametrize(
+    ("output", "files"),
+    [
+        ("/b/acme.dump", "acme.dump"),
+        ("/b/acme-$(date -u +%Y%m%dT%H%MZ).dump", "acme-[0-9]*.dump"),
+        ("/b/acme-$(date +%a).dump", "acme-*.dump"),
+        ("/b/$HOSTNAME-${KIND}_$(uname -n).gz", "*-*_*.gz"),
+        ("/b/$(basename $(pwd)).gz", "*"),
+        ("/b/a[1].gz", "a[[]1].gz"),
+    ],
+)
+def test_an_output_becomes_the_pattern_of_its_files(output: str, files: str) -> None:
+    assert output_files(output) == files
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "shared"),
+    [
+        ("a-[0-9]*.dump", "*.dump", True),
+        ("a-[0-9]*.dump", "a-*.dump", True),
+        ("a-[0-9]*.dump", "a-????????T*.dump", True),
+        ("a-[0-9]*.dump", "a-big-*.dump", False),
+        ("a-[0-9]*.dump", "a-[a-z]*.dump", False),
+        ("a-[0-9]*.dump", "a-[!a-z]*.dump", True),
+        ("a-big-[0-9]*.dump", "a-*.dump", True),
+        ("a*", "*b", True),
+        ("a*c", "ab", False),
+        ("a", "ab", False),
+        ("a", "a*", True),
+        ("", "*", True),
+        ("", "a", False),
+        ("a.dump", "a.dump", True),
+        ("a.dump", "b.dump", False),
+        ("\u00e4*", "\u00e4b", True),
+    ],
+)
+def test_two_patterns_may_match_one_file_name(first: str, second: str, shared: bool) -> None:
+    assert may_share_a_name(first, second) is shared
+    assert may_share_a_name(second, first) is shared
 
 
 def test_a_policy_that_keeps_nothing_is_rejected(data: dict[str, Any]) -> None:
@@ -128,6 +215,10 @@ def test_the_source_directory_must_not_hold_a_wildcard(data: dict[str, Any]) -> 
     assert rules_hit(data) == {"offsite-source"}
     offsite(data)["source"] = "/acme.dump"
     assert rules_hit(data) == {"offsite-source"}
+    offsite(data)["source"] = {"acme-db": "/var/backups/*/acme.dump"}
+    assert [(path, rule) for path, rule, _ in offsite_problems(manifest_from(data))] == [
+        ("hosts.edge.modules.offsite.source.acme-db", "offsite-source")
+    ]
 
 
 def test_the_agent_points_restic_at_the_objectstore_bucket_with_a_prefix_per_host(
@@ -138,7 +229,15 @@ def test_the_agent_points_restic_at_the_objectstore_bucket_with_a_prefix_per_hos
     assert env["AWS_DEFAULT_REGION"] == "garage"
     assert env["AYE_OFFSITE_HOST"] == "edge"
     assert "AYE_OFFSITE_QUOTA_BYTES" not in env
-    assert env["AYE_OFFSITE_SOURCE"] == "/var/backups/acme/*.dump"
+    assert json.loads(env["AYE_OFFSITE_SOURCES"]) == [
+        {
+            "backup": "acme-db",
+            "files": "/var/backups/acme/*.dump",
+            "lag": 3600,
+            "min_bytes": 1,
+            "verify": "pg_dump",
+        }
+    ]
     assert (env["AYE_OFFSITE_SCHEDULE"], env["AYE_OFFSITE_TIMEZONE"], env["TZ"]) == (
         "05:30",
         "Europe/Berlin",
@@ -146,7 +245,6 @@ def test_the_agent_points_restic_at_the_objectstore_bucket_with_a_prefix_per_hos
     )
     assert [env[f"AYE_OFFSITE_KEEP_{n}"] for n in ("DAILY", "WEEKLY", "MONTHLY")] == ["7", "4", "3"]
     assert env["AYE_OFFSITE_RESTORE_TEST_DAYS"] == "7"
-    assert env["AYE_OFFSITE_VERIFY"] == "pg_dump"
 
 
 def test_a_url_target_is_used_as_is_with_its_own_quota_and_region(
@@ -378,9 +476,13 @@ def test_context_without_an_objectstore_leaves_the_repository_empty(
 ) -> None:
     del data["hosts"]["central"]["modules"]["objectstore"]
     manifest = manifest_from(data)
-    settings = {"source": "/var/backups/acme/*.dump", "target": {"host": "central"}}
+    settings = {
+        "source": "/var/backups/acme/*.dump",
+        "target": {"host": "central"},
+        "verify": "pg_dump",
+    }
     assert offsite_context(manifest, "edge", settings) == {
-        "source_dir": "/var/backups/acme",
+        "source_dirs": ["/var/backups/acme"],
         "repository": "",
         "region": "",
         "quota_bytes": None,

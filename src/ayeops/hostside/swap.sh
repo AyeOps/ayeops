@@ -1,6 +1,7 @@
 set -eu
 D=$1
 S=$D/.aye-staging
+K=$D/.aye-lock
 NL='
 '
 safe() {
@@ -52,7 +53,32 @@ env_sums() {
   done < "$1"
   env_sum
 }
+for tool in setsid flock; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "refused: $tool is not installed, the containers could not be started" >&2
+    exit 1
+  fi
+done
 mkdir -p "$D"
+if [ -L "$K" ]; then
+  echo "refused: $K is a symbolic link" >&2
+  exit 1
+fi
+if [ ! -w "$K" ]; then
+  rm -f "$K"
+fi
+(umask 077 && : >> "$K")
+exec 9>> "$K"
+n=0
+until flock -n 9; do
+  if [ "$n" -ge 600 ]; then
+    echo "refused: an earlier deploy still starts containers in $D" >&2
+    exit 1
+  fi
+  n=$((n + 1))
+  echo waiting
+  sleep 1
+done
 if [ ! -L "$D/.aye-deploys" ]; then
   mkdir -p "$D/.aye-deploys"
 fi

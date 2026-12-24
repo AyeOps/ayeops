@@ -13,11 +13,11 @@ of the schedule plus a grace. A job with a `command` becomes a systemd timer tha
 installs, so the schedule is written once, and the built-in dumps of `secrets` and `errors`
 report through the same wrapper. A job may name a PostgreSQL datasource of Grafana instead of a
 `command`, and the kit writes the `pg_dump`, its credentials and its retention
-([database jobs](modules.md#database-jobs)). [`offsite`](modules.md#offsite) copies a host's newest dump
-with restic to an [`objectstore`](modules.md#objectstore) on another host, applies the
+([database jobs](modules.md#database-jobs)). [`offsite`](modules.md#offsite) copies the newest
+dumps of a host with restic to an [`objectstore`](modules.md#objectstore) on another host, applies the
 retention, tests a restore every week and alerts on a stale copy, a failed restore test and a
 full bucket; with `provider: rest-server` the store is append-only, so a taken-over host cannot
-delete its own copies.
+delete its own copies or another host's.
 
 A service's [`data`](manifest.md#data) declares the guarantees the jobs must add up to:
 `aye check` holds the dump schedule and the daily off-site copy to its `rpo`, a critical

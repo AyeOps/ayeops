@@ -124,6 +124,29 @@ def test_a_plain_dump_cannot_be_drilled_with_pg_restore(rest: dict[str, Any]) ->
     assert rules_hit(rest) == {"offsite-drill"}
 
 
+def test_a_drill_over_several_sources_names_the_job_it_restores(
+    rest: dict[str, Any], modules: dict[str, Module]
+) -> None:
+    offsite = rest["hosts"]["edge"]["modules"]["offsite"]
+    jobs = rest["hosts"]["edge"]["modules"]["backups"]["jobs"]
+    jobs["shop"] = {"schedule": "0 3 * * *"}
+    offsite["source"] = {"acme-db": "/var/backups/acme/*.dump"}
+    assert rules_hit(rest) == set()
+    offsite["source"]["shop"] = {"files": "/var/backups/shop/*.gz", "verify": "none"}
+    named = (
+        "a drill restores the dump of one job: set backup to a key of source, one of acme-db, shop"
+    )
+    assert problems_of(rest) == [named]
+    drill_of(rest)["backup"] = "orders"
+    assert problems_of(rest) == [named]
+    drill_of(rest)["backup"] = "shop"
+    assert problems_of(rest) == ["a postgres drill restores pg_dump custom-format files only"]
+    drill_of(rest)["backup"] = "acme-db"
+    assert rules_hit(rest) == set()
+    config = render_once(manifest_from(rest), modules)["central/objectstore/drills.sh"]
+    assert config.splitlines()[0].endswith(" '/var/backups/acme/*.dump'")
+
+
 def test_check_queries_must_read_and_names_must_be_unique(rest: dict[str, Any]) -> None:
     drill_of(rest)["checks"] = [
         {"name": "orders", "query": f"with gone as (delete from orders returning 1) {COUNT}"},
@@ -219,15 +242,17 @@ def test_the_driver_and_its_config_ship_next_to_the_compose_file(
     tree = render_once(manifest_from(rest), modules)
     assert tree["central/objectstore/restore_drill.sh"] == DRILL.read_text(encoding="utf-8")
     config = tree["central/objectstore/drills.sh"]
-    assert config.startswith("drill edge 7 46800 3600 2 AYE_RESTSTORE_EDGE_RESTIC_PASSWORD\n")
+    assert config.startswith(
+        "drill edge 7 46800 3600 2 AYE_RESTSTORE_EDGE_RESTIC_PASSWORD '/var/backups/acme/*.dump'\n"
+    )
     assert "check edge orders <<'AYEOPS_SQL_END'\nbegin transaction read only;\n" in config
     assert f"\n{QUERY}\n" in config
 
 
 def test_drill_lines_use_the_minute_of_day_and_seconds() -> None:
     spec = {**drill_spec(), "every_days": 3, "schedule": "02:05", "max_minutes": 90, "jobs": 4}
-    first = drill_lines("db-1", spec).splitlines()[0]
-    assert first == "drill db-1 3 7500 5400 4 AYE_RESTSTORE_DB_1_RESTIC_PASSWORD"
+    first = drill_lines("db-1", spec, "/b/db-*.dump").splitlines()[0]
+    assert first == ("drill db-1 3 7500 5400 4 AYE_RESTSTORE_DB_1_RESTIC_PASSWORD '/b/db-*.dump'")
     assert minute_of_day("23:59") == 1439
 
 
@@ -294,12 +319,12 @@ SNAPSHOT_ID = "a1b2c3d4" + "0" * 56
 FILE = "/var/backups/edge/e.dump"
 
 
-def listing(sha: str) -> str:
+def listing(*shas: str, files: tuple[str, ...] = (FILE,)) -> str:
     snapshot = {
         "time": "2026-10-31T04:30:00+02:00",
         "paths": [FILE],
         "hostname": "edge",
-        "tags": ["ayeops", f"sha256={sha}"],
+        "tags": ["ayeops", *(f"sha256={sha}" for sha in shas)],
         "id": SNAPSHOT_ID,
         "short_id": SNAPSHOT_ID[:8],
         "message_type": "snapshot",
@@ -307,7 +332,10 @@ def listing(sha: str) -> str:
     }
     nodes = [
         {"name": "var", "type": "dir", "path": "/var", "struct_type": "node"},
-        {"name": "e.dump", "type": "file", "path": FILE, "size": 4096, "struct_type": "node"},
+        *(
+            {"name": "x", "type": "file", "path": path, "size": 4096, "struct_type": "node"}
+            for path in files
+        ),
     ]
     lines = [json.dumps(item, separators=(",", ":")) for item in [snapshot, *nodes]]
     return "\n".join(lines) + "\n"
@@ -371,7 +399,9 @@ STUBS = {
 }
 
 CONFIG = drill_lines(
-    "edge", {**drill_spec(), "every_days": 7, "schedule": "13:00", "max_minutes": 60, "jobs": 2}
+    "edge",
+    {**drill_spec(), "every_days": 7, "schedule": "13:00", "max_minutes": 60, "jobs": 2},
+    "/var/backups/edge/*.dump",
 )
 
 
@@ -571,6 +601,22 @@ def test_a_changed_dump_never_reaches_postgres(drill: Drill) -> None:
     assert "initdb" not in drill.calls()
     assert series("duration_seconds") not in found
     assert found[series("dump_bytes")] == str(len(DUMP))
+
+
+def test_the_drill_restores_the_dump_of_its_job_from_a_snapshot_of_several(drill: Drill) -> None:
+    others = ("/var/backups/a/first.dump", FILE, "/var/backups/z/last.gz")
+    text = listing("a" * 64, SHA, "b" * 64, files=others)
+    (drill.root / "ls.json").write_text(text, encoding="utf-8", newline="\n")
+    done = drill.run()
+    assert drill.metrics()[series("ok")] == "1", done.stderr
+    assert f"dump {SNAPSHOT_ID} {FILE}\n" in drill.restic_args()
+    text = listing(SHA, files=("/var/backups/a/first.dump",))
+    (drill.root / "ls.json").write_text(text, encoding="utf-8", newline="\n")
+    drill.set_clock(NOON + 7 * DAY)
+    done = drill.run()
+    assert drill.metrics()[series("ok")] == "0"
+    assert "with a file in" in done.stderr
+    assert "like /var/backups/edge/*.dump" in done.stderr
 
 
 def test_a_file_that_is_not_a_custom_format_dump_fails(drill: Drill) -> None:

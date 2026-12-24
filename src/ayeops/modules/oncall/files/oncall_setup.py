@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +39,12 @@ ME = "query { user { id name email } }"
 METHODS = (
     "query ($id: ID!) { user(id: $id) { contactMethods { id name disabled dest { type args } } } }"
 )
-POLICIES = "query ($s: String!) { escalationPolicies(input: {search: $s}) { nodes { id name } } }"
+STEPS = "steps { id delayMinutes actions { type args } }"
+POLICIES = (
+    "query ($s: String!) { escalationPolicies(input: {search: $s}) "
+    f"{{ nodes {{ id name {STEPS} }} }} }}"
+)
+POLICY_STEPS = f"query ($id: ID!) {{ escalationPolicy(id: $id) {{ id {STEPS} }} }}"
 SERVICES = (
     "query ($s: String!) { services(input: {search: $s}) { nodes "
     "{ id name escalationPolicyID integrationKeys { id type href } } } }"
@@ -48,6 +55,9 @@ DELETE = "mutation ($ids: [TargetInput!]) { deleteAll(input: $ids) }"
 
 class SetupError(RuntimeError):
     pass
+
+
+RETRIED = (SetupError, OSError, HTTPException, ValueError, KeyError, TypeError)
 
 
 Http = Callable[[urllib.request.Request], tuple[int, bytes]]
@@ -116,11 +126,17 @@ def settings_from(environ: Mapping[str, str]) -> Settings:
     )
 
 
+def allowed_urls(settings: Settings) -> str:
+    steps = [str(step["webhook"]) for step in settings.steps if "webhook" in step]
+    return "\n".join([settings.bridge + "/", *dict.fromkeys(steps)])
+
+
 def config_values(settings: Settings) -> list[dict[str, str]]:
     values = [
         {"id": "General.ApplicationName", "value": "AyeOps on-call"},
+        {"id": "General.DisableMessageBundles", "value": "true"},
         {"id": "Webhook.Enable", "value": "true"},
-        {"id": "Webhook.AllowedURLs", "value": settings.bridge + "/"},
+        {"id": "Webhook.AllowedURLs", "value": allowed_urls(settings)},
         {"id": "SMTP.Enable", "value": str(settings.send_email and bool(settings.smtp)).lower()},
         {"id": "Twilio.Enable", "value": str(bool(settings.twilio)).lower()},
     ]
@@ -261,24 +277,59 @@ def verify_webhook(
     raise SetupError("the bridge did not receive the webhook verification code")
 
 
-def ensure_policy(api: GoAlert, settings: Settings, user_id: str) -> str:
-    name = f"{POLICY} {policy_signature(settings, user_id)}"
-    for node in api.gql(POLICIES, {"s": name})["escalationPolicies"]["nodes"]:
-        if node["name"] == name:
-            return str(node["id"])
-    policy = {"name": name, "repeat": 0, "description": "Rendered by AyeOps."}
-    created = api.mutate("createEscalationPolicy", "CreateEscalationPolicyInput!", policy, "{ id }")
-    policy_id = str(created["id"])
-    for step in settings.steps:
-        payload = {
-            "escalationPolicyID": policy_id,
-            "delayMinutes": step_delay(step),
-            "actions": step_actions(step, user_id),
-        }
-        api.mutate(
+def wanted_steps(settings: Settings, user_id: str) -> list[dict[str, Any]]:
+    return [
+        {"delayMinutes": step_delay(step), "actions": step_actions(step, user_id)}
+        for step in settings.steps
+    ]
+
+
+def held_steps(policy: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"delayMinutes": step["delayMinutes"], "actions": step["actions"]}
+        for step in policy["steps"]
+    ]
+
+
+def replace_steps(api: GoAlert, policy_id: str, steps: list[dict[str, Any]]) -> None:
+    kept = []
+    for step in steps:
+        payload = {"escalationPolicyID": policy_id, **step}
+        created = api.mutate(
             "createEscalationPolicyStep", "CreateEscalationPolicyStepInput!", payload, "{ id }"
         )
+        kept.append(str(created["id"]))
+    update = {"id": policy_id, "stepIDs": kept}
+    api.mutate("updateEscalationPolicy", "UpdateEscalationPolicyInput!", update)
+
+
+def ensure_policy(api: GoAlert, settings: Settings, user_id: str) -> str:
+    name = f"{POLICY} {policy_signature(settings, user_id)}"
+    steps = wanted_steps(settings, user_id)
+    nodes = api.gql(POLICIES, {"s": name})["escalationPolicies"]["nodes"]
+    current = next((node for node in nodes if node["name"] == name), None)
+    if current is None:
+        policy = {
+            "name": name,
+            "repeat": 0,
+            "description": "Rendered by AyeOps.",
+            "steps": steps,
+        }
+        kind = "CreateEscalationPolicyInput!"
+        return str(api.mutate("createEscalationPolicy", kind, policy, "{ id }")["id"])
+    policy_id = str(current["id"])
+    if held_steps(current) != steps:
+        replace_steps(api, policy_id, steps)
     return policy_id
+
+
+def verify_policy(api: GoAlert, user_id: str) -> None:
+    service = find_service(api) or {}
+    found = api.gql(POLICY_STEPS, {"id": service.get("escalationPolicyID")})
+    policy = found["escalationPolicy"]
+    person = {"type": USER, "args": {"user_id": user_id}}
+    if not any(person in step["actions"] for step in policy["steps"]):
+        raise SetupError("no step of the escalation policy notifies the person on call")
 
 
 def find_service(api: GoAlert) -> dict[str, Any] | None:
@@ -372,6 +423,7 @@ def run(settings: Settings, api: GoAlert) -> dict[str, Any]:
     verified = verify_webhook(api, settings, user_id)
     policy_id = ensure_policy(api, settings, user_id)
     grafana_url = ensure_service(api, policy_id)
+    verify_policy(api, user_id)
     state_path = settings.state_dir / "setup.json"
     previous = read_json(state_path)
     key_id, token = ensure_ack_key(api, previous)
@@ -390,13 +442,49 @@ def run(settings: Settings, api: GoAlert) -> dict[str, Any]:
     return {"created_methods": created, "verified_webhook": verified, "policy": policy_id}
 
 
+def method_states(api: GoAlert, settings: Settings) -> dict[str, bool]:
+    user_id = api.gql(ME)["user"]["id"]
+    methods = api.gql(METHODS, {"id": user_id})["user"]["contactMethods"]
+    enabled = {method["name"] for method in methods if not method["disabled"]}
+    return {name: name not in enabled for name, *_ in wanted_methods(settings)}
+
+
+def read_method_states(api: GoAlert, settings: Settings) -> dict[str, bool]:
+    try:
+        return method_states(api, settings)
+    except RETRIED:
+        api.login()
+        return method_states(api, settings)
+
+
+def watch_methods(
+    api: GoAlert,
+    settings: Settings,
+    report: Callable[..., None],
+    sleep: Callable[[float], None],
+    every: float,
+    checks: float,
+) -> None:
+    done = 0
+    while done < checks:
+        try:
+            report(True, read_method_states(api, settings))
+        except RETRIED as error:
+            event = {"event": "oncall-methods-unread", "error": str(error)[:300]}
+            print(json.dumps(event), flush=True)
+        sleep(every)
+        done += 1
+
+
 def converge(
     environ: Mapping[str, str],
-    report: Callable[[bool], None],
+    report: Callable[..., None],
     sleep: Callable[[float], None] = time.sleep,
     pause: float = 10.0,
     longest: float = 300.0,
     http: Http = urlopen_http,
+    every: float = 300.0,
+    checks: float = math.inf,
 ) -> dict[str, Any]:
     settings = settings_from(environ)
     api = GoAlert(settings, http)
@@ -404,7 +492,7 @@ def converge(
     while True:
         try:
             summary = run(settings, api)
-        except (SetupError, OSError, ValueError, KeyError, TypeError) as error:
+        except RETRIED as error:
             event = {"event": "oncall-setup-retry", "attempt": attempt, "error": str(error)[:300]}
             print(json.dumps(event), flush=True)
             report(False)
@@ -413,4 +501,5 @@ def converge(
             continue
         print(json.dumps({"event": "oncall-setup-done", **summary}), flush=True)
         report(True)
+        watch_methods(api, settings, report, sleep, every, checks)
         return summary

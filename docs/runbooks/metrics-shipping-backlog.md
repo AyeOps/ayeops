@@ -29,11 +29,14 @@ reports again.
    cannot keep up; `401` means the store runs
    [`ingest_auth`](../modules.md#authenticated-ingest) and the host's
    `AYE_METRICS_WRITE_TOKEN` (`AYE_METRICS_MIRROR_TOKEN`, or the `token_env`, `password_env` of a URL) is missing
-   or not the store's current token: copy `AYE_METRICS_INGEST_TOKEN` of the server into the
-   host's `.env` and deploy the host.
+   or not the store's current token: copy the host's own token on the server,
+   `AYE_METRICS_INGEST_TOKEN_<HOST>`, into the host's `.env` and deploy the host. A host that
+   ships through a `url` other than the server's own address has that token only when the server
+   names it in `ingest_hosts`.
 3. From the host, `curl -s http://<central address>:8428/health` should print `OK`. On the
    central host: is VictoriaMetrics up (and `vmauth`, with `ingest_auth`), is its disk full
    ([disk-full](disk-full.md))?
 4. A queue that shrinks after an outage needs nothing; the alert resolves once the backlog is
    under 30 minutes of traffic. A link that never catches up needs less traffic (a longer
-   `scrape_interval`, fewer scrape targets) or a faster link; a larger `queue_max` only buys time.
+   `scrape_interval`, up to `2m`, fewer scrape targets) or a faster link; a larger `queue_max`
+   only buys time.

@@ -28,6 +28,7 @@ result=
 commit=
 built=
 by=
+ago=0
 touched=" "
 while IFS= read -r line || [ -n "$line" ]; do
   word=${line%% *}
@@ -38,6 +39,12 @@ while IFS= read -r line || [ -n "$line" ]; do
     commit) commit=$(clean "$rest") ;;
     build_time) built=$(clean "$rest") ;;
     by) by=$(clean "$rest") ;;
+    ago)
+      case $rest in
+        "" | *[!0-9]* | 0?* | ???????*) continue ;;
+      esac
+      ago=$rest
+      ;;
     service)
       name=${rest%% *}
       sum=${rest#* }
@@ -79,7 +86,7 @@ if [ -f "$S" ]; then
     fi
   done < "$S"
 fi
-now=$(date +%s)
+now=$(($(date +%s) - ago))
 {
   echo "# HELP $M Unix time of each aye deploy of this host, newest last."
   echo "# TYPE $M gauge"

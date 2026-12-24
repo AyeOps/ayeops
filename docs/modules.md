@@ -41,7 +41,7 @@ Every built-in module, what it runs, its settings and its alerts. The module tab
 | [`mcp`](#mcp) | an MCP hub on agentgateway with read-only tools |
 | [`objectstore`](#objectstore) | the store for the off-site copies of other hosts: Garage or rest-server |
 | [`backups`](#backups) | the metrics contract of every dump job, with alerts on a failed and a missing run |
-| [`offsite`](#offsite) | restic copies of a host's newest backup to another host, with restore tests |
+| [`offsite`](#offsite) | restic copies of the newest dump of every backup job to another host, with restore tests |
 
 After the modules: [flow baselines](#flow-baselines), an alert that compares a flow with its
 own usual level, [database replication](#database-replication), the alerts of a declared
@@ -120,12 +120,13 @@ VictoriaMetrics `v1.157.0` single-node, vmagent `v1.157.0` and, with `ingest_aut
 |---|---|---|
 | `role` | `server` | `server` runs storage and vmagent; `agent` runs only vmagent |
 | `retention` | `30d` | `-retentionPeriod` of storage |
-| `scrape_interval` | `30s` | global scrape interval of vmagent |
+| `scrape_interval` | `30s` | global scrape interval of vmagent, `1s` to `2m` (rule `scrape-interval`): the alerts judge a host by a sample younger than three minutes and rates over five |
 | `queue_max` | `1GB` | on-disk buffer per remote_write URL while the target is unreachable; each target has its own |
 | `remote_write` | none | `{host: <name>}`, or `{url: <url>}` with `token_env: <VAR>` for a bearer token or `user` and `password_env: <VAR>` for basic auth; required for `agent`, see [two targets](#two-targets) |
 | `mirror` | none | a second target in the same forms, with its own queue, see [two targets](#two-targets) |
 | `ingest_auth` | `false` | `server` only: vmauth answers port `8428` and writes need a token, see [authenticated ingest](#authenticated-ingest) |
-| `without_auth` | none | the reason a `server` that exposes `8428` takes writes without `ingest_auth`, or `{reason, until}`; silences rule `metrics-ingest-auth`, see [waivers end](rules.md#waivers-end) |
+| `ingest_hosts` | `[]` | `server` with `ingest_auth` only: names of the hosts that write here and that no `{host: <this server>}` names, those of another manifest and those of this one that ship through a `url`, each with a token of its own, see [authenticated ingest](#authenticated-ingest) |
+| `without_auth` | none | the reason a `server` that exposes `8428` takes writes without `ingest_auth`, or why the `token_env` of a URL target opens another store than the servers of this manifest, or `{reason, until}`; silences the warnings of rule `metrics-ingest-auth`, see [waivers end](rules.md#waivers-end) |
 | `networks` | `[]` | existing docker networks vmagent joins besides its own, e.g. the default network of your application's compose project, so a scrape job reaches its services by name without a published port; declared `external`, so the application stack never depends on this one |
 | `backup` | `false` | `server` only: a daily snapshot archive of the store and a weekly restore test of it, see [backup of the store](#backup-of-the-store); needs [`backups`](#backups) on the host |
 | `backup_hour` | `2` | UTC hour from which the daily archive runs |
@@ -139,7 +140,8 @@ vmagent labels every sample with `host=<host name>` and `project=<manifest proje
 `group=<group>` when the host has a [group](manifest.md#host) (its `group`, else its `profile`).
 Each host's own vmagent adds them on its way out, so an agent's samples carry the agent's
 labels, not those of the host it writes to. They replace a label of the same name that a scraped
-target exposes. Samples written straight to VictoriaMetrics (the reports of `aye report`, the
+target exposes; with [`ingest_auth`](#authenticated-ingest) the server forces them once more, by
+the token of the host. Samples written straight to VictoriaMetrics (the reports of `aye report`, the
 GitHub importer, the recording rules of `delivery`) do not pass vmagent and keep their own
 labels; their `project` is the reporting project. With `remote_write: {host: central}` it
 writes to `http://<central address>:8428/api/v1/write`; the central host must run `role: server`
@@ -169,6 +171,12 @@ while a host cannot reach storage at all, `host-down` fires and holds both back,
 of such an outage show once the host reports again. The store's own alerts,
 `metrics-store-budget` and `metrics-store-forecast`, are described below.
 
+VictoriaMetrics, vmagent, vmauth and the vmalert of [delivery](#delivery) serve Go's profiler
+under `/debug/pprof/` next to their metrics, to anyone who reaches the port. The modules close it
+for everyone with `-pprofAuthKey=file:///proc/sys/kernel/random/uuid`: the kernel answers each
+read of that file with a new random value, so no request can name the key, and there is no key to
+store. To profile one, start a copy with a `-pprofAuthKey` of your own.
+
 ### Authenticated ingest
 
 VictoriaMetrics single-node answers every request on `8428`: writes, queries, but also
@@ -192,7 +200,7 @@ metrics:
 
 | Who | Credential | May reach |
 |---|---|---|
-| `agents` | `Authorization: Bearer <AYE_METRICS_INGEST_TOKEN>` | `/api/v1/write`: the vmagent of every agent, and of another server that mirrors here |
+| `agent-<host>` | `Authorization: Bearer <token of the host>` | `/api/v1/write`, as that host only: the vmagent of an agent, or of another server that mirrors here |
 | `reports` | `Authorization: Bearer <AYE_METRICS_REPORT_TOKEN>` | `/api/v1/import/prometheus`: [`aye report`](delivery.md#where-the-samples-go) and `ci/deploy.sh` from a runner on the private network |
 | anyone else, or a wrong token | none | `/health` (of VictoriaMetrics), the query API (`/api/v1/query`, `query_range`, `query_exemplars`, `series`, `labels`, `label/<name>/values`, `metadata`), `/api/v1/status/buildinfo`, `tsdb`, `top_queries`, `active_queries`, and `/vmui`: what the [sentinel](#sentinel) and a person at vmui read, as before |
 
@@ -205,19 +213,99 @@ does vmui through an ingress route to `victoriametrics:8428`. On the host itself
 admin calls go through the container:
 `docker compose exec victoriametrics wget -qO- http://127.0.0.1:8428/snapshot/list`.
 
-The two tokens are generated values of the server (`aye secrets gen --manifest <file> --host
+**A token per host.** Every host of the manifest whose `remote_write` or `mirror` names the
+server (`{host: central}`, or a `url` with the server's own address and port) has a token of its
+own there, `AYE_METRICS_INGEST_TOKEN_<HOST>` (the host's name in
+capitals, `-` as `_`: `AYE_METRICS_INGEST_TOKEN_WEB_1`), and vmauth sends what comes with it to
+`/api/v1/write?extra_label=host=<host>&extra_label=project=<project>`, with the host's `group`
+when it has one. VictoriaMetrics puts these labels over whatever the sample carries, so root on
+one host can write nonsense about that host and nothing about another: it can neither refresh the
+backup metrics of the database server nor resolve its `host-down`. A host of another manifest
+that writes here goes into `ingest_hosts` by name: it gets a token and the forced `host` label
+the same way, keeps the `project` it sends, and names the variable in its own manifest with
+`remote_write: {url: ..., token_env: <VAR>}`.
+
+A host of this manifest that reaches the server through another URL (a DNS name, a TLS proxy, a
+tunnel) goes into `ingest_hosts` too, since the manifest cannot tell where that URL leads:
+
+```yaml
+hosts:
+  central:
+    modules:
+      metrics: {role: server, expose: [8428], ingest_auth: true, ingest_hosts: [edge]}
+  edge:
+    modules:
+      metrics:
+        role: agent
+        remote_write: {url: https://metrics.example.com/api/v1/write, token_env: AYE_CENTRAL_TOKEN}
+```
+
+It gets the token `AYE_METRICS_INGEST_TOKEN_EDGE` on `central`, whose value goes into
+`AYE_CENTRAL_TOKEN` on `edge`, all its labels are forced (`host`, `project`, `group`), and
+`host-down` watches it like the agents that name the server. A host that already has a token
+through its `remote_write` or `mirror`, and the server itself, are refused there. `aye check`
+**warns** (rule `metrics-ingest-auth`) for a URL target with a `token_env` on a host that reports
+to no store of the manifest while another host of it runs `ingest_auth`: list the host, or, when
+the URL leads to another store, say so with `without_auth: <why>` on the host.
+
+Four things this does not cover. A query that neither selects nor groups by `host`, such as a
+service alert on `max(container_last_seen{name="web"})`, reads the series of every host: name
+the host in it. The `reports` token may import any series, so it belongs on the runner that
+reports deliveries and on no agent. A host that [probes links](#links-between-hosts) is trusted
+with what it says about its peers. And no token limits how many series a host sends: watch
+`budget.series`.
+
+The tokens are generated values of the server (`aye secrets gen --manifest <file> --host
 <server>` writes them, 32 random bytes as hex) and reach vmauth through its environment; the
-rendered `metrics/vmauth.yaml` holds the placeholders `%{AYE_METRICS_INGEST_TOKEN}` and
+rendered `metrics/vmauth.yaml` holds placeholders such as `%{AYE_METRICS_INGEST_TOKEN_EDGE}` and
 `%{AYE_METRICS_REPORT_TOKEN}`, which vmauth fills from it. A host whose `remote_write` names
-that server sends the token from its own `.env` as `AYE_METRICS_WRITE_TOKEN`, and one whose
+that server sends its token from its own `.env` as `AYE_METRICS_WRITE_TOKEN`, and one whose
 `mirror` names it as `AYE_METRICS_MIRROR_TOKEN`, each a copy of the server's
-`AYE_METRICS_INGEST_TOKEN`: `-remoteWrite.bearerToken=${AYE_METRICS_WRITE_TOKEN:?...}` in its
-compose file. `aye permissions` and `aye secrets gen` list each as a copy with its source
-(`AYE_METRICS_INGEST_TOKEN on central`), and `aye up` stops until it is set; a host whose
-target has no `ingest_auth` needs neither. The token is the same for
-every agent of one server: to rotate it, write the new value on the server and on its agents,
-then deploy the server and the agents; an agent with the old token gets `401`, keeps its samples
-in its queue and ships them once its token matches.
+`AYE_METRICS_INGEST_TOKEN_<HOST>`. The variable reaches vmagent through its `environment`, and its
+command line holds the placeholder `-remoteWrite.bearerToken=%{AYE_METRICS_WRITE_TOKEN}`, which
+vmagent fills itself, so neither the process list of the host nor `/debug/pprof/cmdline` shows
+the token; the `token_env` and `password_env` of a URL target travel the same way.
+`aye permissions` and `aye secrets gen` list each as a copy with its source
+(`AYE_METRICS_INGEST_TOKEN_EDGE on central`), and `aye up` stops until it is set; a host whose
+target has no `ingest_auth` needs neither. To rotate the token of a host, write the new value on
+the server and on that host, then deploy both; until they match, the agent gets `401`, keeps its
+samples in its queue and ships them afterwards.
+
+Up to 0.5 one `AYE_METRICS_INGEST_TOKEN` was shared by every agent of a server, and it opens
+nothing any more. No token is valid both before and after the deploy of the server: an agent that
+has its new token is refused (`401`) from its own deploy until the server is deployed, which a
+[rollout](deploy.md#fleets) does last, and an agent that still has the old one is refused from
+then on. Agents queue their samples meanwhile, up to `queue_max`, and ship them afterwards, but
+`host-down` (critical) fires for each about five minutes after its samples stop. The critical rules
+that also fire on silence follow where every host that feeds them is such an agent:
+`backup-missing` and `offsite-stale` about 15 minutes after the samples stop, `objectstore-down` or
+`reststore-down` about 10, when no server or other host reports the same series. Every alert
+declared under [`services`](manifest.md#alert) whose series come only from such agents fires too,
+about five minutes plus its `for` after the samples stop. So:
+
+1. Name in `ingest_hosts` every host that used the shared token and whose target the manifest does
+   not recognise as the server: hosts of another manifest, and hosts of this one that ship through
+   a DNS name, a proxy or a tunnel.
+2. Set all the new tokens on the server before the first agent is deployed: `aye secrets gen`
+   makes them. The deploy of the server stops while one is missing, and until it goes through
+   the updated agents stay refused. Do not give the old shared value to several hosts: vmauth does
+   not start with the same token twice.
+3. On each agent replace `AYE_METRICS_WRITE_TOKEN` (and `AYE_METRICS_MIRROR_TOKEN`, or the
+   `token_env` of a URL) by the copy of its own token. `aye secrets gen` cannot notice the old
+   value, since the variable is already set.
+4. Silence these rules in Grafana for the time of the rollout, with one matcher on `alertname`, the
+   title of the rule: `alertname` =~
+   `Host down|Backup job missed its schedule|No off-site backup within 26 hours or the rpo|Object store down|Append-only backup store down`.
+   Add the titles of the alerts of your own `services` that only such agents feed; an alert without
+   a `title` has its `name` as title. Drop the titles whose series the server reports too. A
+   `maintenance` window in the manifest does not help: it reaches Grafana only with the deploy of
+   the central host, the last step.
+5. Roll out, the agents and then the server. A higher `--parallel` makes the gap shorter.
+6. If the rollout stops half way, fix the failed host and run it again, or deploy the server at
+   once with `aye deploy --host <server>`: that ends the gap of the agents already updated, and
+   the others are refused until their own deploy.
+7. When every host reports, end the silence and delete `AYE_METRICS_INGEST_TOKEN` from the
+   server's `.env`. A `host-down` that still fires now names an agent without its own token.
 
 `aye check` **warns** (rule `metrics-ingest-auth`) for a `role: server` that exposes `8428` on a
 `public_bind` that is not a loopback address without `ingest_auth`: anyone who reaches that
@@ -388,9 +476,9 @@ a run was killed, and VictoriaMetrics deletes snapshots older than `-snapshotsMa
 default) on its own; `vm_snapshots` counts them.
 
 **Off-site.** The archives are files in `backup_dir` on the host, so [offsite](#offsite) copies
-them like any dump: `source: /var/backups/ayeops/metrics/victoriametrics-*.tar` with
-`verify: none` (a tar has no `pg_dump` header), and a `schedule` after `backup_hour` plus the
-archive's duration and `settle_minutes`. The off-site restore test then proves the bytes; the
+them like any dump, as an entry of `source` (a tar has no `pg_dump` header):
+`metrics: {files: /var/backups/ayeops/metrics/victoriametrics-*.tar, verify: none}`, with a
+`schedule` after `backup_hour` plus the archive's duration and `settle_minutes`. The off-site restore test then proves the bytes; the
 restore test below proves the store.
 
 **The restore test.** After the first archive and then every `restore_test_days`, the script
@@ -429,16 +517,19 @@ healthcheck watches. Its variables: `AYE_BACKUP_DIR`, `AYE_STORAGE_DIR`, `AYE_TE
 
 ## logs
 
-Loki `3.7.10` single binary on local disk and Alloy `v1.22.0`. Needs `metrics` on the same host,
+Loki `3.7.10` single binary on local disk, Alloy `v1.22.0` and, with `ingest_auth`, vmauth
+`v1.157.0`. Needs `metrics` on the same host,
 which scrapes both.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `role` | `server` | `server` runs Loki and Alloy; `agent` runs only Alloy |
 | `retention` | `30d` | `retention_period` of Loki, enforced by its compactor |
-| `push` | none | `{host: <name>}` or `{url: <url>}`; required for `agent` |
+| `push` | none | `{host: <name>}`, or `{url: <url>}` with `token_env: <VAR>` for a bearer token; required for `agent` |
 | `projects` | none | compose projects to ship instead of the declared ones |
 | `journald` | `false` | also ship the systemd journal of the host |
+| `ingest_auth` | `false` | `server` only: vmauth answers port `3100`, pushes and queries need a token each, see [authenticated logs](#authenticated-logs) |
+| `without_auth` | none | the reason a `server` that exposes `3100` answers without `ingest_auth`, or `{reason, until}`; silences rule `logs-ingest-auth`, see [waivers end](rules.md#waivers-end) |
 
 Alloy reads the docker socket read-only and tails running containers only. Every line carries
 `host`, `project`, `compose_project`, `compose_service`, `container` and `job` (`docker` or
@@ -454,14 +545,73 @@ with `unit` and `level`, and drops the entries of containers that log through th
 driver, which Alloy already ships from docker.
 
 With `push: {host: central}` Alloy pushes to `http://<central address>:3100/loki/api/v1/push`;
-the central host must run `role: server` and expose `3100` on a private `public_bind` address,
-since Loki has no authentication. Grafana gets a `Loki` datasource (uid `loki`) when a logs
+the central host must run `role: server` and expose `3100` on a private `public_bind` address.
+Loki has no authentication of its own, so set [`ingest_auth`](#authenticated-logs) there. Grafana gets a `Loki` datasource (uid `loki`) when a logs
 server exists in the fleet: `http://loki:3100` on its own host, the server's address otherwise.
-Loki and Alloy log at `warn`, so their own request logs do not loop back into Loki.
+Loki and Alloy log at `warn`, so their own request logs do not loop back into Loki; the Alloy of
+the server drops the two lines Loki still logs about [refused deletes](#authenticated-logs) with
+every query.
 
 Alerts: `target-down` for both, `logs-ingestion-errors` when Loki discards lines,
 `logs-shipping-failing` when Alloy drops lines it could not push. A full Loki volume shows as
 `disk-full` of the docker root filesystem.
+
+### Authenticated logs
+
+Loki answers everyone who reaches `3100`. Without `ingest_auth`, a host or a container on the
+private network reads every log line of the fleet with whatever secrets applications print,
+pushes lines under the labels of any host (the [autopilot](#autopilot) reads logs as evidence and
+the reconciler's lines as proof of a fix), fills the disk of the central host and stops Loki with
+`GET /ingester/shutdown`. A server with `ingest_auth: true` keeps Loki off the host's ports and
+puts vmauth, the proxy that guards the [metrics store](#authenticated-ingest), on `3100`:
+
+```yaml
+logs:
+  role: server
+  expose: [3100]
+  ingest_auth: true
+```
+
+| Service | Limit | Role |
+|---|---|---|
+| `loki-auth` | 128 MiB, 0.5 CPU | listens on `3100` (published on `public_bind` when exposed, else `127.0.0.1`), its own `/health` and `/metrics` on `8426` inside the compose network only; read-only root, no capabilities; config `logs/loki-auth.yaml` |
+
+| Who | Credential | May reach |
+|---|---|---|
+| `agents` | `Authorization: Bearer <AYE_LOGS_INGEST_TOKEN>` | `/loki/api/v1/push`: the Alloy of every agent, and [`aye report`](delivery.md#where-the-samples-go) from a runner on the private network |
+| `readers` | `Authorization: Bearer <AYE_LOGS_QUERY_TOKEN>` | the query API that Grafana uses: `/loki/api/v1/query`, `query_range`, `series`, `labels`, `label/<name>/values`, `patterns`, `index/stats`, `index/volume`, `index/volume_range`, `detected_labels`, `detected_fields`, `status/buildinfo` |
+| anyone else, or a wrong token | none | `/ready` |
+
+Deletes, `/ingester/shutdown`, `/config`, `/metrics` and live tail pass for nobody. Unlike the
+queries of the metrics store, those of Loki need a token, since logs hold what applications print.
+
+Both tokens are generated values of the server (`aye secrets gen`). An agent whose `push` names
+the server carries `AYE_LOGS_WRITE_TOKEN`, a copy of its `AYE_LOGS_INGEST_TOKEN`; a Grafana or
+autopilot on another host than the log server carries `AYE_LOGS_READ_TOKEN`, a copy of
+`AYE_LOGS_QUERY_TOKEN`. `aye permissions` lists each copy with its source and `aye up` stops until
+it is set. Grafana, the autopilot and Alloy on the server itself reach `loki:3100` inside the
+compose network and need none. An agent with a wrong token gets `401`, and Alloy drops the lines
+refused this way instead of keeping them. So to turn `ingest_auth` on, set the tokens in every
+`.env` and deploy the agents first, the server last: Loki without vmauth ignores the token, and no
+line is lost.
+
+What the token does not do: it is the same for every agent and names no host, so a compromised
+agent can still push lines under another host's labels. The services of the server's own compose
+project, and processes on that host, which reach the container's address without a published port,
+still talk to Loki directly.
+
+With or without `ingest_auth`, `deletion_mode: disabled` makes Loki refuse every delete request;
+`retention` still removes old lines. Loki 3.7 then logs a warning and an error, `deletion is not
+available for this tenant`, for every part it splits a query into: about 10 lines for a query over
+an hour, 140 over a day and 1000 over a week. They say nothing about the health of Loki and stay in
+its docker log (at most 3 files of 10 MB). Alloy on the server drops them before they are stored:
+in Loki they would fill the 500 lines the [autopilot](#autopilot) reads for an alert of that host
+and push the real errors out.
+
+`aye check` **warns** (rule `logs-ingest-auth`) for a `role: server` that exposes `3100` on a
+`public_bind` that is not a loopback address without `ingest_auth`. `without_auth: <why>`, or
+`{reason, until}`, silences it, a [waiver that ends](rules.md#waivers-end) like the others;
+`ingest_auth` on an `agent` fails the same rule. vmauth is scraped as job `loki-auth`.
 
 ## node
 
@@ -503,20 +653,24 @@ directory and renames it, so a scrape never reads half a file.
 node-exporter reads a second textfile directory, `<dir>/.aye-deploys` of the compose project
 mounted read-only at `/deploys`, where every `aye deploy` leaves its
 [deploy record](deploy.md#deploy-record): `ayeops_deploy_timestamp_seconds{at,baseline,build_time,by,changed,commit,removed,result}`,
-one series per deploy, the last 20 of them, its value the time the deploy ended. The
+one series per deploy, the last 20 of them, its value the time its `docker compose up` returned. The
 `AyeOps / Hosts` dashboard draws each as an annotation, `Deploys`, titled with the commit and
 tagged with the host and the result. A host deployed by other means serves an empty directory.
 
 Alerts: `host-down` (no fresh `up{job="node"}` for three minutes, using MetricsQL `lag`, or the
-exporter answering `up == 0`; judged per host with `max by (host)` and fired on every node
-series of the host seen in the last day, so a series whose labels changed, a host that moved to
-another group or the `project` label arriving, does not fire for a day while the new series is
-up; while the host is down it [holds back](#grafana) its other alerts; a host marked
+exporter answering `up == 0`; judged per host with `max by (host)`. The rendered rule names every
+host of the manifest that runs `node` and ships to the store Grafana reads, so it fires for a
+host that never reported and keeps firing for as long as a host is away, on one series with the
+labels `host`, `project` and `group`. Any other host with node series in the store, one that left
+the manifest or ships here from another one, is judged by the expression in `module.yaml`, on
+the series seen in the last day, and drops out a day after its last sample; while the host is
+down it [holds back](#grafana) its other alerts; a host marked
 [`volatile`](manifest.md#volatile-hosts-and-maintenance-windows) is left out), `host-gone`
 (warning, rendered only when some host is volatile: no successful node scrape of a volatile host
-for its `volatile` duration, a day by default, `for` 5m; the expression in `module.yaml` is the
-shape for one day over every host, the rendered rule names the volatile hosts and their
-durations), `disk-full` (> 80 % for 15m), `memory-low` (< 10 % available for
+for its `volatile` duration, a day by default, or ever, `for` 5m; the expression in `module.yaml`
+is the shape for one day over every host, the rendered rule names the volatile hosts and their
+durations and fires until the host reports or leaves the manifest), `disk-full` (> 80 % for
+15m), `memory-low` (< 10 % available for
 10m), `swap-out-sustained` (`rate(node_vmstat_pswpout[5m])` above 256 pages per second, about
 1 MiB/s, for 10m), `battery-low` (< 20 % and not on AC), `reboot-pending` (info, a reboot has
 waited for 7 days).
@@ -659,19 +813,19 @@ below 0, for 1h). The half-full condition keeps young, empty volumes with a burs
 
 ## probes
 
-blackbox-exporter `v0.29.1` with an `http_2xx` module (IPv4, follows redirects), and an RDAP
-exporter: a stdlib Python script on `python:3.13.18-alpine3.23` that picks the registry of each
+blackbox-exporter `v0.29.1` with an `http_2xx` module (IPv4, follows redirects), an `http_route`
+module for the names of an [ingress](#ingress), which does not, and an RDAP exporter: a stdlib Python script on `python:3.13.18-alpine3.25` that picks the registry of each
 domain from the IANA bootstrap file and reads the `expiration` event.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `http` | `[]` | URLs probed for a 2xx answer; HTTPS URLs also report certificate expiry |
+| `http` | `[]` | URLs probed for a 2xx answer, or on an ingress name for the [answer of the route](#probes-of-ingress-routes); HTTPS URLs also report certificate expiry |
 | `internet` | `false` | ping `internet_targets` and ask `dns_servers` from this host |
 | `internet_targets` | `[1.1.1.1, 8.8.8.8]` | addresses pinged for the `internet` layer |
 | `dns_servers` | `[1.1.1.1, 8.8.8.8]` | resolvers asked for `dns_query` for the `dns` layer |
 | `dns_query` | `example.com` | the name asked for, an A record |
 | `gateway` | none | the router's IPv4 address, pinged for the `gateway` layer; `aye discover` suggests it from the default route |
-| `internet_interval` | `15s` | scrape interval of the ping and DNS probes |
+| `internet_interval` | `15s` | scrape interval of the ping and DNS probes, `1s` to `2m` (rule `scrape-interval`) |
 | `links` | `[]` | hosts whose `address` this host pings over the private network, by name, or `true` for every other host with an `address` that is not `volatile`; see [links](#links-between-hosts) |
 | `domains` | `[]` | domains whose expiry is looked up over RDAP |
 | `rdap_bootstrap_url` | IANA `dns.json` | bootstrap file |
@@ -681,11 +835,41 @@ RDAP exporter metrics: `ayeops_domain_expiry_days{domain}`,
 `ayeops_domain_expiry_timestamp_seconds{domain}` and `ayeops_domain_rdap_success{domain}`; a
 failed lookup is reported as `0`, not dropped. Its variables: `AYE_RDAP_DOMAINS`,
 `AYE_RDAP_BOOTSTRAP_URL`, `AYE_RDAP_REFRESH_SECONDS`, `AYE_RDAP_PORT`.
+`ayeops_rdap_poll_timestamp_seconds` is when the last complete poll began; when it is older than
+`ayeops_rdap_poll_max_age_seconds` (three intervals and ten minutes), `/health` answers 503 and
+[`rdap-exporter-stale`](runbooks/rdap-exporter-stale.md) fires, because the other numbers are frozen.
 
-Alerts: `probe-failing` (5m), `tls-expiring` (< 14 days), `domain-expiring-60d` (info),
+Alerts: `probe-failing` (5m), [`route-backend-down`](runbooks/route-backend-down.md) (warning,
+5m), `tls-expiring` (< 14 days), `domain-expiring-60d` (info),
 `domain-expiring-30d` (warning), `domain-expiring-7d` (critical), `domain-expiry-unknown` (RDAP
-silent for a day), [`link-down`](runbooks/link-down.md) (critical, with `links`). Dashboard:
+silent for a day), `rdap-exporter-stale` (10m), [`link-down`](runbooks/link-down.md) (critical, with `links`). Dashboard:
 `AyeOps / Probes`.
+
+### Probes of ingress routes
+
+A URL of `http` whose host name is a route of an ingress in the manifest, `auth.<domain>`
+included, is probed without following redirects, and 200, 204, 301, 302, 303, 307, 308 and 401
+count as an answer. A route behind [auth](#auth) answers a visitor without a session with a
+redirect to the identity provider; following it would report the provider's status and
+certificate as those of the route. `probe_success` therefore says that Traefik and the sign-in
+answer, and `probe_ssl_earliest_cert_expiry` is the certificate Traefik serves.
+
+Two redirects come from Traefik before the service is asked: the one to the sign-in, and the one
+from the root of a `victoriametrics` route to `/vmui/`, which a route without the sign-in has
+too. So on a host with `ingress` and a blackbox-exporter the job `blackbox-route` also opens a
+TCP connection to the `<service>:<port>` of every route behind the sign-in and of every
+`victoriametrics` route (labels `route` and `instance`), and `route-backend-down` fires when one
+accepts none for 5 minutes.
+
+Routes in `auth.open`, routes to Grafana and the routes of an ingress without `auth` answer their
+URL themselves, except for that root, so probe that URL. Its first answer counts, and a redirect
+or a 401 of the service is one: when the root redirects, probe the page it leads to, such as
+`https://grafana.<domain>/login`, or a health path that answers 200. The rule `ingress-probe`
+wants one `https://` URL of a route on the host of the ingress, and any path of it will do: the
+certificate is the same. It refuses an `http://` URL of an ingress name, because Traefik answers
+it with the redirect to HTTPS whatever the service does.
+
+### Probes of the internet connection
 
 The internet probes run on the host whose connection they describe, usually one at home or in an
 office, so enable `probes` there with `internet: true`. blackbox-exporter pings without raw
@@ -774,7 +958,7 @@ for 5 minutes. Fields, sandboxes and metrics of each check type:
 ## hygiene
 
 A nightly prune of what docker leaves behind, with numbers. One small container
-(`python:3.13.18-alpine3.23`, the image the script check runners already pull) talks to the
+(`python:3.13.18-alpine3.25`, the image the script check runners already pull) talks to the
 docker socket through the Engine API, without a network, read-only, all capabilities dropped,
 and at `schedule` host time (it mounts `/etc/localtime`) runs, in this order. The API rather
 than the `docker` CLI because the API answers with exact byte counts and the CLI prints rounded
@@ -786,7 +970,7 @@ daemon understands:
 | stopped containers | `POST /containers/prune` with `until=containers_until` | `docker container prune --filter until=24h` |
 | unused images | `POST /images/prune` with `dangling=false`, `until=images_until` | `docker image prune -a --filter until=168h` |
 | build cache | `POST /build/prune` with `all`, `max-used-space=build_cache_keep` | `docker buildx prune --all --max-used-space 10gb` |
-| anonymous volumes | `POST /volumes/prune`, only with `volumes: true` | `docker volume prune` |
+| anonymous volumes | `POST /volumes/prune`, only with `volumes: true` and on Docker Engine 23 or newer | `docker volume prune` |
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -794,7 +978,7 @@ daemon understands:
 | `images_until` | `168h` | an unused image must have been created this long ago to go |
 | `containers_until` | `24h` | a stopped container must have been created this long ago to go |
 | `build_cache_keep` | `10g` | build cache BuildKit may keep, least recently used goes first |
-| `volumes` | `false` | also prune anonymous volumes no container uses |
+| `volumes` | `false` | also prune anonymous volumes no container uses; needs Docker Engine 23 (API 1.42) |
 | `dry_run` | `false` | prune nothing, write what a run would free |
 | `disk_path` | `/var/lib/docker` | directory whose filesystem `disk_used_percent` describes |
 | `journal_dir` | `/var/log/journal` | journal directory to measure, `null` to skip |
@@ -813,7 +997,15 @@ size, so the nightly prune removes nothing the jobs would keep and their next bu
 
 Volumes stay off by default. A volume prune is data loss by design: an anonymous volume is the
 only copy of whatever a container wrote to a `VOLUME` path it never named, a database image's
-data directory for one. Turn it on for hosts where every volume that matters is named.
+data directory for one. The volumes of the stopped containers the same run prunes go with them,
+and a dry run counts them. Turn it on for hosts where every volume that matters is named.
+
+A volume prune spares named volumes only from Docker Engine 23 (API 1.42); an older engine, such
+as the 20.10 of Debian 12's `docker.io`, deletes every volume without a container. There the
+runner refuses the volume step: it prunes the rest, sets `ayeops_hygiene_volume_prune_refused 1`,
+logs `volumes not pruned` with the API version and counts the run as failed, a dry run included,
+so `hygiene-stale` fires until the engine is upgraded or `volumes` is off.
+[`aye doctor`](deploy.md#doctor) warns of an engine older than 23.
 
 Run it now, or try a dry run, with
 `docker compose exec -e AYE_HYGIENE_ONCE=1 hygiene python -I /app/hygiene_runner.py` (add
@@ -828,6 +1020,7 @@ Metrics, in `ayeops_hygiene.prom` in the [node](#node) textfile directory:
 | `ayeops_hygiene_reclaimed_bytes{kind}`, `ayeops_hygiene_removed{kind}` | what the last run freed, per `containers`, `images`, `build_cache`, `volumes` |
 | `ayeops_hygiene_reclaimable_bytes{kind}`, `ayeops_hygiene_removable{kind}` | the same, estimated, when `dry_run` is on (`ayeops_hygiene_dry_run 1`) |
 | `ayeops_hygiene_images{phase}`, `ayeops_hygiene_build_cache_bytes{phase}`, `ayeops_hygiene_disk_used_percent{phase}` | `before` and `after` the run |
+| `ayeops_hygiene_volume_prune_refused` | 1 when `volumes: true` was not carried out because the engine would delete named volumes too |
 | `ayeops_hygiene_build_cache_keep_bytes` | `build_cache_keep` in bytes |
 | `ayeops_hygiene_journal_bytes` | allocated size of the journal directory |
 
@@ -1000,7 +1193,7 @@ an undeclared container for an hour, as a warning: it pages nobody, at night or 
 | `ignore` | `[]` | container names never counted as undeclared, shell globs such as `buildx_buildkit_*` |
 | `dry_run` | `false` | start nothing, log what would be started |
 
-One small container (`python:3.13.18-alpine3.23`, the image [hygiene](#hygiene) already pulls)
+One small container (`python:3.13.18-alpine3.25`, the image [hygiene](#hygiene) already pulls)
 without a network, read-only, all capabilities dropped, 32 MB. It needs the [node](#node)
 module for its textfile and keeps its state in the volume `reconciler-data`. Run one pass now
 with `docker compose exec -e AYE_RECONCILER_ONCE=1 reconciler python -I /app/reconciler.py`.
@@ -1011,7 +1204,7 @@ behind it. Whoever can write to the socket is root on the host. The agent only l
 inspects containers and calls `start` (and `restart` for the [executor](#executor-for-the-autopilot));
 it never creates, removes, pulls or executes anything, and it has no network to receive orders
 from. A socket proxy was considered and rejected: the
-one the [image-updates](#image-updates) module uses (Tecnativa's) lets a `POST` through only
+one the [vulns](#vulns) module uses (Tecnativa's) lets a `POST` through only
 with `POST=1`, and listing containers needs `CONTAINERS=1`, which together allow
 `POST /containers/create` too, so it would add a container without taking a privilege away.
 
@@ -1073,11 +1266,13 @@ the container keeps the image it was created from. This module finds those conta
 
 Three containers, none with a published port:
 
-- `image-updates-proxy` (`tecnativa/docker-socket-proxy` `v0.5.0`) mounts the docker socket
-  read-only and answers only `GET` for the container list and image inspect (`CONTAINERS=1`,
-  `IMAGES=1`, `PING=1`, everything else and every `POST` refused). It sits alone with the agent on
-  the internal network `image-updates-docker`, so no other container can reach it.
-- `image-updates-agent` (`python:3.13.18-alpine3.23`, read-only, no internet: both its networks are
+- `image-updates-proxy` (`python:3.13.18-alpine3.25`, read-only, no network) mounts the docker
+  socket and answers exactly `GET /containers/json`, `GET /images/sha256:<id>/json` and
+  `GET /_ping`; any other path gets `403` and any other method `501`, so it never hands out a
+  container's environment, logs or files. It listens on a unix socket, mode `600`, in the volume
+  `image-updates-socket` that only the agent shares: no port exists for a process on the host or
+  another container to reach.
+- `image-updates-agent` (`python:3.13.18-alpine3.25`, read-only, no internet: its network is
   internal) lists the running containers every `interval` seconds, keeps those whose image floats,
   writes them for Diun to `/data/images.json` with the platform each one runs, receives Diun's
   webhook with the digest each tag points to now and Diun's run reports, and writes the textfile.
@@ -1089,13 +1284,13 @@ Which containers are watched:
 
 | Image reference | Watched |
 |---|---|
-| tag with a full version, `13.2.7`, `v0.61.1`, `3.13.18-alpine3.23` | no, Renovate's |
+| tag with a full version, `13.2.9`, `v0.61.1`, `3.13.18-alpine3.25` | no, Renovate's |
 | any `@sha256:` digest | no |
 | `latest`, no tag, a bare major or major.minor (`18`, `18-alpine`, `3.13`), a word (`stable`) | yes |
 | an image that only exists locally (no repo digest, a local build) | no, counted as `local` |
 | label `io.ayeops.image-updates=true` / `=false` | always / never |
 
-Two numbers are not a full version on purpose: official images rebuild `postgres:18.6-alpine3.24`
+Two numbers are not a full version on purpose: official images rebuild `postgres:18.7-alpine3.24`
 or `python:3.13` under the same tag when their base image gets a security fix, and Renovate only
 proposes the next version, never the rebuild.
 
@@ -1144,12 +1339,16 @@ volume:
   `timeout_minutes` limit, then writes the start, end and exit code next to Renovate's JSON
   report (`reportType: file`). Clones and the tools Renovate installs on demand (`uv` for
   `uv.lock`, for example) live in the `updates-cache` volume, so the next run starts warm.
-- `updates-agent` (`python:3.13.18-alpine3.23`, no network, read-only) asks for a run at
+- `updates-agent` (`python:3.13.18-alpine3.25`, no network, read-only) asks for a run at
   `schedule` in `timezone`, and for one right away on a host that has never run, and turns
   every finished run into textfile metrics.
 
 What a run does is up to each repository's own `renovate.json`: managers, grouping,
-`minimumReleaseAge`, schedule, automerge. A repository without one gets Renovate's onboarding
+`minimumReleaseAge`, schedule, automerge. A `minimumReleaseAge` over container images needs two
+exceptions, or updates stay out without a pull request or an alert: GHCR and Quay give no push
+date, and an update without one waits for ever unless `minimumReleaseAgeBehaviour` is
+`timestamp-optional`; Docker Hub dates a tag by its last push, so the wait of an official image
+(`postgres`, `python`) starts again with every rebuild. AyeOps' own `renovate.json` has both. A repository without one gets Renovate's onboarding
 pull request first, which since Renovate 45 proposes a config that extends `config:recommended`.
 The schedule in a repository's config is read in its `timezone`; set the
 module's `schedule` inside that window, or the daily run only refreshes the metrics and the
@@ -1165,7 +1364,7 @@ dependency dashboard issue.
 | `timeout_minutes` | `120` | a run that takes longer is stopped and counts as failed |
 | `dry_run` | `null` | `extract`, `lookup` or `full`: look, open nothing |
 | `git_author` | `null` | `Name <address>` Renovate commits as, e.g. `Acme Bot <123+acme-bot@users.noreply.github.com>` |
-| `platform_commit` | `enabled` | GitHub only: `enabled` commits through the API, `auto` only with a GitHub App token, `disabled` pushes with git |
+| `platform_commit` | `enabled` | GitHub only: `enabled` commits through the API, `auto` does so only with the token of a GitHub App, which cannot run this module, so with the token of a bot user it pushes with git like `disabled` |
 | `allowed_commands` | `[]` | Renovate's `allowedCommands`: regular expressions, each anchored with `^` and `$`, of the `postUpgradeTasks` commands a repository may run; empty runs none |
 
 On GitHub the commits go through the API (`platformCommit`), so GitHub signs them and shows them
@@ -1181,7 +1380,9 @@ Workflows (to bump pinned actions) with read and write, and Metadata read; Depen
 read is optional. A fine-grained token covers the repositories of one owner only: repositories
 of a user and of an organization together need a classic token with `repo` and `workflow`, or
 one module per owner on different hosts. On Gitea, Forgejo and GitLab the token of
-a bot user with write access to the repositories.
+a bot user with write access to the repositories. On GitHub the bot user of an organization's
+repository has to be a member of the organization: a fine-grained token does not reach the
+repositories of an outside collaborator.
 
 Memory is 1 GB: Renovate is a Node.js process that holds each repository's dependency tree and
 the lookups, and on a lock file it runs the package manager beside it. A run that hits the
@@ -1224,9 +1425,15 @@ Renovate user, with the network, the clones of every repository in `repositories
 the process runs as the same user as Renovate and can read its environment through `/proc`).
 Renovate's branches start from the default branch and it stops touching a branch someone else
 pushed to, so whoever can merge into the default branch can make the next run do anything the
-token allows, in every repository the token covers. Allow only commands of repositories whose
-default branch only trusted people can change, keep the token limited to `repositories`, and
-leave the module on a host away from production secrets. Renovate runs the command with its argument list split like a shell
+token allows, in every repository the token covers. So can the author of any package the command
+installs or builds with: a lock file covers the packages, not the build backend of a project the
+command builds, which resolves to its newest release on each run unless it is pinned. Allow only
+commands of repositories whose default branch only trusted people can change and that install
+locked wheels and build nothing (`uv sync --frozen --no-build`), keep the token limited to
+`repositories`, and leave the module on a host away from production secrets. Give the token to a
+bot user with write access and nothing more: the token of an administrator also passes every rule
+that lets administrators through. The token of a GitHub App does not work here, because it expires
+after an hour and the module does not renew it. Renovate runs the command with its argument list split like a shell
 would but without a shell (`allowShellExecutorForPostUpgradeCommands` stays off), so pipes,
 `&&` and `$VAR` do not work and cannot be smuggled in through a template.
 
@@ -1236,14 +1443,17 @@ example `uv`, which then downloads the Python the project asks for), and the com
 the container's memory limit with Renovate. AyeOps itself uses this: an image bump changes more of the committed
 `examples/rendered` than the `image:` lines Renovate edits (the image lists of the `vulns` and
 `eol` agents, the portal, the render index), so its `renovate.json` renders the example again on
-every image branch and commits only `examples/rendered/**`. The host that runs Renovate for it
-allows exactly that command:
+every image branch and commits only `examples/rendered/**`. It takes two commands: the first
+installs the wheels `uv.lock` names by hash, without the project and with source builds refused,
+the second runs the checkout itself with them. The host that runs Renovate for it allows exactly
+these two:
 
 ```yaml
 updates:
   repositories: [AyeOps/ayeops]
   allowed_commands:
-    - '^uv run --frozen --no-dev aye render examples/acme\.yaml -o examples/rendered --build-time "2026-01-01 00:00 UTC" --commit example$'
+    - '^uv sync --frozen --no-dev --no-install-project --no-build$'
+    - '^uv run --no-sync --directory src python -m ayeops render \.\./examples/acme\.yaml -o \.\./examples/rendered --build-time "2026-01-01 00:00 UTC" --commit example$'
 ```
 
 Without it the pull request still comes, with the `image:` lines bumped and Renovate's
@@ -1274,8 +1484,9 @@ Three containers, none with a published port:
 - `vulns-proxy` (`tecnativa/docker-socket-proxy` `v0.5.0`) mounts the docker socket read-only
   and answers only `GET` for image inspect and export (`IMAGES=1`, `PING=1`, `VERSION=1`; the
   container list, every other endpoint and every `POST` refused). It sits alone with Trivy on
-  the internal network `vulns-docker`.
-- `vulns` (`aquasec/trivy` `0.76.2`, pinned by the digest of its multi-arch index since the
+  the internal network `vulns-docker`: no other container reaches it, but a process on the host
+  can, by the address of the container, and may read the images of the host, not its containers.
+- `vulns` (`aquasec/trivy` `0.77.0`, pinned by the digest of its multi-arch index since the
   tags of Trivy were pushed again with malicious images in March 2026, CVE-2026-33634; amd64
   and arm64, read-only) runs `vulns_loop.sh`: it waits
   for a request file, refreshes the vulnerability database once (`--download-db-only`), then
@@ -1287,7 +1498,7 @@ Three containers, none with a published port:
   database when an image has jar files) and the exported images while they are scanned live
   in the `vulns-cache` volume; count about 1 GB of disk for it, more while a large image is
   scanned.
-- `vulns-agent` (`python:3.13.18-alpine3.23`, no network, read-only) asks for a run at
+- `vulns-agent` (`python:3.13.18-alpine3.25`, no network, read-only) asks for a run at
   `schedule` in `timezone`, at once on a host that has never run and whenever the list of
   images it was rendered with differs from the last run's, and turns each finished run into
   textfile metrics. It reads the database date from the cache volume, mounted read-only.
@@ -1364,7 +1575,7 @@ hosts:
             cycle: "5.2"
 ```
 
-One container, without a published port: `eol-agent` (`python:3.13.18-alpine3.23`, read-only,
+One container, without a published port: `eol-agent` (`python:3.13.18-alpine3.25`, read-only,
 all capabilities dropped) runs `eol_agent.py`, a standard-library script. At `schedule` in
 `timezone`, at once on a first start or when the cache is more than a day old, and every hour
 after a failed attempt, it asks `GET <api>/products/<product>` of the
@@ -1478,7 +1689,7 @@ Optional. An exporter that polls the Cloudflare
 numbers to vmagent, so a project behind Cloudflare sees what happens at the edge, before its
 own origin: traffic, cache, the statuses visitors got, origin time, and how close the account
 is to the free limits of R2, Workers and D1. Like the RDAP exporter it is one stdlib Python
-script on `python:3.13.18-alpine3.23`; nothing else in the kit depends on it.
+script on `python:3.13.18-alpine3.25`; nothing else in the kit depends on it.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -1546,13 +1757,18 @@ Each account also gets `ayeops_cloudflare_usage{account,resource}` and
 `ayeops_cloudflare_dataset_available{target,dataset}` is `0` when Cloudflare refused it
 (`authz`, HTTP 401/403): a permission the token lacks or a dataset the plan does not offer.
 Origin time is optional, since plans differ in what they expose: a refusal marks it
-unavailable and raises no alert. Metrics of a failed query are dropped, not kept stale.
+unavailable and raises no alert. Metrics of a failed query are dropped, not kept stale. A
+request that ends in a network error or a cut response is a failed query like any other.
+`ayeops_cloudflare_poll_timestamp_seconds` is when the last complete poll began; when it is older than
+`ayeops_cloudflare_poll_max_age_seconds` (three intervals and ten minutes), `/health` answers 503 and
+[`cloudflare-exporter-stale`](runbooks/cloudflare-exporter-stale.md) fires, because the other numbers are frozen.
 
 Alerts: `cloudflare-edge-5xx` (more than 2 % 5xx at the edge in the window, at least 100
 requests, for 10m), `cloudflare-origin-errors` (any 520-526, 5m), `cloudflare-cache-ratio-drop`
 (cache hit ratio, counting `hit`, `stale`, `updating` and `revalidated`, below half of the same
 time a day earlier, 30m, info), `cloudflare-free-limit` (any resource above 80 % of its limit,
-15m), `cloudflare-query-failing` (a query failing for 30m). Dashboard: `AyeOps / Cloudflare`.
+15m), `cloudflare-query-failing` (a query failing for 30m), `cloudflare-exporter-stale` (no
+complete poll, 10m). Dashboard: `AyeOps / Cloudflare`.
 
 ## delivery
 
@@ -1563,7 +1779,7 @@ not notify anyone itself (`-notifier.blackhole`); the alerts are Grafana rules l
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `branches` | `[main]` | branches whose reports count for the medians and alerts; reports without a branch (a deploy script) always count |
+| `branches` | `[main]` | branches whose reports count for the medians and alerts; reports without a branch (a deploy script) always count. A report imported from a GitHub-hosted runner carries the branch or tag of its run, so a deploy from a tag or release does not count, see [delivery](delivery.md#deploys-from-a-tag) |
 | `expect` | `[]` | `{step, every, project?}`: a `step` report of `project` (default: the manifest `project`) is expected at least every `every` (`6h`, `2d`); `delivery-silent` fires when it is late or has never come |
 | `evaluation_interval` | `1m` | vmalert evaluation interval |
 
@@ -1586,13 +1802,14 @@ score and survivors by module). Rule `delivery-single`: one host only.
 ## github
 
 Optional, on the host that runs the metrics server. One stdlib Python script on
-`python:3.13.18-alpine3.23`, like the Cloudflare exporter, that does two jobs with one token:
+`python:3.13.18-alpine3.25`, like the Cloudflare exporter, that does two jobs with one token:
 
 - polls `GET /organizations/{org}/settings/billing/usage?year=&month=` (or `/users/{user}/...`)
   for this month's billed usage and serves it to vmagent;
 - lists the `aye-report*` artifacts of the repositories in `reports`, which the
   [GitHub action](delivery.md#use-it) uploads from GitHub-hosted runners that cannot reach
-  storage, and imports each one once into VictoriaMetrics, see [delivery](delivery.md#where-the-samples-go).
+  storage, and imports each one once into VictoriaMetrics, unless the run belongs to a fork, see
+  [delivery](delivery.md#where-the-samples-go).
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -1616,16 +1833,25 @@ against the quota: Actions minutes of private and internal repositories (visibil
 once a day per repository), Windows twice, macOS ten times, without larger runners, which are
 always billed, and without self-hosted runners, which are free and absent from the report. The
 importer serves `ayeops_github_report_import_success{repo}`,
-`ayeops_github_reports_imported_total{repo}` and `ayeops_github_report_lines_rejected_total{repo}`.
+`ayeops_github_reports_imported_total{repo}`, `ayeops_github_reports_refused_total{repo}` (runs
+of forks), `ayeops_github_reports_unreadable_total{repo}` (archives that cannot be read, skipped
+for good) and `ayeops_github_report_lines_rejected_total{repo}`. The import success of a
+repository is 0 while its artifacts cannot be listed or imported, after an unreadable archive
+until a report made after it is imported or the archive is older than `lookback_hours` (a restart
+of the exporter does not clear it), and for the rest of the UTC day once lines were dropped by the
+[daily series limit of the repository](delivery.md#where-the-samples-go).
+`ayeops_github_poll_timestamp_seconds` is when the last complete poll began; when it is older than
+`ayeops_github_poll_max_age_seconds` (three intervals and ten minutes), `/health` answers 503 and
+[`github-exporter-stale`](runbooks/github-exporter-stale.md) fires, because the other numbers are frozen.
 
 Alerts: `github-minutes-limit` (more than 80 % of the included minutes used, 15m),
 `github-query-failing` (a billing query failing for 30m), `github-report-import-failing`
-(artifacts of a repository not listed or not imported for 30m). The minutes are on
-`AyeOps / Delivery`.
+(artifacts of a repository not listed, not imported or over the daily series limit for 30m), `github-exporter-stale` (no
+complete poll, 10m). The minutes are on `AyeOps / Delivery`.
 
 ## ai-usage
 
-An exporter (`python:3.13.18-alpine3.23`, `ai-usage-exporter`, port 9147) for what the AI
+An exporter (`python:3.13.18-alpine3.25`, `ai-usage-exporter`, port 9147) for what the AI
 providers of the project cost and allow: the spend of the month and of the day by model, the
 tokens behind it, the configured rate limits and the expiry of API keys, read from the
 providers' own admin reports, the same numbers as their consoles' usage and cost pages.
@@ -1669,11 +1895,13 @@ poll per minute.
 | `ayeops_ai_budget_usd`, `ayeops_ai_spike_floor_usd` | `provider` | the settings above |
 | `ayeops_ai_query_success` | `provider`, `dataset` | 1 when the last query of that report answered |
 | `ayeops_ai_last_success_timestamp_seconds` | `provider` | the last poll in which every report of the provider answered |
+| `ayeops_ai_poll_timestamp_seconds`, `ayeops_ai_poll_max_age_seconds` | | when the last complete poll began, whether its reports answered or not, and the age (three intervals and ten minutes) past which `/health` answers 503 |
 
 Alerts: `ai-budget-80` (month-to-date above 80 % of the budget, warning), `ai-budget-exceeded`
 (above 100 %, critical), `ai-spend-spike` (today above three times the median day and above
 the floor, for 30m), `ai-query-failing` (a report failing for 3h), `ai-key-expiring` (an
-active key expires within 14 days). The dashboard `AyeOps / AI` puts the providers side by
+active key expires within 14 days), [`ai-usage-exporter-stale`](runbooks/ai-usage-exporter-stale.md)
+(no complete poll, the numbers are frozen, 10m). The dashboard `AyeOps / AI` puts the providers side by
 side, including the actual cost per million tokens of each model: the month's cost divided by
 all its tokens, cache reads included, which is what a model really costs you with your cache
 hit rate, not its list price.
@@ -1682,7 +1910,7 @@ hit rate, not its list price.
 
 Who watches the watcher. Every alert of the kit leaves through the Grafana of the central host,
 so when that host dies, nobody hears about it. The sentinel is one stdlib Python script on
-`python:3.13.18-alpine3.23` (48 MB limit) that runs on **another** host, checks the central
+`python:3.13.18-alpine3.25` (48 MB limit) that runs on **another** host, checks the central
 one every minute and talks to Telegram itself, or to Slack with `alerting.contact: slack`.
 
 ```yaml
@@ -1707,7 +1935,7 @@ Without `checks`, the watched host's own modules give the defaults:
 
 | Name | Kind | From | Passes when |
 |---|---|---|---|
-| `grafana` | `http` | `grafana.root_url` over HTTPS, else `http://<address>:3000` if exposed | `/api/health` answers 2xx with `"database": "ok"` |
+| `grafana` | `http` | `grafana.root_url` over HTTPS, set or [derived from its ingress route](#grafana), else `http://<address>:3000` if exposed | `/api/health` answers 2xx with `"database": "ok"` |
 | `victoriametrics` | `http` | `metrics` server exposing `8428` | `/health` answers 2xx |
 | `samples` | `fresh` | the same | `time() - max(timestamp(up))` is at most `max_age_seconds` (180): vmagent still writes into storage |
 | `delivery` | `fresh` | the same, with a grafana [`drill`](#alert-drill) on the watched host | `time() - max(ayeops_grafana_reader_delivery_last_success_timestamp_seconds)` is at most the drill period (36 or 8 days): Grafana still delivers to its contact point |
@@ -1722,7 +1950,10 @@ An entry with a known name changes that check (`{name: samples, max_age_seconds:
 | `tls` | `host`, optional `port` (443), `min_days` (7) | a TLS 1.2 or newer handshake succeeds, the certificate verifies and is valid for at least `min_days` |
 
 A watched host without Grafana or a metrics server has no defaults and needs `checks` (rule
-`sentinel-checks`). The Traefik certificate is not checked by default, since the HTTPS
+`sentinel-checks`). The same rule fails when the watched host runs Grafana and no `grafana` check
+comes out, for example with an `http://` `root_url` and `3000` not exposed: Grafana sends every
+alert, so its loss would be silent. List a check named `grafana`, or drop it on purpose with
+`{name: grafana, enabled: false}`. The Traefik certificate is not checked by default, since the HTTPS
 `grafana` check already fails on a bad one; add `{name: tls, kind: tls, host: grafana.<domain>}`
 for an early warning on expiry.
 
@@ -1866,7 +2097,7 @@ On-call escalation for the alerts that must not wait for someone to glance at a 
 keeps sending every alert to the ops channel as before; `critical` and `page` alerts also go to
 [GoAlert](https://goalert.me) `v0.35.0`, which keeps each alert, who acknowledged it and when,
 and runs the escalation steps of the manifest. A bridge (stdlib Python on
-`python:3.13.18-alpine3.23`) messages the person on call in Telegram with an acknowledge
+`python:3.13.18-alpine3.25`) messages the person on call in Telegram with an acknowledge
 button and repeats until someone presses it. It runs on the host of `grafana`, next to
 `metrics` and `containers` (cAdvisor watches GoAlert's PostgreSQL, which has no exporter).
 
@@ -1897,7 +2128,7 @@ hosts:
 | `quiet_hours` | `23:00` to `08:00` in the manifest's [`timezone`](manifest.md#top-level) | `start`, `end`, optional `timezone`; `null` switches quiet hours off |
 | `escalation` | one step, the person | the GoAlert escalation steps, see below |
 | `email` | `true` | an email contact method for the person, when the manifest has `mail` |
-| `twilio` | `false` | a Twilio voice call to `person.phone`, `voice_after_minutes` (default `10`) after the alert |
+| `twilio` | `false` | a Twilio voice call to `person.phone`, `voice_after_minutes` (default `10`) after the alert; needs `url` reachable from the internet, see below |
 | `ops_chat_id` | none | the id of the ops group in Telegram, a supergroup, so it starts with `-100` |
 | `topics` | `false` | one forum topic per incident in `ops_chat_id`, see below; needs `ops_chat_id` |
 
@@ -1918,15 +2149,32 @@ Grafana's `groupKey`, it stays firing while any alert of the group fires, and wi
 one firing its summary names the count, the scope and the hosts
 (`14 x Host down in workers: worker-01, worker-02, ...`; GoAlert cuts a summary at 256
 characters). Every notification of the group reaches GoAlert's open alert, so a host that joins
-an open group does not page again; the Telegram contact point lists it. GoAlert notifies the person's contact methods; the webhook one
-goes back to `http://oncall-bridge:8080/goalert/$AYE_ONCALL_WEBHOOK_SECRET`. GoAlert does not
+an open group does not page again; the Telegram contact point lists it. GoAlert notifies the
+person's contact methods; the webhook one goes back to
+`http://oncall-bridge:8080/goalert/$AYE_ONCALL_WEBHOOK_SECRET`. GoAlert does not
 sign webhooks, so the secret in the path and `Webhook.AllowedURLs` are the check. The bridge
 sends the Telegram message with the summary, the dashboard, runbook and GoAlert links and an
 Acknowledge button. The button press arrives by long polling; the bridge acknowledges in GoAlert
 with an API key whose only allowed query is the acknowledge mutation, and GoAlert's status
 update removes the button. Grafana resolving the alert closes it in GoAlert, and the message
 gets a Resolved reply. No service of the module publishes a port; GoAlert's web UI is reachable
-only through the ingress route, behind the `auth` sign-in and GoAlert's own login.
+only through the ingress route, behind the `auth` sign-in and GoAlert's own login (with
+`twilio` two callback paths are not, see below).
+
+**Several alerts at once.** By default GoAlert replaces two or more notifications waiting for
+the same contact method with one bundle that has a number and a link, but no alert. The setup
+switches that off (`General.DisableMessageBundles`), so every alert of a large outage gets a
+message with its own button and repeats. GoAlert limits email to one message a minute, and
+voice to one call a minute and three in 15 minutes, so those come later when many alerts start
+together. If a bundle arrives anyway, the bridge reads the unacknowledged alerts of the service
+with the alert log key and sends each; when it cannot read them it sends one message with the
+number and the link and counts `failures_total{op="bundle"}`. GoAlert sends no status update for
+an alert it only announced in a bundle, so the bridge reads the open alerts of GoAlert every
+15 seconds until each of these is acknowledged or closed, and its topic closed; a failed read
+counts as `bundle` too, and the repeats go on. A restart of the bridge ends that watch: after
+one, an acknowledgement in GoAlert no longer stops the repeats of such an alert, so press its
+button, and close its topic in Telegram by hand, see
+[oncall-failing](runbooks/oncall-failing.md).
 
 **Repeats and quiet hours.** GoAlert notifies once per step (`repeat: 0` on the policy); the
 repeats are the bridge's, because they depend on the time of day:
@@ -1940,6 +2188,18 @@ A day alert still open when quiet hours begin pauses and resumes at their end. N
 alert to `page`; set `severity: page` on the few alerts worth waking up for. A Telegram message
 cannot break through a phone's do-not-disturb, so real night wake-up needs `twilio: true` and a
 voice call; Twilio calls ignore quiet hours.
+
+**Voice calls.** Twilio asks GoAlert what to say when a call is answered, so with `twilio: true`
+the address of `url` must be reachable from the internet. The ingress then gets one more router
+for `POST` to exactly `/api/v2/twilio/call` and `/api/v2/twilio/call/status` without the `auth`
+sign-in; everything else of GoAlert stays behind it. What protects the two paths is GoAlert:
+it answers `400` to any request under `/api/v2/twilio/` without a valid `X-Twilio-Signature`,
+an HMAC of the address and the form with `AYE_ONCALL_TWILIO_AUTH_TOKEN`. On an ingress whose
+host `address` is private, Twilio can never fetch the call, so `aye check` refuses `twilio: true`
+there (rule `oncall-twilio`); a firewall in front of a public address, or a proxy of your own
+in front of `url`, is yours to open for these paths. GoAlert creates the voice method disabled:
+open your profile in GoAlert once, let it call the phone and enter the code. Until then
+`oncall-method-disabled` fires.
 
 **A separate bot.** A Telegram bot token can be long-polled by one process only. The token of
 the alerting contact point (`AYE_TELEGRAM_BOT_TOKEN`) is often the product's own bot, polled by
@@ -1999,26 +2259,33 @@ escalation:
   - notify: person
 ```
 
-`notify: person` targets the person; `webhook:` posts GoAlert's alert notification to that
-address. This is an extension point for an automatic first responder: it gets the alert first,
+`notify: person` targets the person, and at least one step must have it (rule `oncall-person`);
+`webhook:` posts GoAlert's alert notification to that address, which the setup adds to the
+webhook addresses GoAlert may call. This is an extension point for an automatic first
+responder: it gets the alert first,
 diagnoses read-only, and writes its finding back to the alert as GoAlert metadata `diagnosis`
 (text) and `diagnosis_url` (a link). The [autopilot](#autopilot) module takes Grafana's own
 webhook instead and needs no such step. When the person's step notifies, the bridge reads those
 two keys from the alert metadata, and also from rule annotations of the same names, and puts
-them into the message. A change of the steps creates a new policy named after a hash of the
-steps and moves the service to it.
+them into the message. A change of the steps creates a new policy with all its steps at once,
+named after a hash of the steps, and moves the service to it. When a policy of that name exists
+but holds other steps, the setup adds the right ones before it removes the rest.
 
 **Setup.** GoAlert migrates its database and creates the admin before it starts serving. The
 bridge, at every start and so after every change of the module, writes the manifest into GoAlert
 over its GraphQL API, retrying with growing pauses until GoAlert answers:
-the application config (webhooks allowed only to the bridge, SMTP from `mail`, Twilio), the
+the application config (webhooks allowed only to the bridge and the `webhook:` steps, no
+message bundles, SMTP from `mail`, Twilio), the
 person's name and email, the contact methods with an immediate notification rule, the policy,
 the service with its Grafana integration key, the acknowledge-only API key and, for the
 [incident journal](#incidents), an API key that may only read alerts and their log (a new one
-when that query changes). It verifies the
+when that query changes). The setup succeeds only if the policy of the service has a step that
+notifies the person. It verifies the
 webhook contact method itself: GoAlert sends the code to the bridge, the bridge leaves it in the
 shared volume. Email verification is the person's: GoAlert mails a code, enter it in GoAlert
-under the profile's contact methods; until then email stays disabled.
+under the profile's contact methods; until then email stays disabled. The same goes for the
+voice call. The bridge reads the state of the methods every 5 minutes, and
+`oncall-method-disabled` names one that stays disabled for 30 minutes.
 
 Secrets in `.env`: `AYE_ONCALL_DB_PASSWORD`, `AYE_ONCALL_ENCRYPTION_KEY` (encrypts contact
 methods and keys in the database; keep it with the backups), `AYE_ONCALL_ADMIN_PASSWORD`,
@@ -2030,13 +2297,17 @@ methods and keys in the database; keep it with the backups), `AYE_ONCALL_ADMIN_P
 Metrics from the bridge (job `oncall-bridge`): `ayeops_oncall_messages_total{kind,quiet}`,
 `ayeops_oncall_relayed_total{code}`, `ayeops_oncall_acks_total`,
 `ayeops_oncall_finished_total{state}`, `ayeops_oncall_failures_total{op}` with `op` one of
-`telegram`, `goalert`, `relay`, `poll`, `setup`, `topics`, `acks`, `ayeops_oncall_open_alerts`,
+`telegram`, `goalert`, `relay`, `poll`, `setup`, `topics`, `acks`, `state`, `tick`, `bundle`,
+`unknown`, `ayeops_oncall_open_alerts`, `ayeops_oncall_contact_method_disabled{method}`,
 with `incidents` `ayeops_oncall_acks_reads_total`,
-`ayeops_oncall_last_poll_timestamp_seconds`, `ayeops_oncall_poll_conflict`, and with `topics`
+`ayeops_oncall_last_poll_timestamp_seconds`, `ayeops_oncall_last_tick_timestamp_seconds`,
+`ayeops_oncall_poll_conflict`, and with `topics`
 `ayeops_oncall_topics_available`, `ayeops_oncall_topics_total{kind}` (`created`, `reopened`),
 `ayeops_oncall_topic_messages_total`; GoAlert's own on
 `goalert:9105` (job `goalert`). Alerts: `oncall-telegram-silent` (no Telegram poll for 10
-minutes), `oncall-failing` (more than two failures of one kind in 15 minutes),
+minutes), `oncall-repeats-stalled` (the repeat loop has not finished for 5 minutes; `/health`
+answers `503` then too), `oncall-failing` (more than two failures of one kind in 15 minutes),
+`oncall-method-disabled` (GoAlert keeps a contact method disabled),
 `oncall-topics-unavailable` (the ops group cannot hold the incident topics), `target-down` of
 both jobs; `ayeops_oncall_setup_ok` is 0 while the setup has not got through, and every failed
 attempt counts as `failures_total{op="setup"}`. The module does not dump the GoAlert database;
@@ -2048,7 +2319,7 @@ the bridge rebuilds everything in it except the alert history. A new PostgreSQL 
 The incident journal: what happened, for how long, to which service and at what time of day,
 measured before anything tries to fix it. It is the baseline of the
 [autopilot](autopilot.md)'s north star, downtime weighted by what the service is worth. One
-stdlib Python agent (`incidents-agent`, `python:3.13.18-alpine3.23`, port 9136) on the host of
+stdlib Python agent (`incidents-agent`, `python:3.13.18-alpine3.25`, port 9136) on the host of
 `grafana`; it changes nothing and pages nobody.
 
 ```yaml
@@ -2070,7 +2341,7 @@ hosts:
 **Where the history comes from.** Grafana writes every state change of every alert instance
 (`Normal` to `Pending`, `Pending` to `Alerting`, `Alerting` to `Normal`, with a reason such as
 `Alerting (NoData)` or `Normal (MissingSeries)`) to its alert state history. In Grafana
-`13.2.7` the history is on by default and its backend defaults to `annotations`, rows in
+`13.2.9` the history is on by default and its backend defaults to `annotations`, rows in
 Grafana's own database; the kit sets no `[unified_alerting.state_history]`, so that is where it
 is, and it is kept forever unless `[unified_alerting.state_history.annotations]` limits it. The
 agent reads it from `GET /api/annotations?type=alert&from=&to=&limit=` with the `Viewer` token
@@ -2322,7 +2593,7 @@ journal, `AyeOps / Reliability` shows the downtime cost per service over 30 days
 ## status
 
 The reporter of the [status page](status.md): the stack side of `POST /api/push`. One stdlib
-Python script on `python:3.13.18-alpine3.23` (48 MB limit, read-only, no published port) on the
+Python script on `python:3.13.18-alpine3.25` (48 MB limit, read-only, no published port) on the
 host of `grafana`, which it requires. Once a minute it reads the alert rules and the silences of
 that Grafana, turns them into the state of every public component that waits for pushes and posts
 them, signed, to `https://<status_page.hostname>/api/push`.
@@ -2389,12 +2660,16 @@ last push was accepted), `ayeops_status_last_push_timestamp_seconds` (the last a
 the start time until then), `ayeops_status_pushes_total`,
 `ayeops_status_push_failures_total{reason}` with `reason` `transient` (all attempts failed) or
 `refused`, `ayeops_status_query_success`, `ayeops_status_component{component,state}` (1 for the
-state of the last push) and `ayeops_status_last_round_timestamp_seconds`. Alerts:
+state of the last push), `ayeops_status_notices_ok` (whether Telegram accepts the notices of the
+Worker, from its answer to the last accepted push; absent without `status_page.notify`) and
+`ayeops_status_last_round_timestamp_seconds`. Alerts:
 `status-push-failing` (no accepted push for 5 minutes, which is when the page turns to no data;
 it also fires when the metrics are gone), `status-query-failing` (Grafana unreadable for 5
-minutes) and `target-down`. `/health` answers 503 once rounds stop. The log has one JSON line per
-change of the pushed states, per failed push and per change of the Grafana read, not one per
-minute.
+minutes), `status-notices-failing` (Telegram refuses the bot or the chat of the
+[status page notices](status.md#notices), or has not been reached for 3 hours) and `target-down`.
+`/health` answers 503 once rounds stop. The log has one JSON line per change of the pushed
+states, per failed push, per change of the notices and per change of the Grafana read, not one
+per minute.
 
 ## autopilot
 
@@ -2403,7 +2678,7 @@ down, within about a minute, what it thinks broke and what would test it, and it
 else. No action runs, nobody is messaged (unless `post_verdict` is set), and every run lands in
 a journal, so the hit rate of its hypotheses can be measured against what the person on call
 actually did before any action class is ever switched on. One stdlib Python agent
-(`autopilot`, `python:3.13.18-alpine3.23`) on the host of `grafana`, without a published port.
+(`autopilot`, `python:3.13.18-alpine3.25`) on the host of `grafana`, without a published port.
 
 ```yaml
 hosts:
@@ -2555,7 +2830,7 @@ journal of the [incidents](#incidents) module: the same alert title, the same `h
 |---|---|---|
 | a person | a verdict, see below | as given; it wins over any label, before or after it |
 | `reconciler` | `increase(ayeops_reconciler_successes_total{host}[...])` from VictoriaMetrics over the alert, from 5 minutes before it to its resolve, and with [logs](#logs) the reconciler's own `attempt` lines with `success: true` from Loki | `container-down` on the containers it started (`exact`), or on its compose projects when Loki has no line |
-| `deploy` | the [deploy record](deploy.md#deploy-record) of the run's host from VictoriaMetrics: the last `aye deploy` with `result="ok"` that ended between the alert and 2 minutes after its resolve and changed or removed a service, or whose changes are unknown (the host's first record) | `bad-change` on the services it changed and removed (`exact`), or on the class alone when they are unknown |
+| `deploy` | the [deploy record](deploy.md#deploy-record) of the run's host from VictoriaMetrics: the last `aye deploy` with `result="ok"` whose `docker compose up` returned between the alert and 2 minutes after its resolve and that changed or removed a service, or whose changes are unknown (the host's first record) | `bad-change` on the services it changed and removed (`exact`), or on the class alone when they are unknown |
 | `incidents` | a host alert in the incident journal (a record with `modules`, such as `host-down`) on the run's host that ended between 5 minutes before the alert and 5 minutes after its resolve; the run's own incident does not count | `host-down` on the host |
 | `none` | nothing of the above (`reason: no-signal`, or `reason: acknowledged` when a person acknowledged the incident in GoAlert), or no resolve within two days (`reason: unresolved`) | none; the run is unexplained, not a miss |
 
@@ -2563,7 +2838,10 @@ A hypothesis matches when its `cause_class` is the class of the fix and, for an 
 its `target` names one of the fix's targets on whole parts of the name: `web` matches
 `acme-apps-web-1`, `we` and `web-2` do not. `matched_rank` is the rank of the first one that
 matches, `0` when none does. A deploy before the alert is no fix: it may be the cause, and it
-reaches the model through the dossier, but only what ended the incident labels it. The labeller
+reaches the model through the dossier, but only what ended the incident labels it. The record is
+written once the deploy has waited for its containers' health, so an alert that fires during that
+wait gets a dossier without the deploy, and a deploy still waiting when its run is labelled, 5
+minutes after the resolve, labels nothing. The labeller
 only reads: VictoriaMetrics, Loki and the incident journal, which the render mounts read-only (`incidents-journal:/incidents:ro`) when incidents
 runs on the same host; it writes its own journal and messages nobody.
 
@@ -2646,7 +2924,10 @@ Secrets in `.env`: `AYE_AUTOPILOT_WEBHOOK_SECRET` (Grafana gets it too), and
 `AYE_AUTOPILOT_API_KEY` or, with `auth: subscription`, `AYE_AUTOPILOT_OAUTH_TOKEN`; with
 `runner: none` neither. They are read from the environment only, sent only in the provider's
 own header and never written to the journal, the logs or the metrics, and their values are
-masked in every dossier. `aye check` refuses `alerting.contact: none`
+masked in every dossier. When the log server is another host with
+[`ingest_auth`](#authenticated-logs), the agent also gets `AYE_LOGS_READ_TOKEN`, a copy of its
+`AYE_LOGS_QUERY_TOKEN`: it can query every log line of the fleet, is sent to that server only and
+is masked the same way. `aye check` refuses `alerting.contact: none`
 (`autopilot-contact`), `runner: claude-code` without `claude_binary` and `auth: subscription`
 without it (`autopilot-runner`), a `day_usd` or `night_usd` below `run_usd`
 (`autopilot-caps`), and a `mask` pattern that does not compile or matches the empty string or
@@ -2672,7 +2953,7 @@ hour), `autopilot-cap-reached` (a cap stops the runs until it resets), and the t
 
 ## grafana
 
-Grafana `13.2.7`. Requires `metrics` with `role: server` on the same host, and runs on at most
+Grafana `13.2.9`. Requires `metrics` with `role: server` on the same host, and runs on at most
 one host.
 
 | Setting | Default | Meaning |
@@ -2701,7 +2982,7 @@ summaries as `$$`.
 rack loses power. Every rule carries a templated label `scope`: the host's `group` when its
 series has one, else its `host`, else none
 (`{{ if $labels.group }}{{ $labels.group }}{{ else if $labels.host }}{{ $labels.host }}{{ end }}`;
-Grafana `13.2.7` expands label templates per alert instance and drops a label whose value comes
+Grafana `13.2.9` expands label templates per alert instance and drops a label whose value comes
 out empty). The notification policy groups by `grafana_folder`, `alertname` and `scope`, not by
 `host`: 14 of 20 workers going down is one notification of the group `workers`, a host without
 a group still gets its own, and an alert without a host groups by its name alone. The
@@ -2721,9 +3002,14 @@ worker-01, worker-02, worker-03, ...
 with the hosts of the firing alerts (their `instance` for an alert without a host), or each
 alert's summary when they all are on one host (two full disks of one host name their mount
 points), and a `✅ 3 x Host down` part for the alerts that resolved since. A single alert reads
-as before. Grafana cuts a Telegram message at 4096 characters, about 300 host names. A Slack
+as before. Telegram refuses a whole message over one stray `<`, so alert names, scopes,
+summaries, host names and link addresses are escaped (`&`, `<`, `>` and `"`) and a title may read
+`Free disk < 10 %`. Grafana cuts a Telegram message at 4096 characters; the template keeps below
+that, so the cut never lands inside a tag: a group lists 1800 characters of firing hosts or
+summaries, about 150 host names, and 600 of resolved ones, and a single alert shows 2400
+characters of its summary. A Slack
 message has the same lines with Slack links (`<url|runbook>`) instead of HTML and `&`, `<` and
-`>` escaped in alert names, scopes and summaries; its title is the mark, the alert name and, for
+`>` escaped in alert names, scopes, summaries and host names; its title is the mark, the alert name and, for
 a group, the scope (`🔴 Host down · workers`), and links to the alert rule. Slack collapses a text
 of more than 700 characters or 5 lines behind "Show more". The email
 contact point uses Grafana's default template, which already lists every alert of the group;
@@ -2755,11 +3041,11 @@ at 0 instead of vanishing:
 
 | Rule | Guard |
 |---|---|
-| `host-down` | `unless on (host) (label_replace(vector(1), "host", "<volatile host>", "", "") or ...)`: the volatile hosts are left out |
-| `host-down`, with [`probes.links`](#links-between-hosts) | also `unless on (host) (label_replace(max by (peer) (<link> unless on (zone) (max by (zone) (<link>) > 0)), "host", "$1", "peer", "(.+)"))` with `<link>` `probe_success{job="blackbox-link"}`: the probed hosts of a zone none of whose probes succeed |
-| `link-down` | none from it; with windows its query drops the peers in an open window, `<link> unless on (peer) (label_replace(<windows>, "peer", "<host>", "", "") or ...)` |
-| `host-gone` | none from the hold: it judges the volatile hosts itself, by `1 - ((max by (host) (max_over_time(<up>[<volatile>])) + on (host) group_right () (0 * last_over_time(<up>[<volatile> + 7d]))) or 0 * last_over_time(<up>[<volatile> + 7d]))` with `<up>` `up{job="node", host=~"<hosts>"}`, one term per duration |
-| every rule, both of these included, but `duty-overdue` | `unless on (host) (label_replace(<windows>, "host", "<host>", "", "") or ...)` for every host with a window |
+| `host-down` | `unless on (host) (<volatile hosts>)`: the volatile hosts are left out |
+| `host-down`, with [`probes.links`](#links-between-hosts) | also `unless on (host) (label_replace(max by (peer) (<link> unless on (zone) (max by (zone) (<link>) > 0)), "host", "$1", "peer", "(.+)"))` with `<link>` `probe_success{job="blackbox-link", host=~"<probing hosts>"}`: the probed hosts of a zone none of whose probes succeed, by the word of the hosts that declare `links` only |
+| `link-down` | none from it; with windows its query drops the peers in an open window, `<link> unless on (peer) (<hosts in a window>)` |
+| `host-gone` | none from the hold: it judges the volatile hosts itself, by `<volatile hosts> - on (host) group_left () (max by (host) (max_over_time(<up>[<volatile>]) or ...)) or <volatile hosts>` with `<up>` `up{job="node", host=~"<hosts>"}`, one term per duration; a volatile host that ships to another store is judged by the series seen in the last `<volatile> + 7d` |
+| every rule, both of these included, but `duty-overdue` | `unless on (host) (<hosts in a window>)` |
 | `duty-overdue` | none, neither from the hold nor from a window: a [duty](manifest.md#duties) is done by a person, not on a host, and its series carry no `host` label, so a host guard could never match them |
 | `alert-drill` | none, for the same reason: the [drill](#alert-drill) is about the alert path, not a host |
 | a service rule of a service whose `host` is volatile | also `unless on () (max by (host) (<node up of that host over <volatile> + 7d>) == 0)` |
@@ -2772,6 +3058,21 @@ time since the window last opened, so a window that crosses midnight or the end 
 needs no second term, and a host's terms join with `or`. `<windows>` exists only while a window
 is open; the query depends on nothing but the clock, so it holds through a restart of Grafana
 and a window that opened before the rule was provisioned.
+
+A set of hosts is a MetricsQL template per distinct value and one short call per host, so hosts
+that share their windows, through a [profile](manifest.md#profiles) for example, share the terms:
+
+```text
+WITH (v1(x) = label_set(<windows>, "host", x), ...) union(v1("web-1"), v1("web-2"), ...)
+```
+
+The list stands in every rule, and VictoriaMetrics refuses a query longer than
+`-search.maxQueryLen`, 16384 bytes by default; a rule whose query is refused is in error and
+its alert never fires. With this form a hundred hosts with the same two windows add about two
+kilobytes to a rule. With five weekday windows of its own on each of a hundred hosts the longest
+rule reaches 80 kilobytes, so the [metrics](#metrics) module starts the store with
+`-search.maxQueryLen=262144`, and `aye check` measures every rendered query against that (rule
+`alert-query-length`).
 
 The `on ()` guards make the declared host, not the label of the series, decide for a service:
 an HTTP check from the central host of a service on a volatile workstation is held while the
@@ -2796,7 +3097,7 @@ intervals. Generated silences would need an
 API call on every deploy and go stale when the manifest changes. The guard lives in the rule,
 where the hold already is, and every reader of alert state sees the same thing.
 
-The rule query is the least magic of what Grafana `13.2.7` offers. Grafana 13 has inhibition
+The rule query is the least magic of what Grafana `13.2.9` offers. Grafana 13 has inhibition
 rules, but only through its App Platform API (`notifications.alerting.grafana.app/v1beta1`,
 no UI, no file provisioning, documented for imported Alertmanager configurations), so they
 would need an API call on every deploy beside the files of the render. A label that marks held
@@ -3003,7 +3304,7 @@ built-in ones), or a grafana [`drill`](#alert-drill), whose delivery record the 
 `grafana-reader-failing` alert, so an install that reads Grafana with nothing does not pay its
 32 MB; a consumer on another host does not count, it fails `grafana-reader-mount` instead.
 
-`grafana-reader` (`python:3.13.18-alpine3.23`, stdlib only) starts once Grafana is healthy and
+`grafana-reader` (`python:3.13.18-alpine3.25`, stdlib only) starts once Grafana is healthy and
 then, every 5 minutes:
 
 1. finds the service account `aye-reader` with the admin password, creates it with role
@@ -3032,7 +3333,7 @@ a container that does not mount it does not see it. The reader mounts the volume
 on first use the volume takes the mode of the image's `/tmp` (`1777`) and the reader can write
 it without root. The volume is local, so consumers run on the Grafana host.
 
-What `Viewer` can do, from the Grafana `13.2.7` source (`pkg/services/ngalert/accesscontrol/roles.go`,
+What `Viewer` can do, from the Grafana `13.2.9` source (`pkg/services/ngalert/accesscontrol/roles.go`,
 `pkg/services/ngalert/api/authorization.go`, `pkg/api/accesscontrol.go`, folder defaults in
 `pkg/registry/apis/folders/register.go`):
 
@@ -3116,8 +3417,9 @@ The token comes from `AYE_CLOUDFLARE_DNS_API_TOKEN`. Traefik metrics are scraped
 
 Routes reach services by their compose name, so they can target services rendered by modules on
 the same host only; services from your own compose files live on another compose network. Probe
-one route from the same host in `probes.http` (rule `ingress-probe`): `probe-failing` then
-covers the whole path and `tls-expiring` the certificate renewal.
+one route from the same host in `probes.http`, at any path (rule `ingress-probe`): `probe-failing` then
+covers Traefik and the sign-in, `tls-expiring` the certificate renewal and `route-backend-down`
+the services behind it, see [probes of ingress routes](#probes-of-ingress-routes).
 
 `aye dns <manifest>` plans an A record `<route>.<domain>` pointing at the host `address` for every
 route on every host: DNS only, never proxied, TTL 300, with the record comment
@@ -3156,7 +3458,8 @@ modules:
 
 The module adds the route `auth` to `oauth2-proxy:4180` (so `aye dns` plans `auth.<domain>` and
 the portal lists it) and a Traefik `forwardAuth` middleware `sso` on every route except the
-callback, routes to Grafana and the names in `open`; `trustForwardHeader` stays off, so the
+callback, routes to Grafana, the names in `open` and the two [Twilio callback paths](#oncall) of
+GoAlert; `trustForwardHeader` stays off, so the
 `X-Forwarded-*` headers oauth2-proxy reads come from Traefik. Grafana's `/metrics` answers
 without a login, so a second router on that path of a Grafana route asks for the sign-in too.
 oauth2-proxy answers forwardAuth on `/` with a static `202` when the session is valid and with the
@@ -3303,11 +3606,11 @@ node, a flow or dependency endpoint that is not in the manifest.
 
 ## secrets
 
-A self-hosted secrets manager that the `.env` of every project moves into: each host signs in
+A self-hosted secrets manager that the `.env` of every host moves into: each host signs in
 with its own machine identity and fetches its folder at deploy time with
 [`aye secrets pull`](#aye-secrets). The default provider is [Infisical](https://infisical.com)
-`v0.167.14` (`infisical/infisical`), with its own PostgreSQL `18.6-alpine3.24` and Valkey
-`9.2.0-alpine3.24`. Requires `metrics`, `node` and [`backups`](#backups) on the same host.
+`v0.167.23` (`infisical/infisical`), with its own PostgreSQL `18.7-alpine3.24` and Valkey
+`9.2.2-alpine3.25`. Requires `metrics`, `node` and [`backups`](#backups) on the same host.
 With `provider: sops` there is no server at all: each host's `.env` is a SOPS-encrypted file
 in the manifest's repository, see [SOPS with age](#sops-with-age).
 
@@ -3341,7 +3644,7 @@ identity.
 A MongoDB app connection, dynamic secret or credential rotation in Infisical needs the port of
 its host, and a host without a `mongodb+srv://` prefix. Otherwise Infisical looks the host up
 as `mongodb+srv://`, and the MongoDB driver
-of `v0.167.14` (6.8.1, CVE-2026-126837, fixed in 7.8.0 that no Infisical release ships yet)
+of `v0.167.23` (6.8.1, CVE-2026-126837, fixed in 7.8.0 that no Infisical release ships yet)
 can follow a forged SRV answer to another host, TLS included. With a port it connects to the
 host it was given.
 
@@ -3357,6 +3660,19 @@ Variables, all required. The passwords are hex because they end up inside connec
 `AYE_SECRETS_ENCRYPTION_KEY` decrypts everything: the database and its dumps hold only
 ciphertext without it. Keep a copy outside the host (a password manager, paper). Losing it loses
 every secret, and a different key on an existing database keeps Infisical from starting.
+
+These four live only in the `.env` of the host that runs Infisical, since they open it. The
+module marks them `local: true` in [`generated`](#write-your-own-module): `aye permissions` lists
+them under `--env-file`, `aye secrets gen`, `push` and `run` never store or pass them on, and
+`aye secrets pull` never drops or changes one the old `.env` holds. `--env-file` writes the other
+generated secrets of the host with them, so `aye secrets push .env` comes before `gen` without
+`--env-file` and before `pull`, see the [runbook](runbooks/infisical.md#first-run).
+
+**One project per host.** Infisical runs without a licence here, and then it has no custom roles,
+no folder-level access, no trusted IPs and no audit log. The boundary between hosts is therefore
+the project: each host has its own, and its machine identity is a *Viewer* of that project and a
+member of no other. A project that two hosts share is readable in full by both. The
+[runbook](runbooks/infisical.md#what-separates-the-hosts) has the setup and a check of the boundary.
 
 Metrics come from Infisical's OpenTelemetry Prometheus exporter (`OTEL_EXPORT_TYPE=prometheus`),
 scraped as job `infisical` from `infisical:9464`. `OTEL_DROP_HIGH_CARDINALITY_METERS=true` drops
@@ -3398,12 +3714,13 @@ application.
 
 The module and `aye secrets` speak of folders of key and value pairs per project and
 environment, read by a machine identity bound to one project. A provider has to offer exactly
-that: a non-human identity per host limited to its project, listing a folder with values,
-creating keys, and an audit log of who read what.
+that: a non-human identity per host limited to its project, listing a folder with values and
+creating keys. An audit log of who read what is worth having, and Infisical has it only with a
+licence.
 
 | Provider | Host identity | Fits when |
 |---|---|---|
-| Infisical (default) | machine identity, Universal Auth with trusted IPs | one self-hosted service with a UI, folders, imports and an audit log for a small fleet |
+| Infisical (default) | machine identity with Universal Auth, a member of the host's own project only | one self-hosted service with a UI, folders and imports for a small fleet |
 | OpenBao or HashiCorp Vault | AppRole on a KV v2 mount | you already run Vault, or need dynamic database credentials and leases |
 | 1Password | service account or Connect server | the team lives in 1Password and accepts a hosted dependency |
 | SOPS with age (`provider: sops`) | an age key per host | no server at all: encrypted files in git, rotation is a commit; see [below](#sops-with-age) |
@@ -3429,8 +3746,8 @@ dump, and needs neither `metrics`, `node` nor `backups`. What it adds is a promi
 `ENC[AES256_GCM,...]`, and the `sops_*` lines are SOPS's metadata (the data key encrypted to
 each age recipient, the MAC, the version). One file per host rather than per project, so each
 file is encrypted to its own host's age key and the operators' and to no other host: a host that
-leaks gives away its own `.env` and nothing more, the boundary an Infisical machine identity
-that reads one folder draws. Dotenv rather than YAML, because the file is the `.env` it becomes,
+leaks gives away its own `.env` and nothing more, the boundary that one Infisical project per
+host draws. Dotenv rather than YAML, because the file is the `.env` it becomes,
 one key per line, and a git diff names the keys that changed.
 
 The recipients come from `.sops.yaml` at the root of the repository; SOPS looks for it from its
@@ -3539,10 +3856,24 @@ identity is incomplete, 1 that the API or a file failed.
   A value is written bare when it holds only `A-Za-z0-9_./:@%+=,-`, otherwise in single quotes,
   which compose and `sh` both take literally. A value with a single quote or a line break stops
   the run before anything is written, naming the key.
+  The file is replaced whole, with one exception: the keys a built-in module marks `local: true`
+  (the four that open Infisical). One that the old file holds and the folder lacks is kept and
+  named; when the folder holds another value, `pull` writes nothing and exits 1. One that only
+  the folder holds is written with a warning: compare it with the value the running Infisical
+  uses before `docker compose up`.
+  Every other key takes the folder's value, which is how a rotation arrives. When that changes or
+  drops a value of the old file, `pull` names the keys and keeps the old file next to the new one
+  as `<file>.previous` (`.env.previous`), mode 600. There is one such copy: the next pull that
+  changes or drops a value replaces it, and a pull that does neither leaves it alone. It holds
+  secrets, so keep it out of git like `.env`, and delete it once nothing needs the old values.
+  A line inside a quoted multi-line value of the old file, or one like `<text>==`, the usual end
+  of a base64 text, may be a piece of a secret: `pull` does not name it, and keeps the old file
+  unless the new one has the same line.
 - `push <file>` reads `KEY=value` lines (`export`, quotes and ` #` comments as compose reads
   them, blank and comment lines skipped), creates the folder path when it is missing and adds
   only the keys the folder does not have yet: a value already there wins, so a stale file never
-  rolls back a rotation. Change a secret in the provider, not by pushing.
+  rolls back a rotation. Change a secret in the provider, not by pushing. The `local: true` keys
+  are left out and named.
 - Neither prints a value: output names keys and counts, errors name keys and line numbers.
 
 Keys that people create go in with `set` and `ask`, and come out with `run`, so that a value
@@ -3556,10 +3887,10 @@ issued keys rather than words.
 |---|---|
 | `set <KEY>` | a person types the value, hidden; `--from-clipboard` reads it from `pbpaste`, `wl-paste`, `xclip` or `xsel` and clears the clipboard afterwards with the same tool; when that fails, nothing is stored |
 | `ask <KEY> [--hint TEXT]` | for an assistant or a script: prints the address of a one-time page on `127.0.0.1` and waits; the person pastes the key into its one password field |
-| `gen <KEY>` | stores a random key and never overwrites, so a deploy script calls it instead of embedding a generator. A name a module declares under `generated` gets that entry's format and length, and `--bytes` or `--format` that disagree with it are refused; a `copy` name is refused. Any other name takes `--format` (`hex`, `base64`, `base64url`, `garage-key-id`, default `base64url`) and `--bytes` (at least 8, default 24) |
-| `gen --manifest <file> --host <host>` | runs the check, then stores every `generated` name of that host the folder lacks, each in its format, in one batch; prints a line per key it created, the count of keys it kept, and each missing `copy` with its source, which it leaves to you. `--host` may be left out when the manifest has one host, and `--manifest` when no `KEY` is given: the default is `AYE_MANIFEST`, else the `ayeops.yaml` or `manifest.yaml` of the current directory |
+| `gen <KEY>` | stores a random key and never overwrites, so a deploy script calls it instead of embedding a generator. A name a module declares under `generated` gets that entry's format and length, and `--bytes` or `--format` that disagree with it are refused; a `copy` name and a `local: true` name are refused. Any other name takes `--format` (`hex`, `base64`, `base64url`, `garage-key-id`, default `base64url`) and `--bytes` (at least 8, default 24) |
+| `gen --manifest <file> --host <host>` | runs the check, then stores every `generated` name of that host the folder lacks, each in its format, in one batch; prints a line per key it created, the count of keys it kept, and each missing `copy` with its source, which it leaves to you. A `local: true` name is not stored but named, with the advice to delete it when the folder holds one. Secrets that already live in a `.env` go in first with `push`: `gen` makes new values for the names the folder lacks, and the next `pull` replaces the live ones with them. `--host` may be left out when the manifest has one host, and `--manifest` when no `KEY` is given: the default is `AYE_MANIFEST`, else the `ayeops.yaml` or `manifest.yaml` of the current directory |
 | `gen --manifest <file> --host <host> --env-file <path>` | the same without a secrets manager: writes the missing names into a local `.env`, see below; `--manifest` and `--host` have the same defaults. `aye up` runs this step for a host on this machine |
-| `run [--folder F] -- <cmd>` | runs `cmd` with the folder's values in its environment only, keeps its exit code and masks the values in its output |
+| `run [--folder F] -- <cmd>` | runs `cmd` with the folder's values in its environment only, keeps its exit code and masks the values in its output; a `local: true` name in the folder is not passed on, and named on stderr |
 
 **A local `.env` without a provider.** `gen --manifest <file> --host <host> --env-file <path>`
 signs in nowhere and needs no `AYE_SECRETS_*` identity; `--identity`, `--url`, `--project`,
@@ -3620,12 +3951,15 @@ sign-in, and a placeholder that works unchanged is one that stays unchanged in p
 - `--folder` is the same flag as `--path`.
 
 ```sh
-aye secrets ask AYE_CLOUDFLARE_DNS_API_TOKEN --folder /ops --hint "dash.cloudflare.com, My Profile, API Tokens"
-aye secrets gen AYE_ERRORS_DB_PASSWORD --folder /central
-aye secrets gen --manifest examples/acme.yaml --host central --folder /central
+aye secrets ask AYE_CLOUDFLARE_DNS_API_TOKEN --identity ~/.config/ayeops/ops.env --hint "dash.cloudflare.com, My Profile, API Tokens"
+aye secrets gen AYE_ERRORS_DB_PASSWORD --identity ~/.config/ayeops/central.env
+aye secrets gen --manifest examples/acme.yaml --host central --identity ~/.config/ayeops/central.env
 aye secrets gen --manifest examples/quickstart.yaml --host local --env-file rendered/local/.env
-aye secrets run --folder /ops -- aye dns examples/acme.yaml --apply
+aye secrets run --identity ~/.config/ayeops/ops.env -- aye dns examples/acme.yaml --apply
 ```
+
+Each identity file names one project: `central.env` the project of the host `central`, `ops.env` a
+project for keys that only operators use.
 
 What goes where: the secrets manager holds the value; the identity file or environment holds only
 the machine identity that reads it; scripts and chat hold key names. A value reaches a screen only
@@ -3643,7 +3977,7 @@ docker compose up -d
 Self-hosted error tracking that the Sentry SDKs report to: each exception arrives with its stack
 trace, the request and the release, grouped into issues. The default provider is
 [GlitchTip](https://glitchtip.com) `7.0.0` (`glitchtip/glitchtip`, MIT, amd64 and arm64), with
-its own PostgreSQL `18.6-alpine3.24` and Valkey `9.2.0-alpine3.24`. Requires `metrics`, `node`
+its own PostgreSQL `18.7-alpine3.24` and Valkey `9.2.2-alpine3.25`. Requires `metrics`, `node`
 and [`backups`](#backups) on the same host.
 
 | Setting | Default | Meaning |
@@ -3778,11 +4112,11 @@ the sources are not passed on.
 | Service | Limit | Role |
 |---|---|---|
 | `agentgateway` | 256 MiB, 0.5 CPU | agentgateway `v1.7.0` (`ghcr.io/agentgateway/agentgateway`, Apache-2.0): the hub on `3000` (host port `3010` on `127.0.0.1`), `/mcp` for streamable HTTP and `/sse`; metrics on `15020`, readiness on `15021`, the admin UI off; runs the S3 sources as stdio servers |
-| `mcp-grafana` | 128 MiB | Grafana's MCP server `2.3.0`, streamable HTTP on `8000` for the hub only (`--allowed-hosts`, a bearer token), metrics and `/healthz` on `9090`; reads `http://grafana:3000` with the Viewer token of `grafana-reader` (`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, read again on every request, so a rotation needs no restart) |
+| `mcp-grafana` | 128 MiB | Grafana's MCP server (`grafana/mcp-grafana` `2.5.0`), streamable HTTP on `8000` for the hub only (`--allowed-hosts`, a bearer token), metrics and `/healthz` on `9090`; reads `http://grafana:3000` with the Viewer token of `grafana-reader` (`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, read again on every request, so a rotation needs no restart) |
 | `mcp-victoriametrics` | 128 MiB | VictoriaMetrics' MCP server `v1.22.0` on `8080`, which has no tools that write |
 | `mcp-tools` | 16 MiB | copies the static busybox `1.38.0-musl` into a volume: the wget of the healthchecks, since the hub and mcp-grafana images have no wget (the hub's has no shell either) |
 | `mcp-s3-bin` | 16 MiB | with an `s3` source: copies the static `mcp-s3` `v1.5.1` binary and a CA bundle from `ghcr.io/txn2/mcp-s3` into a volume the hub mounts read-only |
-| `mcp-catalog` | 64 MiB, 0.1 CPU | with a `catalog` source: `catalog_server.py`, one standard-library Python file on `python:3.13.18-alpine3.23` as user 65534 with a read-only root, streamable HTTP on `8000` for the hub, `/metrics` and `/health` on the same port, no host port |
+| `mcp-catalog` | 64 MiB, 0.1 CPU | with a `catalog` source: `catalog_server.py`, one standard-library Python file on `python:3.13.18-alpine3.25` as user 65534 with a read-only root, streamable HTTP on `8000` for the hub, `/metrics` and `/health` on the same port, no host port |
 
 The hub configuration is `mcp/agentgateway.yaml`, rendered from the manifest: one `mcp` target
 per source, `prefixMode: always`, `failureMode: failOpen` (a source that is down only loses its
@@ -3863,10 +4197,12 @@ A self-hosted store for the [off-site copies](#offsite) of other hosts. Requires
 the same host. Put it on a host in another place than the hosts it backs up: another provider,
 another country, at least another building. Two providers:
 
-- `garage` (default): [Garage](https://garagehq.deuxfleurs.fr) `v2.5.0` (`dxflrs/garage`), an
-  S3 store with one node and one bucket with a size quota. The agents' key can read, write and
-  **delete**: whoever takes over a backed-up host can wipe its copies. Garage `v2.5.0` is not
-  backwards-compatible: once a store has run it, do not go back to an older image.
+- `garage` (default): [Garage](https://garagehq.deuxfleurs.fr) `v2.6.0` (`dxflrs/garage`), an
+  S3 store with one node and one bucket with a size quota. Every agent holds the same key, and it
+  can read, write and **delete** in the whole bucket: whoever takes over **one** backed-up host
+  can wipe the copies of **every** host on the store. Garage cannot be
+  downgraded since `v2.5.0`: once a store has run it or a later one, do not go back to an older
+  image.
 - `rest-server`: restic's [REST server](https://github.com/restic/rest-server) `0.15.0`
   (`restic/rest-server`) with `--append-only --private-repos`. A backed-up host can add
   snapshots and read its own repository, and cannot delete or overwrite anything, not even
@@ -3896,7 +4232,11 @@ The rule `objectstore-provider` rejects a setting of the other provider.
 Garage starts with `server --single-node --default-bucket`: on the first start it creates a
 single-node layout (zone `dc1`, capacity the size of the data disk), the access key from
 `AYE_OBJECTSTORE_ACCESS_KEY_ID` and `AYE_OBJECTSTORE_SECRET_ACCESS_KEY` with read, write and
-owner rights on the bucket, and the bucket. Every later start finds them and changes nothing,
+owner rights on the bucket, and the bucket. Garage grants rights per key and bucket, not per
+prefix, so `<bucket>/<its host>` keeps the hosts' repositories apart and does not protect one
+from another; `aye check` warns with `offsite-shared-key` when more than one host writes to the
+store. The other hosts' data stays unreadable, since each repository has its own restic
+password, and stays deletable. Every later start finds them and changes nothing,
 so there is no init step to forget. The configuration is `objectstore/garage.toml`: SQLite
 metadata with `metadata_fsync` and `data_fsync` (a backup store must survive a power cut),
 `replication_factor = 1`, and no zstd compression, since restic data is encrypted and does not
@@ -3937,18 +4277,24 @@ and usage not reconciled for an hour). Operating it: [runbook](runbooks/offsite.
 repository at `/<host>/`; `--private-repos` keeps it out of the others. A second user,
 `metrics`, may read `/metrics` only. At every start `rest-server` builds the htpasswd file
 (bcrypt, `htpasswd -B`) in a tmpfs from the variables below: the hashes never touch a disk,
-the passwords never appear on a command line, and nothing is committed. Adding a client host
+the passwords never appear on a command line, and nothing is committed. `TMPDIR` points at the
+same tmpfs, since `htpasswd` needs a temporary file and the rest of the container is read-only. Adding a client host
 and redeploying adds its user.
 
 **Retention on the store side.** The agent on a client host cannot delete, so it no longer
 runs `forget`/`prune`. `reststore-admin` does, once a day at `prune_schedule`, straight on the
 repository directory (`restic -r /data/<host>`, the local backend, not through the append-only
-API): `unlock`, `forget --host <host> --group-by host --keep-*` with the client's `keep_*`, then
-`prune`. That needs the repository password, so **the store host holds a key to every client's
+API): `unlock`, `forget --dry-run` to list the snapshots, a check of that list, the policy on UTC
+dates (below), `forget` of exactly the ids it drops, then `prune`. That needs the repository password, so **the store host holds a key to every client's
 repository**. The trade-off, honestly:
 
 - A taken-over **client** host can add snapshots and fill the quota, and cannot delete or
-  rewrite old ones. This is the case the module closes.
+  rewrite old ones, nor make the store delete them early (below). This is the case the module
+  closes. Copies still age out by the policy. The current month and the month in which the bad
+  copies began use one monthly count each, so the last good copy goes between
+  `keep_monthly - 2` and `keep_monthly - 1` months after the first bad one: with the default
+  policy after 29 to 62 days, with `keep_monthly: 4` after 60 to 92. Act on the client's alerts
+  within the shorter time.
 - A taken-over **store** host can read and delete every copy on it. It always could delete
   (it holds the disk); the repository password adds reading. Keep the store host more locked
   down than the clients, and give it a key of its own with `restic key add` so the client's
@@ -3956,6 +4302,25 @@ repository**. The trade-off, honestly:
   [append-only off-site copies](runbooks/offsite-append-only.md#a-key-for-the-store)).
 - The restore test stays on the client: it only reads, it exercises the path a real restore
   takes (that host, its credentials, the network), and it needs no extra secret on the store.
+
+**Forged snapshots.** The client writes the time of a snapshot, so a policy that keeps the
+newest one of each day, week and month could be fed back-dated snapshots until it drops every
+real one. Three things prevent that:
+
+- The policy is `--keep-within <N>d` plus the client's `--keep-daily`, `--keep-weekly` and
+  `--keep-monthly`, with N the client's `keep_daily` and at least 7: every snapshot of the last
+  week stays, not only the newest of each day, as restic advises for append-only repositories.
+- `reststore-admin` applies the policy itself, by the UTC date of each snapshot. restic takes the
+  day, ISO week and month in the UTC offset the snapshot records, which the client also writes,
+  so snapshots taken seconds apart could use up several weekly or monthly counts.
+- `reststore-admin` remembers the snapshots of its previous pass (`baselines.json` in the
+  `reststore-state` volume) and looks at the new ones. When one is not newer than the newest it
+  has seen, or lies more than an hour in the future, or when there are more than one per day
+  begun since that pass plus two, it removes nothing, writes the ids to `suspect-<host>` in the
+  same volume and sets `ayeops_reststore_suspect_snapshots`, and
+  [`reststore-suspect-snapshots`](runbooks/reststore-suspect-snapshots.md) fires. The refusal
+  does not end with time: a listed snapshot stays suspect until someone removes it or adds its
+  id to `accepted-<host>`. The first pass that finds a snapshot only records what is there.
 
 **Transport.** The repository URL is `rest:http://<address>:8000/<host>/`: plain HTTP with
 basic auth, so `address` and `public_bind` must be on a private network that encrypts on the
@@ -3977,11 +4342,13 @@ Metrics on `reststore-admin:9133/metrics` (job `reststore-admin`): rest-server's
 per `repo` label `ayeops_reststore_repo_initialized`, `ayeops_reststore_repo_bytes`,
 `ayeops_reststore_maintenance_ok`, `ayeops_reststore_maintenance_last_success_timestamp_seconds`
 (0 until the first success), `ayeops_reststore_maintenance_last_attempt_timestamp_seconds`,
-`ayeops_reststore_snapshots` and `ayeops_reststore_retention_ok`. A repository that does not
+`ayeops_reststore_snapshots`, `ayeops_reststore_retention_ok` (not before the second pass) and
+`ayeops_reststore_suspect_snapshots`. A repository that does not
 exist yet is skipped until its client's first copy runs `restic init`. Alerts:
 `reststore-down` (rest-server does not answer the admin for 5 minutes, critical, also on
-silence), `reststore-maintenance` (forget or prune failed, kept more than the policy, or has not
-passed for 50 hours), `reststore-quota` (store above 80 % of `quota`). Setup and moving from
+silence), `reststore-maintenance` (forget or prune failed or was refused, kept more than the policy, or
+has not passed for 50 hours), `reststore-suspect-snapshots` (a client added snapshots that look
+forged, critical), `reststore-quota` (store above 80 % of `quota`). Setup and moving from
 Garage: [runbook](runbooks/offsite-append-only.md).
 
 ## backups
@@ -4015,17 +4382,23 @@ backups:
       grace: 1h
       output: /var/backups/acme/acme-$(date -u +%Y%m%dT%H%MZ).dump
       command: >-
-        runuser -u postgres -- pg_dump --format=custom --file="$AYE_BACKUP_OUTPUT" acme
+        runuser -u postgres -- pg_dump --format=custom --file=/var/backups/acme/acme.tmp acme
+        && mv /var/backups/acme/acme.tmp "$AYE_BACKUP_OUTPUT"
         && find /var/backups/acme -name 'acme-*.dump' -mtime +14 -delete
 ```
 
+The command dumps into a `.tmp` name and renames it when it is complete: `pg_dump` opens its file
+before it connects, so a dump written straight to `$AYE_BACKUP_OUTPUT` leaves an empty or half
+file under the name of a good one when the host goes down or the job is killed in the middle.
+
 | Setting | Default | Meaning |
 |---|---|---|
-| `jobs` | `{}` | map of job name (`^[a-z][a-z0-9_-]{0,39}$`, the `backup` label) to `{schedule, grace, command, output}`; a name may not be one of the built-in dumps on the same host (rule `backup-name`) |
+| `jobs` | `{}` | map of job name (`^[a-z][a-z0-9_-]{0,39}$`, the `backup` label) to `{schedule, grace, command, output, min_bytes}`, or to a [database job](#database-jobs); a name may not be one of the built-in dumps on the same host (rule `backup-name`) |
 | `jobs.<name>.schedule` | required | the five cron fields the job runs at, in `timezone`: numbers, `*`, ranges, lists and steps (`30 4 * * *`, `0 */6 * * *`, `15 2 * * 1-5`); no names or `@daily`. Day of month and day of week combine as in cron: either matches when both are restricted |
 | `jobs.<name>.grace` | `2h` | minutes or hours (`30m`, `2h`) a run may take and start late; the missing threshold is the longest gap between two scheduled starts plus `grace` |
-| `jobs.<name>.command` | none | one line of `sh` that writes the dump, run as root by the job's systemd service; with it, `output` is required |
-| `jobs.<name>.output` | none | absolute path of the file or directory the command writes, the wrapper's `-o`. `sh` expands it at the start of each run inside double quotes, so `$(date ...)` works and `"`, `\` and a backquote are refused; the command finds the result in `$AYE_BACKUP_OUTPUT` |
+| `jobs.<name>.command` | none | one line of `sh` that writes the dump, run as root by the job's systemd service; a failed stage of a pipeline fails it, see [pipelines](#pipelines); with it, `output` is required |
+| `jobs.<name>.output` | none | absolute path of the file or directory the command writes, the wrapper's `-o`. `sh` expands it at the start of each run inside double quotes, so `$(date ...)` works and `"`, `\` and a backquote are refused; the command finds the result in `$AYE_BACKUP_OUTPUT`. [offsite](#sources) copies one file per job, so `aye check` refuses a directory as the source of an off-site copy |
+| `jobs.<name>.min_bytes` | none | smallest size in bytes of a good `output`: a run that leaves less fails, whatever the command exits with; needs a `command` or a `database` |
 | `jobs.<name>.database` | none | instead of `command`: the `uid` of a `postgres` entry under `grafana.datasources` of any host, dumped with `pg_dump` (rule `backup-database`); with it, `version` is required, see [database jobs](#database-jobs) |
 | `jobs.<name>.version` | required with `database` | major of the `pg_dump`, `14` to `19`: the server's major, so the dump restores into it; the database jobs of one host share it |
 | `jobs.<name>.user`, `jobs.<name>.password_env` | the datasource's | the login of the dump instead of the datasource's, whose role usually reads only what the dashboards query; `password_env` names the variable that holds the password and needs `user` |
@@ -4056,7 +4429,7 @@ red from 100 %.
 |---|---|
 | `systemd/ayeops-<host>-backup-<name>.timer` | `OnCalendar=` lines of the schedule in `timezone`, `Persistent=true` (a run missed while the host was off starts at boot), `WantedBy=timers.target` |
 | `systemd/ayeops-<host>-backup-<name>.service` | `Type=oneshot`, `ExecStart=/bin/sh /opt/ayeops/<host>/backups/jobs/<name>.sh`, `Nice=10`, best-effort I/O at the lowest priority, as root |
-| `jobs/<name>.sh` | sets and exports `AYE_BACKUP_OUTPUT` from `output`, then runs `backup_run.sh -d <textfile_dir> -o "$AYE_BACKUP_OUTPUT" <name> /bin/sh -c '<command>'` |
+| `jobs/<name>.sh` | sets and exports `AYE_BACKUP_OUTPUT` from `output`, then runs `backup_run.sh -d <textfile_dir> -o "$AYE_BACKUP_OUTPUT" <name> /bin/sh -c '<command>'`, with `-m <min_bytes>` when the job sets it and a shell with `pipefail` when the command has a pipe |
 
 The schedule converts field by field: each cron field becomes the sorted list of its values
 (`*/15` minutes is `00,15,30,45`, `1-5` weekdays is `Mon,Tue,Wed,Thu,Fri`), a full range becomes
@@ -4086,16 +4459,22 @@ the manifest and runs the job from its own cron with the same `schedule`.
 `/opt/ayeops/<host>/backups/backup_run.sh`. A job runs
 
 ```sh
-backup_run.sh [-d textfile_dir] -o <output> <name> <command> [argument...]
+backup_run.sh [-d textfile_dir] [-m min_bytes] -o <output> <name> <command> [argument...]
 ```
 
 as root (the textfile directory belongs to root) and drops privileges in the command, for
 example `sudo -u postgres` or `runuser`. `-d` defaults to `AYE_TEXTFILE_DIR`, else
 `/var/lib/ayeops/textfile`. `-o` is the file or directory the command writes: a run succeeds
 when the command exits 0 **and** something at or below `-o` is newer than one second before the
-start of the run and the size is above 0, so a dump that exits 0 and writes nothing, or writes
-elsewhere, fails. The second of slack is for busybox `find -newer`, which compares whole
-seconds: a dump written within the second the run started would otherwise count as old. The
+start of the run and the size is above 0, or at least `-m` bytes when it is given, so a dump
+that exits 0 and writes nothing, or writes elsewhere, fails. The second of slack is for busybox `find -newer`, which compares whole
+seconds: a dump written within the second the run started would otherwise count as old. When a run
+fails, the file it left at `-o` moves to `<name>.failed` in the same directory, over the one of
+the failure before, so half a dump never stands among the good ones; a directory stays as it is,
+and so does a file the run did not touch. The wrapper does not notice another run of the same job:
+two that overlap and write the same file spoil it, and when one of them fails, it sets aside the
+file the other is still writing or has just written. So do not start a run by hand while the
+scheduled one is active, and give runs that can overlap different output names. The
 wrapper exits with the command's code, 1 for a success without fresh output, and 75 when the
 dump worked but the metrics could not be written (the dump still runs then). A job without a
 `command`, called by cron as `30 4 * * * /usr/local/bin/acme-dump`:
@@ -4155,9 +4534,32 @@ clears with the next success) and `backup-missing` (critical, also on silence: n
 longer than `max_age_seconds`, counted from the last success or, for a job that never
 succeeded, from its declaration, for 10m). Runbooks: [backup-failed](runbooks/backup-failed.md),
 [backup-missing](runbooks/backup-missing.md). The [offsite](#offsite) module copies the newest
-dump afterwards; put its `schedule` after the dump's end plus `settle_minutes`. The Reliability
+dump of every job its `source` names afterwards; put its `schedule` after the dumps' end plus
+`settle_minutes`. The Reliability
 dashboard shows the time since the last success of every job, and next to the `rpo` of the jobs
 a service declares one for.
+
+### Pipelines
+
+Plain `sh` gives a pipeline the exit code of its last stage: when the database refuses the
+login, `mysqldump shop | gzip > "$AYE_BACKUP_OUTPUT"` leaves a valid 20-byte archive of nothing
+and exits 0. So a `command` with a `|` runs with `pipefail`, in `/bin/sh` where it knows the
+option and else in `bash`; a host with neither fails the run. Then the first failed stage fails the command, and what follows `&&` does not run:
+
+```yaml
+command: mysqldump --single-transaction shop | gzip > "$AYE_BACKUP_OUTPUT" && find /var/backups/shop -mtime +14 -delete
+output: /var/backups/shop/shop-$(date -u +%Y%m%dT%H%MZ).sql.gz
+min_bytes: 1000000
+```
+
+- Join the steps with `&&`: after `;` the command goes on past a failed dump, deletes old dumps
+  and exits with the code of its last step.
+- A stage that stops reading early (`... | head -n 1`) ends the one before it with a broken
+  pipe, code 141, which now fails the command too.
+- `min_bytes` does not depend on the exit code. Set it to a size no real dump of the database goes
+  below; it catches a tool that fails and still exits 0.
+- A script of your own, called by cron through the wrapper, sets `pipefail` itself
+  (`#!/bin/bash` and `set -o pipefail`) and passes `-m`.
 
 ### Database jobs
 
@@ -4212,8 +4614,8 @@ compose network of the Grafana host and works only for a job there, and `localho
 is the container itself. The rule also refuses a `uid` no grafana declares, a datasource that is
 not `postgres`, and two database jobs of one host with different `version`s, since they share the
 container. The dump directories are mounted into it at the same paths and belong to root (docker
-creates a missing one so); point an [offsite](#offsite) `source` at `<directory>/*.dump` to copy
-the newest dump off the host.
+creates a missing one so); point an [offsite](#offsite) `source` at `<directory>/<name>-[0-9]*.dump` to
+copy the newest dump off the host.
 
 | Service | Limit | Role |
 |---|---|---|
@@ -4226,14 +4628,14 @@ on its host.
 
 ## offsite
 
-Encrypted, deduplicated copies of a host's newest backup file in another place, with
+Encrypted, deduplicated copies of the newest dump of a host's backup jobs in another place, with
 [restic](https://restic.net) `0.20.0`. The target is the [objectstore](#objectstore) of another
 host or any restic repository URL (Backblaze B2, Cloudflare R2, MinIO, a REST server), so moving
 to a provider is a change of `target`. Requires `metrics` and `node` on the same host.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `source` | required | absolute glob of the backup files, e.g. `/var/backups/trofey/*.fc`; the newest settled match is copied, its directory is mounted read-only |
+| `source` | required | what to copy, see [sources](#sources): a map of [backups](#backups) job name to the absolute glob of its dumps, or one glob, e.g. `/var/backups/trofey/*.fc`, for a host with one kind of dump; the newest settled match of every glob is copied, its directory is mounted read-only |
 | `target` | required | `{host: <name>}` for the objectstore of that host, or `{url: <restic repository>}` such as `s3:https://<endpoint>/<bucket>/<prefix>`; add `append_only: true` to a `url` target whose key cannot delete (a B2 key without `deleteFiles`, another append-only REST server) |
 | `schedule` | `05:30` | local time of day from which the daily copy runs; put it after the dump |
 | `timezone` | the manifest's [`timezone`](manifest.md#top-level) | IANA zone of `schedule`, also the `TZ` restic stamps snapshots with |
@@ -4241,7 +4643,7 @@ to a provider is a change of `target`. Requires `metrics` and `node` on the same
 | `restore_test_days` | `7` | days between restore tests |
 | `settle_minutes` | `15` | a file modified more recently is still being written and waits |
 | `retry_minutes` | `60` | wait after a failed run before the next attempt |
-| `verify` | `pg_dump` | `pg_dump` also checks that the restored file starts with the custom-format header `PGDMP`; `none` checks the sha256 only |
+| `verify` | `pg_dump` | `pg_dump` copies only files that start with the custom-format header `PGDMP` and checks it again after a restore; `none`, for every other format, checks the sha256 only; an entry of `source` can set its own |
 | `quota`, `region` | none | with a `url` target: the provider's quota for `offsite-quota` and its region; with a `host` target both come from the objectstore |
 | `restore_drill` | none | restore the newest copy into a throwaway database on the store and check it, see [restore drill](#restore-drill) |
 
@@ -4259,6 +4661,58 @@ Tailscale); restic encrypts the content itself either way. The rule `offsite-tar
 that the target is another host in another `zone` when both name one, runs the objectstore,
 exposes its port and has an `address`.
 
+### Sources
+
+One glob copies one file: its newest match. A host that dumps more than one database gives each
+job its own entry, named like the job:
+
+```yaml
+offsite:
+  source:
+    acme-db: /var/backups/acme/acme-[0-9]*.dump
+    shop: {files: /var/backups/shop/*.sql.gz, verify: none}
+  target: {host: central}
+```
+
+Every day's snapshot then holds the newest dump of every job. `aye check` holds the settings to
+that:
+
+- a key is a job of the host's `backups` module, a built-in dump (`secrets`, `errors`, `metrics`)
+  included, and no two globs can match the same file (rule `offsite-source`);
+- a service with `offsite` in the `copies` of its [`data`](manifest.md#data) needs a glob that
+  matches the dumps of its job and of no other job on the host (rule `backup-placement`). With one
+  glob for the host, that also refuses a second job with such a service;
+- without such a service, two jobs whose dumps match one glob are a warning (`offsite-source`),
+  since only the newest file of both leaves the host;
+- a job whose `output` is the directory of its glob is refused for such a service, and a warning
+  without one: of the files it writes there only the newest would leave the host. Write one
+  archive and set `output` to it, or declare one job per dump. A job that makes a new directory
+  every run (`/var/backups/acme/acme-$(date +%F)`) looks like one that writes a file, and the
+  agent then fails with `no settled file matches`, since it copies files only;
+- a single glob no job of `backups` is known to write is a warning (`offsite-source`): the kit then
+  expects a new file every 24 hours, see below.
+
+**What is not a dump.** The agent passes over a file that is smaller than the job's `min_bytes`
+(empty without one; not applied to a job that writes a directory), a file without the `PGDMP`
+header where `verify` is `pg_dump`, and every name that ends in `.tmp` or `.failed`, the file a
+failed run left. It logs `skipped <file>: <reason>` and takes the newest good file instead, which
+counts only when it is the one [due](#sources).
+
+**When a dump is due.** From the job's `schedule` and the offsite `schedule`, `timezone` and
+`settle_minutes`, `aye render` computes how old the job's newest dump may be when the daily copy
+starts: 1 hour for a dump at 04:30 and a copy at 05:30, 6 days and 1 hour for a weekly one. A
+dump older than that at the slot is yesterday's: the agent does not send it again, the run fails
+with `no dump newer than <time> matches <glob>` and is tried again every `retry_minutes`, so a
+dump that is late or still being written goes out within the hour, and one that never comes
+leaves `ayeops_offsite_last_success_timestamp_seconds` where it is until `offsite-stale` fires.
+The other jobs' dumps are copied meanwhile. One glob takes the schedule of the only job that
+writes there or that a service names; a glob the kit cannot tie to a job, on a host without
+`backups` for example, expects a new file every 24 hours, and `aye check` warns about it: when the
+dump is weekly, `offsite-stale` fires on most days. For a rarer dump declare the job, with its
+`schedule`, and name it in `source`.
+
+### Copies and retention
+
 **Append-only targets.** A rest-server target, or a `url` target with `append_only: true`, sets
 `AYE_OFFSITE_APPEND_ONLY=1`: the agent backs up, then lists the snapshots and reads
 `restic stats`, and runs no `forget` or `prune` (they would fail; retention belongs to the
@@ -4269,10 +4723,13 @@ good snapshot and the restore test reads that one.
 
 **A pass.** Every minute the agent checks whether today's slot has passed without a successful
 copy. Then it lists the repository (a missing repository or a wrong password stops here, with
-the cause in the log), picks the newest file matching `source` whose modification time is at
-least `settle_minutes` old, hashes it, and runs
-`restic backup --host <host> --tag ayeops --tag sha256=<hex> <file>`. A file whose size or
-modification time changed during the copy loses its snapshot and the run fails. Then
+the cause in the log), picks for every source the newest [good](#sources) file whose modification time is at
+least `settle_minutes` old, hashes them, and runs
+`restic backup --host <host> --tag ayeops --tag sha256=<hex> <file>...`, one tag and one file per
+source. It uploads only when a file is newer than the last copied one, or when the repository
+no longer lists the last snapshot. When a file's size or modification time changed during the
+copy, the snapshot is dropped and the run fails. The run succeeds once every source has a copy of
+the dump that is [due](#sources). After a copy, or when nothing was left to copy,
 `restic forget --host <host> --group-by host --keep-*` and `restic prune`. The grouping is by
 host on purpose: restic groups by host and paths by default, every daily dump has a new file
 name, so every snapshot would sit alone in its group and never be forgotten. The agent
@@ -4281,14 +4738,18 @@ snapshot while a bucket is not full) and sets `retention_ok` to 0 when restic ke
 else or used more than one group.
 
 **Restore test.** After the first copy and then every `restore_test_days`, the agent streams
-the newest snapshot back with `restic dump`, hashes it on the fly and compares the result with
-the `sha256=` tag recorded at backup time, checks the `PGDMP` header, then runs `restic check`.
+every file of the newest snapshot back with `restic dump`, hashes it on the fly and compares the
+result with the `sha256=` tags recorded at backup time, checks the `PGDMP` header where `verify`
+is `pg_dump`, then runs `restic check`.
 Nothing is written to disk. A sha256 match proves the bytes came back unchanged through
 encryption, chunking, the network and the object store; that the dump itself restores into a
 database is the job of the [restore drill](#restore-drill).
 
 Metrics in the node textfile directory (`ayeops_offsite.prom`):
-`ayeops_offsite_last_success_timestamp_seconds` (0 until the first success),
+`ayeops_offsite_last_success_timestamp_seconds` (the last run after which the repository held
+every dump due, 0 until the first), `ayeops_offsite_file_timestamp_seconds` (per `backup`, the
+modification time of its dump in the newest copy: `time()` minus it is the age of what a restore
+would bring back; no label for a glob without a job),
 `ayeops_offsite_last_run_success`, `ayeops_offsite_last_attempt_timestamp_seconds`,
 `ayeops_offsite_last_source_bytes`, `ayeops_offsite_last_added_bytes` (what the copy added to
 the repository after deduplication and compression), `ayeops_offsite_last_duration_seconds`,
@@ -4297,7 +4758,8 @@ the repository after deduplication and compression), `ayeops_offsite_last_durati
 (url targets only), `ayeops_offsite_restore_test_timestamp_seconds`,
 `ayeops_offsite_restore_test_last_success_timestamp_seconds` and
 `ayeops_offsite_restore_test_ok`, and `ayeops_offsite_max_age_seconds`, the threshold of
-`offsite-stale` from `AYE_OFFSITE_MAX_AGE_SECONDS` (`93600`, or a shorter `rpo`; the alert
+`offsite-stale` from `AYE_OFFSITE_MAX_AGE_SECONDS` (`93600`, or an `rpo` minus the age its dump
+has when it is copied, when that is shorter; the alert
 falls back to `93600` for an agent that does not write it). State survives restarts in the
 `offsite-state` volume, the restic cache in `offsite-cache`.
 
@@ -4314,8 +4776,9 @@ The restic password is the only key to the copies, and the host that keeps it in
 the host whose loss the copy is for. Keep the password in a password manager or on paper as
 well, or the off-site copy cannot be read when it is needed.
 
-Alerts: `offsite-stale` (no successful copy for 26 hours, or for the shorter `rpo` of a service
-whose [`data`](manifest.md#data) lists `offsite` in `copies`, critical, also on silence),
+Alerts: `offsite-stale` (no run left every dump due in the repository for 26 hours, or for less
+when a service whose [`data`](manifest.md#data) lists `offsite` in `copies` has a short `rpo`,
+critical, also on silence),
 `offsite-restore-test` (the last restore test failed, or none passed for 8 days, also on
 silence), `offsite-quota` (url targets: repository above 80 % of `quota`; host targets use
 `objectstore-quota`), `offsite-retention`, `offsite-drill` (below). All compare with `> bool`
@@ -4350,6 +4813,7 @@ offsite:
 | Setting | Default | Meaning |
 |---|---|---|
 | `engine` | required | `postgres`: `source` holds `pg_dump -Fc` files (`verify: pg_dump`) |
+| `backup` | required with several [sources](#sources) | the key of `source` whose dump the drill restores |
 | `version` | required | major of the drill's PostgreSQL, `14` to `19`; use the production major, a dump never restores into an older one |
 | `checks` | required | one or more `{name, query}`: a `SELECT` or `WITH` with a column `value`, read-only, one statement, as for [SQL checks](checks.md); the drill passes only when every check returns a number above 0 |
 | `every_days` | `7` | days between passing drills |
@@ -4375,9 +4839,9 @@ right away on the first start), the container
 
 1. wipes its scratch space and stops any PostgreSQL a killed drill left behind;
 2. lists the newest snapshot of the client with `restic ls --host <client> latest` and
-   writes the file with `restic dump` to `/scratch`, an anonymous volume. A temp file rather
+   writes the file that matches the drilled source with `restic dump` to `/scratch`, an anonymous volume. A temp file rather
    than a pipe: `pg_restore` needs a seekable archive for `-j` and for items out of archive
-   order, and the file is checked against the snapshot's `sha256=` tag and the `PGDMP` header
+   order, and the file is checked against the snapshot's `sha256=` tags and the `PGDMP` header
    before anything else;
 3. runs `initdb` in `/scratch` as the `postgres` user, through the `gosu` every official
    `postgres` image ships, with `listen_addresses = ''`: the
@@ -4468,7 +4932,8 @@ services:
 The usual level of a series is the median of the same window at the same hour of the week over
 the last 4 weeks (`offset 1w` to `offset 4w`), so night lows and weekends are not anomalies and
 one odd week does not move it. A series with fewer than 2 of those weeks is learning and never
-fires. A series that disappears while its usual level is known counts as zero, so an app that
+fires, so [`metrics.retention`](#metrics) must hold them: `aye check` fails under 2 weeks plus the
+`window` (`15d` for the default) and warns under 4 (`29d`), rule `baseline-retention`. A series that disappears while its usual level is known counts as zero, so an app that
 stopped exporting a category is caught too. It is the expected count of the
 [incident journal's](#incidents) lost requests, read live: the same 4 weeks, the same median.
 
@@ -4671,7 +5136,8 @@ host_directories:
 module), `modules` (every module of the host), `host`, `project`, `mail` and `contact` in scope;
 a grant that renders empty is dropped and one that renders several lines becomes several grants.
 `when` is a Jinja expression; `each` (an expression yielding a list) repeats the entry with
-`item` in scope, as the grafana module does for datasources with a `password_env`. `generated`
+`item` in scope, as the grafana module does for datasources with a `password_env` and `generated`
+of the metrics module for `metrics_ingest`, the hosts that write to the store. `generated`
 lists variables you make yourself or copy from another AyeOps host, each entry with the `format`
 its values take, so that [`aye secrets gen`](#aye-secrets) makes them without a guess:
 
@@ -4682,6 +5148,11 @@ its values take, so that [`aye secrets gen`](#aye-secrets) makes them without a 
 | `base64url` | URL-safe base64 without padding (`-` and `_`) | required, 8 to 64 |
 | `garage-key-id` | `GK` and 24 hex characters, Garage's own access key id | none |
 | `copy` | never generated: the value of another host, named by `from` (a template, like `issuer`) | none |
+
+`local: true` marks a generated value that must stay in the host's `.env`, because the secrets
+manager itself needs it to start; `gen --manifest` then names it instead of storing it. `pull`,
+`push`, `run` and `gen <KEY>` read no manifest and know only the marks of the built-in modules.
+`copy` takes no `local`.
 
 `bytes` is the number of random bytes, and a value is exactly that long: a component that needs
 exactly 32 bytes gets 32. Every built-in entry carries a format, and a name that two modules

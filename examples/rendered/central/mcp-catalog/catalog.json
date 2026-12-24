@@ -56,7 +56,7 @@
       "title": "AI provider report query failing"
     },
     "ai-spend-spike": {
-      "expr": "sum by (provider) (ayeops_ai_cost_day_usd) > bool 3 * on (provider) ayeops_ai_cost_daily_median_7d_usd and sum by (provider) (ayeops_ai_cost_day_usd) > on (provider) ayeops_ai_spike_floor_usd",
+      "expr": "sum by (provider) (ayeops_ai_cost_day_usd) > bool on (provider) (3 * ayeops_ai_cost_daily_median_7d_usd) and sum by (provider) (ayeops_ai_cost_day_usd) > on (provider) ayeops_ai_spike_floor_usd",
       "for": "30m",
       "module": "ai-usage",
       "name": "ai-spend-spike",
@@ -65,6 +65,17 @@
       "severity": "warning",
       "summary": "{{ .Labels.provider }} spent today more than three times its median day of the last week",
       "title": "AI spend today far above the usual day"
+    },
+    "ai-usage-exporter-stale": {
+      "expr": "time() - max by (host, project, group) (ayeops_ai_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_ai_poll_max_age_seconds)",
+      "for": "10m",
+      "module": "ai-usage",
+      "name": "ai-usage-exporter-stale",
+      "runbook": "ai-usage-exporter-stale",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/ai-usage-exporter-stale.md",
+      "severity": "warning",
+      "summary": "The AI usage exporter on {{ .Labels.host }} has not finished a poll for more than three intervals, its numbers are frozen",
+      "title": "AI usage exporter stopped polling"
     },
     "alert-delivery-failing": {
       "expr": "max by (host, project, group, receiver) (ayeops_grafana_reader_delivery_last_attempt_ok) == bool 0",
@@ -208,6 +219,17 @@
       "severity": "warning",
       "summary": "More than 2% of the requests to {{ .Labels.zone }} end in 5xx at the edge",
       "title": "Cloudflare edge answers 5xx"
+    },
+    "cloudflare-exporter-stale": {
+      "expr": "time() - max by (host, project, group) (ayeops_cloudflare_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_cloudflare_poll_max_age_seconds)",
+      "for": "10m",
+      "module": "cloudflare",
+      "name": "cloudflare-exporter-stale",
+      "runbook": "cloudflare-exporter-stale",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/cloudflare-exporter-stale.md",
+      "severity": "warning",
+      "summary": "The Cloudflare exporter on {{ .Labels.host }} has not finished a poll for more than three intervals, its numbers are frozen",
+      "title": "Cloudflare exporter stopped polling"
     },
     "cloudflare-free-limit": {
       "expr": "ayeops_cloudflare_usage / ayeops_cloudflare_free_limit > bool 0.8",
@@ -440,6 +462,17 @@
       "summary": "{{ .Labels.product }} {{ .Labels.cycle }} ({{ .Labels.component }}) on {{ .Labels.host }} gets no security fixes after {{ .Labels.date }}",
       "title": "Security support of a component ends within 90 days"
     },
+    "github-exporter-stale": {
+      "expr": "time() - max by (host, project, group) (ayeops_github_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_github_poll_max_age_seconds)",
+      "for": "10m",
+      "module": "github",
+      "name": "github-exporter-stale",
+      "runbook": "github-exporter-stale",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/github-exporter-stale.md",
+      "severity": "warning",
+      "summary": "The GitHub exporter on {{ .Labels.host }} has not finished a poll for more than three intervals, its numbers are frozen",
+      "title": "GitHub exporter stopped polling"
+    },
     "github-minutes-limit": {
       "expr": "ayeops_github_included_minutes_used / ayeops_github_included_minutes > bool 0.8",
       "for": "15m",
@@ -470,7 +503,7 @@
       "runbook": "github-report-import-failing",
       "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/github-report-import-failing.md",
       "severity": "warning",
-      "summary": "The aye report artifacts of {{ .Labels.repo }} have not been imported for 30 minutes",
+      "summary": "The aye report artifacts of {{ .Labels.repo }} have not been imported, or only in part, for 30 minutes",
       "title": "aye report artifacts not imported"
     },
     "gpu-collect-failing": {
@@ -921,7 +954,7 @@
       "runbook": "offsite-stale",
       "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/offsite-stale.md",
       "severity": "critical",
-      "summary": "The newest off-site snapshot of {{ .Labels.host }} is older than 26 hours, or than the rpo of a service whose dump it copies",
+      "summary": "The off-site copy of {{ .Labels.host }} has not held every dump due for 26 hours, or for the rpo of a service whose dump it copies",
       "title": "No off-site backup within 26 hours or the rpo"
     },
     "oncall-failing": {
@@ -934,6 +967,28 @@
       "severity": "warning",
       "summary": "The on-call bridge on {{ .Labels.host }} failed {{ .Labels.op }} more than twice in 15 minutes",
       "title": "On-call bridge fails to deliver"
+    },
+    "oncall-method-disabled": {
+      "expr": "max by (host, project, group, method) (ayeops_oncall_contact_method_disabled) == bool 1",
+      "for": "30m",
+      "module": "oncall",
+      "name": "oncall-method-disabled",
+      "runbook": "oncall-method-disabled",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/oncall-method-disabled.md",
+      "severity": "warning",
+      "summary": "GoAlert on {{ .Labels.host }} keeps the contact method {{ .Labels.method }} disabled, so it notifies nobody until it is verified",
+      "title": "On-call contact method is disabled in GoAlert"
+    },
+    "oncall-repeats-stalled": {
+      "expr": "time() - max by (host, project, group) (ayeops_oncall_last_tick_timestamp_seconds) > bool 300",
+      "for": "5m",
+      "module": "oncall",
+      "name": "oncall-repeats-stalled",
+      "runbook": "oncall-repeats-stalled",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/oncall-repeats-stalled.md",
+      "severity": "warning",
+      "summary": "The on-call bridge on {{ .Labels.host }} has not run its repeat loop for 5 minutes, so an unacknowledged alert is not repeated and quiet hours do not end",
+      "title": "On-call bridge has not repeated alerts for 5 minutes"
     },
     "oncall-telegram-silent": {
       "expr": "time() - max by (host, project, group) (ayeops_oncall_last_poll_timestamp_seconds) > bool 600",
@@ -965,8 +1020,19 @@
       "runbook": "probe-failing",
       "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/probe-failing.md",
       "severity": "critical",
-      "summary": "{{ .Labels.instance }} does not answer with 2xx",
+      "summary": "{{ .Labels.instance }} does not answer its probe",
       "title": "Probe failing"
+    },
+    "rdap-exporter-stale": {
+      "expr": "time() - max by (host, project, group) (ayeops_rdap_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_rdap_poll_max_age_seconds)",
+      "for": "10m",
+      "module": "probes",
+      "name": "rdap-exporter-stale",
+      "runbook": "rdap-exporter-stale",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/rdap-exporter-stale.md",
+      "severity": "warning",
+      "summary": "The RDAP exporter on {{ .Labels.host }} has not finished a poll for more than three intervals, its numbers are frozen",
+      "title": "RDAP exporter stopped polling"
     },
     "reboot-pending": {
       "expr": "max by (host, project, group) (ayeops_reboot_required) == bool 1",
@@ -1000,6 +1066,17 @@
       "severity": "warning",
       "summary": "The reconciler on {{ .Labels.host }} has not finished a pass over the declared containers for 5 minutes",
       "title": "Reconciler stopped checking"
+    },
+    "route-backend-down": {
+      "expr": "probe_success{job=\"blackbox-route\"} == bool 0",
+      "for": "5m",
+      "module": "probes",
+      "name": "route-backend-down",
+      "runbook": "route-backend-down",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/route-backend-down.md",
+      "severity": "warning",
+      "summary": "{{ .Labels.instance }}, the service of the ingress route {{ .Labels.route }}, accepts no connections",
+      "title": "Service of an ingress route down"
     },
     "sentinel-digest-overdue": {
       "expr": "time() - ayeops_sentinel_digest_due_timestamp_seconds > bool 7200",
@@ -1066,6 +1143,17 @@
       "severity": "warning",
       "summary": "{{ .Labels.device }} on {{ .Labels.host }} gained reallocated, pending or media-error sectors within a day",
       "title": "Bad sectors or media errors growing"
+    },
+    "status-notices-failing": {
+      "expr": "ayeops_status_notices_ok == bool 0",
+      "for": "15m",
+      "module": "status",
+      "name": "status-notices-failing",
+      "runbook": "status-notices-failing",
+      "runbook_url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/status-notices-failing.md",
+      "severity": "warning",
+      "summary": "Telegram refuses the status page Worker, or the Worker has not reached Telegram for 3 hours, so an outage of the whole fleet would be announced to nobody",
+      "title": "Status page cannot send Telegram notices"
     },
     "status-push-failing": {
       "expr": "time() - max by (host, project, group) (ayeops_status_last_push_timestamp_seconds) > bool 300",
@@ -1282,6 +1370,11 @@
       "text": "# AI spend today far above the usual day\n\nToday's cost of a provider (UTC day so far) is more than three times its median day over the\nseven days before, and above `spike_floor_usd` (default $1), so a few cents never page.\n\n## What to do\n\n1. `AyeOps / AI` → «Spend of the day so far by model»: which model, since when.\n2. «Tokens of the day so far by kind»: more output tokens means longer answers or more calls;\n   more uncached input with fewer cache reads means caching broke (a timestamp or a changing\n   field in the cached prefix).\n3. Find the caller by the API key or project in the provider console's usage page.\n4. If it is expected (a backfill, a batch), ignore it for today; the median adapts within a week.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/ai-spend-spike.md"
     },
+    "ai-usage-exporter-stale": {
+      "name": "ai-usage-exporter-stale",
+      "text": "# AI usage exporter stopped polling\n\n`ai-usage-exporter` has not finished a poll for longer than `ayeops_ai_poll_max_age_seconds`:\nthree poll intervals and ten minutes, 55 minutes with the default interval. It still answers\nscrapes, so the spend, the tokens and the success gauges keep their last values, and the budget\nand spike alerts cannot fire on what is spent since. Its `/health` answers 503 in this state and\nDocker marks the container unhealthy. A failing API alone does not fire this alert: a poll whose\nrequests fail still finishes and sets `ayeops_ai_query_success` to 0.\n\n## What to do\n\n1. `docker compose logs --tail 50 ai-usage-exporter`: each finished poll logs a `poll` line with\n   its duration. A `poll_crashed` line instead names the error that stopped a poll; the next\n   interval tries again.\n2. No line at all for several intervals: the poll hangs on requests that time out one after\n   another. Check outbound HTTPS and DNS from the host, a proxy and the firewall.\n3. `docker compose restart ai-usage-exporter` starts a new poll at once. The age counts from\n   that start, so the alert resolves; it comes back if no poll finishes.\n4. If it comes back, report the crash line as a bug of the [ai-usage](../modules.md#ai-usage)\n   module.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/ai-usage-exporter-stale.md"
+    },
     "alert-delivery-failing": {
       "name": "alert-delivery-failing",
       "text": "# Grafana fails to deliver notifications\n\nThe newest notification Grafana sent to the contact point (`receiver` label) ended with an\nerror, as the contact point page shows it (\"last delivery attempt\" and its error), and no later\nattempt succeeded for 10 minutes. Alerts fire and are evaluated, but they do not reach the\nchannel. `grafana-reader` reads this state every 5 minutes on a fleet with an\n[alert drill](../modules.md#alert-drill).\n\nThis alert is critical, so with the [`oncall`](../modules.md#oncall) module it reaches GoAlert\nthrough its own webhook even while the Telegram, Slack or email leg is broken; without it, you\nsee it in Grafana, and the [sentinel](../modules.md#sentinel) and\n[`alert-delivery-stale`](alert-delivery-stale.md) speak up once the period passes without a\ndelivery.\n\n## What to do\n\n1. Grafana on the central host, Alerting, Contact points: the error of the last attempt.\n   `docker compose logs grafana | grep -i notify` has the same with the time.\n2. Telegram: `401 Unauthorized` means `AYE_TELEGRAM_BOT_TOKEN` is wrong or was revoked;\n   `400 chat not found` or `403 bot was kicked` means `AYE_TELEGRAM_CHAT_ID` is wrong or the\n   bot left the chat. Slack: `403`, `404` or `410` mean the incoming webhook in\n   `AYE_SLACK_WEBHOOK_URL` was revoked or its channel is gone or archived. Email: an SMTP\n   error names the relay of [`mail`](../manifest.md#mail) and its answer.\n3. A timeout or connection error: the Grafana host cannot reach `api.telegram.org`,\n   `hooks.slack.com` or the mail relay; check its DNS and outbound firewall.\n4. Fix the value in the `.env` of the Grafana host (and of the sentinel's host, which uses the\n   same bot or webhook), then `docker compose up -d grafana`.\n5. Prove it with the `curl` line of `aye drill`: a drill through the whole path. The Test\n   button of the contact point sends a message too, but through a temporary copy of the\n   contact point, so do not count on it to change the recorded attempt. The alert clears within\n   5 minutes of the first successful attempt.\n",
@@ -1314,12 +1407,12 @@
     },
     "backup-failed": {
       "name": "backup-failed",
-      "text": "# Backup job failed\n\nThe last run of a dump job (label `backup`) exited with an error, or exited 0 without leaving\na fresh, non-empty file at its output. The previous dump is still there; what is at risk is\ntoday's copy, and the off-site copy of tonight copies yesterday's file again. Setup:\n[backups](../modules.md#backups).\n\nThe label names either a job of the manifest (`backups.jobs.<name>`, run by its systemd timer\nor by your own cron) or a built-in dump: `secrets` (the `infisical-backup` service), `errors`\n(`glitchtip-backup`) or `metrics` (`victoriametrics-backup`), see\n[Built-in dumps](#built-in-dumps).\n\n## What to do\n\n1. On the host, `cat /var/lib/ayeops/textfile/ayeops_backup_job_<backup>.prom` (the node\n   `textfile_dir`; for a built-in dump on a host without one,\n   `docker compose exec node-exporter cat /textfile/ayeops_backup_job_<backup>.prom`):\n   `ayeops_backup_last_exit_code` is the exit code of the dump command, `0` with\n   `last_size_bytes 0` means it wrote nothing, `0` with a size means the output was not newer\n   than the start of the run (the command wrote somewhere else).\n2. The command's own output: `journalctl -u ayeops-<host>-backup-<backup>.service` for a job\n   with a `command` in the manifest, the cron mail or `grep CRON /var/log/syslog` for your own\n   cron line. The wrapper adds one line, `backup_run.sh: <backup> failed with exit code <n>`.\n3. Usual causes: the database refused the login (a changed password), the disk is full\n   (`df -h` and the `disk-full` alert), the job ran as a user that cannot write the output\n   directory, the dump tool is a major version older than the server.\n4. Run the job once: `systemctl start ayeops-<host>-backup-<backup>.service` for a job with a\n   timer, the same line as the cron otherwise. The wrapper writes the metrics again, and a\n   success clears the alert at the next scrape.\n\nThe alert clears once a run of the job succeeds. If the job left the manifest, its old file is\nignored: alerts only cover declared jobs. If it fails again by the next scheduled run,\n[backup-missing](backup-missing.md) follows after the job's `grace`.\n\n## Built-in dumps\n\n`infisical-backup` and `glitchtip-backup` look for today's dump every 5 minutes and retry a\nfailed one on the next pass, so one failure right after a restart of the database is normal.\n\n1. `docker compose ps infisical-backup infisical-db` (or `glitchtip-backup glitchtip-db`): both\n   up and healthy?\n2. `docker compose logs --tail 50 infisical-backup`: the output of `pg_dump` and of the\n   wrapper. A wrong `AYE_SECRETS_DB_PASSWORD` (`AYE_ERRORS_DB_PASSWORD`) in `.env`, changed\n   after the volume was created, is the usual lasting cause; the password of an existing volume\n   changes only with `ALTER USER infisical PASSWORD '...'` inside `infisical-db`.\n3. To dump now instead of waiting for the next pass:\n   `docker compose exec -e AYE_BACKUP_ONCE=1 -e AYE_BACKUP_HOUR=0 infisical-backup sh /backup.sh`\n   writes a dump only when today has none; delete today's file first to force one. Restore:\n   [infisical](infisical.md#restore), [glitchtip](glitchtip.md#restore).\n\n## The metrics store\n\n`victoriametrics-backup` archives a snapshot of VictoriaMetrics once a day, see\n[backup of the store](../modules.md#backup-of-the-store), and retries a failed run on the next\npass, 5 minutes later.\n\n1. `docker compose logs --tail 50 victoriametrics-backup`: every failure is a `backup:` line.\n   - `/snapshot/create answered without a snapshot` or a `wget` error: the store did not take a\n     snapshot. `docker compose ps victoriametrics` must be healthy; with `-snapshotAuthKey` set\n     by hand the API refuses the call. A store whose disk is full cannot snapshot either.\n   - `tar of the snapshot <name> failed`: usually `No space left on device` on `backup_dir`\n     (`df -h /var/backups/ayeops/metrics`): an archive needs room for a full copy of the store.\n     Lower `backup_keep_days`, or give `backup_dir` a larger disk.\n   - `cannot delete the snapshot <name> yet`: the archive may be fine; the snapshot stays until\n     a later pass deletes it, or VictoriaMetrics after `-snapshotsMaxAge`. `vm_snapshots` above\n     1 for a day means they pile up: `curl -s http://127.0.0.1:8428/snapshot/list` on the host\n     and `curl -s 'http://127.0.0.1:8428/snapshot/delete?snapshot=<name>'` for each. With\n     `ingest_auth` the port is vmauth, which refuses them: run the same URLs with\n     `docker compose exec victoriametrics wget -qO-` instead of `curl -s`.\n2. To archive now: `docker compose restart victoriametrics-backup` takes one 2 minutes later\n   when today has none; delete today's file in `backup_dir` first to force one.\n",
+      "text": "# Backup job failed\n\nThe last run of a dump job (label `backup`) exited with an error, or exited 0 without leaving\na fresh, non-empty file at its output. The previous dump is still there; what is at risk is\ntoday's copy, here and off-site. When the output of the job is a file, the one the failed run left\nis not taken for a dump: the wrapper moves it to `<backup>.failed` beside the output, and the\n[offsite](../modules.md#offsite) agent passes over it, waits for a good one and does not count\nyesterday's file as a copy. When the output is a **directory**, nothing is moved: the newest file in\nit may be half a dump, and the agent may have copied it already (step 4). Setup:\n[backups](../modules.md#backups).\n\nThe label names either a job of the manifest (`backups.jobs.<name>`, run by its systemd timer\nor by your own cron) or a built-in dump: `secrets` (the `infisical-backup` service), `errors`\n(`glitchtip-backup`) or `metrics` (`victoriametrics-backup`), see\n[Built-in dumps](#built-in-dumps).\n\n## What to do\n\n1. On the host, `cat /var/lib/ayeops/textfile/ayeops_backup_job_<backup>.prom` (the node\n   `textfile_dir`; for a built-in dump on a host without one,\n   `docker compose exec node-exporter cat /textfile/ayeops_backup_job_<backup>.prom`):\n   `ayeops_backup_last_exit_code` is the exit code of the dump command, `0` with\n   `last_size_bytes 0` means it wrote nothing, `0` with a size means the output was not newer\n   than the start of the run (the command wrote somewhere else) or smaller than the job's\n   `min_bytes`; the wrapper's line in the journal says which.\n2. The command's own output: `journalctl -u ayeops-<host>-backup-<backup>.service` for a job\n   with a `command` in the manifest, the cron mail or `grep CRON /var/log/syslog` for your own\n   cron line. The wrapper adds `backup_run.sh: <backup> failed with exit code <n>`, and\n   `backup_run.sh: moved <output> of the failed run to <backup>.failed` when the run left a file.\n   The next failure replaces that file, a success leaves it: delete it once you have looked at it.\n   When the dump itself was fine and only a later step of the command failed, such as deleting old\n   dumps, rename it back.\n3. Usual causes: the database refused the login (a changed password), the disk is full\n   (`df -h` and the `disk-full` alert), the job ran as a user that cannot write the output\n   directory, the dump tool is a major version older than the server. The code of a `command`\n   with a pipe is the one of its last failed stage: `141` is a stage whose reader stopped early\n   (`| head`), `127` a tool that is missing, `bash` included when `/bin/sh` has no `pipefail`\n   ([pipelines](../modules.md#pipelines)).\n4. Only for a job whose output is a directory: the failed run may have left half a dump there, or\n   nothing at all, as after a refused login. Compare the time of the newest file with the start of\n   the run, `date -d @<seconds>` of `ayeops_backup_last_start_timestamp_seconds` in the file of\n   step 1. An **older** file is the previous good dump: keep it, and go on with step 5. Only a file\n   that is not older than the start comes from the failed run: delete it before the next copy takes\n   it, unless the dump itself was fine (step 2). Then see what went off-site: `last_file` in\n   `docker compose exec offsite cat /state/state.json`, or the newest [snapshot](offsite.md). When\n   it is the file you deleted, today's copy is worthless: until the next daily copy, restore from\n   the snapshot before it.\n5. Run the job once: `systemctl start ayeops-<host>-backup-<backup>.service` for a job with a\n   timer, the same line as the cron otherwise. Do not run the cron line by hand while the scheduled\n   run is still active: two runs that overlap and write the same file spoil it, and when one of them\n   fails, the wrapper sets aside the file the other is still writing or has just written. Give runs\n   that can overlap different output names. systemd starts no second run of an active service. The\n   wrapper writes the metrics again, and a success clears the alert at the next scrape. When the\n   off-site copy of today failed for want of this dump, the agent copies the new one within\n   `retry_minutes` plus `settle_minutes`.\n\nThe alert clears once a run of the job succeeds. If the job left the manifest, its old file is\nignored: alerts only cover declared jobs. If it fails again by the next scheduled run,\n[backup-missing](backup-missing.md) follows after the job's `grace`.\n\n## Built-in dumps\n\n`infisical-backup` and `glitchtip-backup` look for today's dump every 5 minutes and retry a\nfailed one on the next pass, so one failure right after a restart of the database is normal.\n\n1. `docker compose ps infisical-backup infisical-db` (or `glitchtip-backup glitchtip-db`): both\n   up and healthy?\n2. `docker compose logs --tail 50 infisical-backup`: the output of `pg_dump` and of the\n   wrapper. A wrong `AYE_SECRETS_DB_PASSWORD` (`AYE_ERRORS_DB_PASSWORD`) in `.env`, changed\n   after the volume was created, is the usual lasting cause; the password of an existing volume\n   changes only with `ALTER USER infisical PASSWORD '...'` inside `infisical-db`.\n3. To dump now instead of waiting for the next pass:\n   `docker compose exec -e AYE_BACKUP_ONCE=1 -e AYE_BACKUP_HOUR=0 infisical-backup sh /backup.sh`\n   writes a dump only when today has none; delete today's file first to force one. Restore:\n   [infisical](infisical.md#restore), [glitchtip](glitchtip.md#restore).\n\n## The metrics store\n\n`victoriametrics-backup` archives a snapshot of VictoriaMetrics once a day, see\n[backup of the store](../modules.md#backup-of-the-store), and retries a failed run on the next\npass, 5 minutes later.\n\n1. `docker compose logs --tail 50 victoriametrics-backup`: every failure is a `backup:` line.\n   - `/snapshot/create answered without a snapshot` or a `wget` error: the store did not take a\n     snapshot. `docker compose ps victoriametrics` must be healthy; with `-snapshotAuthKey` set\n     by hand the API refuses the call. A store whose disk is full cannot snapshot either.\n   - `tar of the snapshot <name> failed`: usually `No space left on device` on `backup_dir`\n     (`df -h /var/backups/ayeops/metrics`): an archive needs room for a full copy of the store.\n     Lower `backup_keep_days`, or give `backup_dir` a larger disk.\n   - `cannot delete the snapshot <name> yet`: the archive may be fine; the snapshot stays until\n     a later pass deletes it, or VictoriaMetrics after `-snapshotsMaxAge`. `vm_snapshots` above\n     1 for a day means they pile up: `curl -s http://127.0.0.1:8428/snapshot/list` on the host\n     and `curl -s 'http://127.0.0.1:8428/snapshot/delete?snapshot=<name>'` for each. With\n     `ingest_auth` the port is vmauth, which refuses them: run the same URLs with\n     `docker compose exec victoriametrics wget -qO-` instead of `curl -s`.\n2. To archive now: `docker compose restart victoriametrics-backup` takes one 2 minutes later\n   when today has none; delete today's file in `backup_dir` first to force one.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/backup-failed.md"
     },
     "backup-missing": {
       "name": "backup-missing",
-      "text": "# Backup job missed its schedule\n\nA dump job (label `backup`) has no successful run within the longest gap of its cron\n`schedule` plus `grace`: it failed every time since, it hangs, it never ran since it was\ndeclared, or it runs and its metrics do not arrive. Silence counts as failure: there may be no\ndump younger than the schedule promises. Setup: [backups](../modules.md#backups).\n\nThe label names a job of the manifest or a built-in dump, `secrets` (`infisical-backup`),\n`errors` (`glitchtip-backup`) or `metrics` (`victoriametrics-backup`); for those, start with\n[backup-failed, built-in dumps](backup-failed.md#built-in-dumps) or\n[backup-failed, the metrics store](backup-failed.md#the-metrics-store).\n\n## What to do\n\n1. On the host, `cat /var/lib/ayeops/textfile/ayeops_backup_job_<backup>.prom` (the node\n   `textfile_dir`):\n   - no file: the job never ran through the wrapper. For a job with a `command`,\n     `systemctl list-timers 'ayeops-*'` must list `ayeops-<host>-backup-<backup>.timer` with a\n     next run; when it does not, the deploy did not install it (its output says\n     `backup timers not installed`, and `aye doctor` names the reason: no systemd, or a helper\n     host whose host-init predates the `timers` step). For your own cron line, `crontab -l -u\n     root` must call `/opt/ayeops/<host>/backups/backup_run.sh ... <backup> ...` with exactly\n     the name in the manifest.\n   - `ayeops_backup_running 1` with an old `last_start_timestamp_seconds`: the run hangs or was\n     killed. `systemctl status ayeops-<host>-backup-<backup>.service`, or\n     `ps -ef | grep <dump tool>`; a killed run stays `running` until the next one, and a timer\n     does not start a run while the previous one is still active.\n   - `last_run_success 0`: the runs fail, see [backup-failed](backup-failed.md).\n   - a recent success in the file but not in Grafana: node-exporter does not read that\n     directory. `textfile_dir` of the node module must be the directory the wrapper writes to\n     (`-d` or `AYE_TEXTFILE_DIR`, `/var/lib/ayeops/textfile` by default).\n2. `cat /var/lib/ayeops/textfile/ayeops_backups.prom` lists the declared jobs with their\n   `max_age_seconds`; `docker compose ps backup-jobs` must be up. A job with its own cron line\n   whose schedule changed on the host but not in the manifest gives the wrong age: keep both the\n   same, or give the job a `command` so the kit installs the schedule.\n3. Run the job once: `systemctl start ayeops-<host>-backup-<backup>.service`, or the cron line.\n\nThe alert clears once a run succeeds and node-exporter has scraped the file.\n",
+      "text": "# Backup job missed its schedule\n\nA dump job (label `backup`) has no successful run within the longest gap of its cron\n`schedule` plus `grace`: it failed every time since, it hangs, it never ran since it was\ndeclared, or it runs and its metrics do not arrive. Silence counts as failure: there may be no\ndump younger than the schedule promises. Setup: [backups](../modules.md#backups).\n\nThe label names a job of the manifest or a built-in dump, `secrets` (`infisical-backup`),\n`errors` (`glitchtip-backup`) or `metrics` (`victoriametrics-backup`); for those, start with\n[backup-failed, built-in dumps](backup-failed.md#built-in-dumps) or\n[backup-failed, the metrics store](backup-failed.md#the-metrics-store).\n\n## What to do\n\n1. On the host, `cat /var/lib/ayeops/textfile/ayeops_backup_job_<backup>.prom` (the node\n   `textfile_dir`):\n   - no file: the job never ran through the wrapper. For a job with a `command`,\n     `systemctl list-timers 'ayeops-*'` must list `ayeops-<host>-backup-<backup>.timer` with a\n     next run; when it does not, the deploy did not install it (its output says\n     `backup timers not installed`, and `aye doctor` names the reason: no systemd, or a helper\n     host whose host-init predates the `timers` step). For your own cron line, `crontab -l -u\n     root` must call `/opt/ayeops/<host>/backups/backup_run.sh ... <backup> ...` with exactly\n     the name in the manifest.\n   - `ayeops_backup_running 1` with an old `last_start_timestamp_seconds`: the run hangs or was\n     killed. `systemctl status ayeops-<host>-backup-<backup>.service`, or\n     `ps -ef | grep <dump tool>`; a killed run stays `running` until the next one, and a timer\n     does not start a run while the previous one is still active.\n   - `last_run_success 0`: the runs fail, see [backup-failed](backup-failed.md).\n   - a recent success in the file but not in Grafana: node-exporter does not read that\n     directory. `textfile_dir` of the node module must be the directory the wrapper writes to\n     (`-d` or `AYE_TEXTFILE_DIR`, `/var/lib/ayeops/textfile` by default).\n2. `cat /var/lib/ayeops/textfile/ayeops_backups.prom` lists the declared jobs with their\n   `max_age_seconds`; `docker compose ps backup-jobs` must be up. A job with its own cron line\n   whose schedule changed on the host but not in the manifest gives the wrong age: keep both the\n   same, or give the job a `command` so the kit installs the schedule.\n3. Run the job once: `systemctl start ayeops-<host>-backup-<backup>.service`, or the cron line\n   when no run of the job is still active ([why](backup-failed.md#what-to-do), step 5).\n\nThe alert clears once a run succeeds and node-exporter has scraped the file.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/backup-missing.md"
     },
     "battery-low": {
@@ -1346,6 +1439,11 @@
       "name": "cloudflare-edge-5xx",
       "text": "# Cloudflare edge answers 5xx\n\nMore than 2 % of the requests to a zone ended in a 5xx status at the Cloudflare edge over the\nexporter window (15 minutes by default), with at least 100 requests in it, for 10 minutes.\nThe status is the one the visitor got, so it covers both the origin's own 500s and Cloudflare's\n520-526 when it cannot reach the origin. Only visitor requests count (`requestSource: \"eyeball\"`):\nCloudflare's own fetches, such as Early Hints cache lookups that end in 504, are left out.\n\n## What to do\n\n1. In `AyeOps / Cloudflare`, «Requests per second by status class» and «Requests by hostname»:\n   which hostname carries the 5xx?\n2. If `cloudflare-origin-errors` fires as well, Cloudflare cannot reach the origin: follow\n   [that runbook](cloudflare-origin-errors.md).\n3. Otherwise the origin answers 5xx itself: read its logs in Grafana Explore (Loki) for the same\n   minutes and check `probe-failing` of its URL.\n4. A 5xx that Cloudflare produces without the origin (Workers exceptions, rate limiting rules\n   answering 503) shows in the Cloudflare dashboard under Security and Workers, not in the\n   origin logs.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/cloudflare-edge-5xx.md"
+    },
+    "cloudflare-exporter-stale": {
+      "name": "cloudflare-exporter-stale",
+      "text": "# Cloudflare exporter stopped polling\n\n`cloudflare-exporter` has not finished a poll for longer than\n`ayeops_cloudflare_poll_max_age_seconds`: three poll intervals and ten minutes, 25 minutes with\nthe default interval. It still answers scrapes, so the edge traffic, the usage of the free\nlimits and the success gauges keep their last values and no other alert of the module can fire\non anything new. Its `/health` answers 503 in this state and Docker marks the container\nunhealthy. A failing API alone does not fire this alert: a poll whose requests fail still\nfinishes and sets `ayeops_cloudflare_query_success` to 0.\n\n## What to do\n\n1. `docker compose logs --tail 50 cloudflare-exporter`: each finished poll logs a `poll` line\n   with its duration. A `poll_crashed` line instead names the error that stopped a poll; the\n   next interval tries again.\n2. No line at all for several intervals: the poll hangs on requests that time out one after\n   another. Check outbound HTTPS and DNS from the host, a proxy and the firewall.\n3. `docker compose restart cloudflare-exporter` starts a new poll at once. The age counts from\n   that start, so the alert resolves; it comes back if no poll finishes.\n4. If it comes back, report the crash line as a bug of the\n   [cloudflare](../modules.md#cloudflare) module.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/cloudflare-exporter-stale.md"
     },
     "cloudflare-free-limit": {
       "name": "cloudflare-free-limit",
@@ -1384,7 +1482,7 @@
     },
     "delivery-silent": {
       "name": "delivery-silent",
-      "text": "# No delivery report when one is expected\n\nThe manifest expects a `step` report of a project at least every `every` (`delivery.expect`),\nand none arrived in that time. Either nothing ran, or it ran and could not report.\n\n## What to do\n\n1. Check that the pipeline or deploy ran at all: a schedule that was turned off, a runner that\n   is offline, a branch filter.\n2. If it ran, read its log for `aye report:` lines. Without `--strict` a failed push is only a\n   warning, so the job stays green.\n3. From a self-hosted runner, check that the runner reaches `AYE_METRICS_URL` (port `8428` of the\n   metrics server on the private network).\n4. From a GitHub-hosted runner, check the `github-report-import-failing` alert and that the\n   repository is listed under `github.reports`.\n",
+      "text": "# No delivery report when one is expected\n\nThe manifest expects a `step` report of a project at least every `every` (`delivery.expect`),\nand none arrived in that time. Either nothing ran, or it ran and could not report.\n\n## What to do\n\n1. Check that the pipeline or deploy ran at all: a schedule that was turned off, a runner that\n   is offline, a branch filter.\n2. If it ran, read its log for `aye report:` lines. Without `--strict` a failed push is only a\n   warning, so the job stays green.\n3. From a self-hosted runner, check that the runner reaches `AYE_METRICS_URL` (port `8428` of the\n   metrics server on the private network).\n4. From a GitHub-hosted runner, check the `github-report-import-failing` alert and that the\n   repository is listed under `github.reports`. A run started by a tag or a release reports under\n   the tag, which does not count, see [deploys from a tag](../delivery.md#deploys-from-a-tag).\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/delivery-silent.md"
     },
     "deploy-failed": {
@@ -1442,6 +1540,11 @@
       "text": "# Security support of a component ends within 90 days\n\nThe release cycle of a component on this host gets security fixes for less than 90 more days,\naccording to [endoflife.date](https://endoflife.date): the alert's `date` label is the first day\nwithout them (the `eolFrom` date of the cycle). The [eol](../modules.md#eol) module reads the\ncycle from the image tag (`postgres:14` is PostgreSQL 14), from the base system Trivy found\ninside an image when [vulns](../modules.md#vulns) runs on the host too (`redis:7` on Debian 12),\nfrom the host's `/etc/os-release` (`component=\"os\"`), or from the `components` the manifest\nlists. Nothing is broken yet; this is\nthe window in which an upgrade can still be planned instead of rushed.\n\nThe alert fires once per component and cycle, and stays on until the upgrade or until the date\npasses, when [eol-passed](eol-passed.md) takes over.\n\n## What to do\n\n1. Which component, and how long: `ayeops_eol_security_days_left{host=\"<host>\"} < 90`, with\n   `component`, `product`, `cycle` and `date`. The cycle page is\n   `https://endoflife.date/<product>`, with the supported cycles and their dates.\n2. Plan the upgrade to a supported cycle, preferably the newest with long support:\n   - an image (`postgres:14-alpine`): bump the tag in the compose file or let Renovate's pull\n     request from [updates](../modules.md#updates) do it. A database major (PostgreSQL,\n     MariaDB, MongoDB) needs a dump and restore or `pg_upgrade`, not only a new tag: test it on\n     a copy first, the [offsite](../modules.md#offsite) restore drill is one;\n   - the base of an image (`python:3.13-alpine3.20` tracks Alpine 3.20 too, and with vulns any\n     image on the base Trivy found in it): move to the tag on a newer base, pull the newer\n     image behind a floating tag, or rebuild the project's image on one;\n   - the host OS (`component=\"os\"`): schedule a release upgrade (`do-release-upgrade` on Ubuntu,\n     a new `sources.list` suite on Debian) or a fresh host, with a backup first;\n   - a manual component: upgrade it and update its `cycle` in the manifest.\n3. Deploy. `aye render` reads the new tag and the agent tracks the new cycle after the next\n   deploy; the alert resolves at the next textfile write, within an hour. A base found by\n   Trivy changes after the next vulns scan of the new image, which a deploy that changes the\n   image list asks for at once.\n4. Some distributions sell support past this date (Ubuntu Pro, Debian ELTS, vendor contracts);\n   endoflife.date lists it as extended support, which this module does not count. If such a\n   contract covers the component, list it under the module's `exclude` (an image) or remove the\n   manual entry, and say in the manifest why.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/eol-soon.md"
     },
+    "github-exporter-stale": {
+      "name": "github-exporter-stale",
+      "text": "# GitHub exporter stopped polling\n\n`github-exporter` has not finished a poll for longer than `ayeops_github_poll_max_age_seconds`:\nthree poll intervals and ten minutes, 25 minutes with the default interval. It still answers\nscrapes, so the Actions minutes and the success gauges keep their last values,\n`github-minutes-limit` and `github-query-failing` cannot fire on anything new, and no report\nartifact is imported. Its `/health` answers 503 in this state and Docker marks the container\nunhealthy. A failing API alone does not fire this alert: a poll whose requests fail still\nfinishes and sets `ayeops_github_query_success` or `ayeops_github_report_import_success` to 0.\n\n## What to do\n\n1. `docker compose logs --tail 50 github-exporter`: each finished poll logs a `poll` line with\n   its duration. A `poll-crashed` line instead names the error that stopped a poll; the next\n   interval tries again.\n2. No line at all for several intervals: the poll hangs on requests that time out one after\n   another. Check outbound HTTPS and DNS from the host, a proxy and the firewall.\n3. `docker compose restart github-exporter` starts a new poll at once. The age counts from that\n   start, so the alert resolves; it comes back if no poll finishes.\n4. If it comes back, report the crash line as a bug of the [github](../modules.md#github)\n   module.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/github-exporter-stale.md"
+    },
     "github-minutes-limit": {
       "name": "github-minutes-limit",
       "text": "# GitHub Actions minutes 80 % used\n\nAn account used more than 80 % of the Actions minutes its plan includes this month. Past 100 %\nthe jobs of private repositories stop or are billed, depending on the spending limit.\n\nThe count follows GitHub: only private repositories, Windows minutes count twice, macOS minutes\nten times, larger runners and self-hosted runners do not use the included minutes. The quota is\n`included_minutes` of the account in `github.accounts` (2 000 for Free).\n\n## What to do\n\n1. «Minutes by repository» on `AyeOps / Delivery` names the repository and runner type.\n2. Usual causes: a workflow that runs on every push of every branch, a matrix that grew, a\n   scheduled workflow, or a retry loop.\n3. Move heavy jobs to a self-hosted runner, add `concurrency` with `cancel-in-progress`, or\n   narrow the `on:` filters.\n   Keep pull-request jobs of a public repository on GitHub-hosted runners: they are free there,\n   and a fork's code must not run on a machine of yours. AyeOps's own workflows read the runner\n   of their `push`, `schedule` and manual runs from the repository variable `AYE_RUNS_ON`, a JSON\n   list of runner labels, e.g. `gh variable set AYE_RUNS_ON --body '[\"self-hosted\",\"ayeops\"]'`;\n   delete it to go back to `ubuntu-latest` ([e2e](../e2e.md#where-it-runs)).\n4. The quota resets on the first day of the month.\n",
@@ -1449,12 +1552,12 @@
     },
     "github-query-failing": {
       "name": "github-query-failing",
-      "text": "# GitHub billing query failing\n\nThe billing usage query of an account has failed for 30 minutes, so the minutes on the\ndashboard are stale and `github-minutes-limit` cannot fire.\n\n## What to do\n\n1. `docker logs github-exporter` shows the HTTP status of `usage-failed`.\n2. `401`: `AYE_GITHUB_TOKEN` expired or was revoked.\n3. `403` or `404` for an organization: the token needs `read:org` and an owner or billing\n   manager of the organization. For a user it needs the `user` scope; GitHub answers `404`\n   without it.\n4. Check by hand: `gh api organizations/<org>/settings/billing/usage` or\n   `gh api users/<user>/settings/billing/usage`.\n",
+      "text": "# GitHub billing query failing\n\nThe billing usage query of an account has failed for 30 minutes, so the minutes on the\ndashboard are stale and `github-minutes-limit` cannot fire.\n\n## What to do\n\n1. `docker logs github-exporter` shows the HTTP status or the network error of `usage-failed`.\n2. `401`: `AYE_GITHUB_TOKEN` expired or was revoked.\n3. `403` or `404` for an organization: the token needs `read:org` and an owner or billing\n   manager of the organization. For a user it needs the `user` scope; GitHub answers `404`\n   without it.\n4. Check by hand: `gh api organizations/<org>/settings/billing/usage` or\n   `gh api users/<user>/settings/billing/usage`.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/github-query-failing.md"
     },
     "github-report-import-failing": {
       "name": "github-report-import-failing",
-      "text": "# aye report artifacts not imported\n\nThe exporter could not list or import the `aye-report*` artifacts of a repository for 30\nminutes, so the CI metrics of its GitHub-hosted runners are missing.\n\n## What to do\n\n1. `docker logs github-exporter` shows `artifacts-failed` or `import-failed` with the reason.\n2. `404` on the artifact list: the token cannot read the repository; it needs `repo` for a\n   private one.\n3. `import-failed` with a storage error: VictoriaMetrics on the same host is down or full.\n4. Lines that do not look like `aye report` output are counted in\n   `ayeops_github_report_lines_rejected_total` and dropped; they do not fail the import.\n",
+      "text": "# aye report artifacts not imported\n\nThe exporter could not list or import the `aye-report*` artifacts of a repository for 30\nminutes, or dropped a part of them, so CI metrics of its GitHub-hosted runners are missing.\n\n## What to do\n\n1. `docker logs github-exporter` shows `artifacts-failed`, `import-failed`,\n   `import-unreadable` or `import-limited`. The first two are tried again on every poll.\n2. `404` on the artifact list: the token cannot read the repository; it needs `repo` for a\n   private one.\n3. `import-failed` with a storage error: VictoriaMetrics on the same host is down or full.\n4. `import-unreadable`: the archive of that artifact is damaged, encrypted, compressed in another\n   way than deflate, over 4 MiB or holds more than 100 files. It is skipped for good and counted\n   in `ayeops_github_reports_unreadable_total`; the reports of that run are lost. The alert\n   resolves when a report made after it is imported from the repository, or when the artifact is\n   older than `lookback_hours`; a restart of the exporter does not clear it. Look at what the workflow run uploaded under that name.\n5. `import-limited`: the branches of the repository together added 50 000 new series in this UTC\n   day, and the new series past that were dropped (`dropped`) and are lost. Series already\n   imported today still go through. The log names the branch and the run: look for a report whose\n   label values change with every run, such as a commit or a time, and for branches made in bulk.\n   The alert resolves at the next UTC day.\n6. `import-refused` is not a failure: the run belongs to another repository, a fork whose pull\n   request ran the workflow, and its reports are never imported.\n7. Lines that do not look like `aye report` output are counted in\n   `ayeops_github_report_lines_rejected_total` and dropped; they do not fail the import.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/github-report-import-failing.md"
     },
     "gpu-collect-failing": {
@@ -1479,7 +1582,7 @@
     },
     "host-down": {
       "name": "host-down",
-      "text": "# Host down\n\nNo fresh node metrics from the host for three minutes: the machine is off or asleep, vmagent cannot reach storage, or node-exporter is down.\n\n## What to do\n\n1. Is the host reachable at all (ping, ssh)? A laptop that sleeps fires this by design. If the\n   host is expected to disappear (a workstation switched off at night, a machine on an\n   unreliable link), mark it `volatile: true` in the manifest: `host-down` then leaves it out\n   and [host-gone](host-gone.md) warns only after it has been away for a day, or the duration\n   given. If the outage is planned and recurs (an update night, a weekly backup run that takes\n   the box down), declare a `maintenance` window on the host instead of a silence in Grafana:\n   it lives in the manifest, so nobody forgets it ([manifest](../manifest.md#volatile-hosts-and-maintenance-windows)).\n2. On the host: `docker compose ps`; vmagent buffers to disk while storage is unreachable and replays when it is back. The buffer lasts until `queue_max` is full, then [metrics-shipping-dropped](metrics-shipping-dropped.md) follows; `curl -s http://127.0.0.1:8429/metrics | grep pending_data_bytes` on the host shows its size in bytes.\n3. On the central host: is VictoriaMetrics up and is port 8428 reachable from the edge over the private address?\n   With [`ingest_auth`](../modules.md#authenticated-ingest) on the central host, `401` in\n   `docker compose logs vmagent` on the edge means its `AYE_METRICS_WRITE_TOKEN` is not\n   the central `AYE_METRICS_INGEST_TOKEN`; the samples wait in the queue until it is.\n   A host that `probes.links` pings is held back while none of its zone answers: then\n   [link-down](link-down.md) fires once for the zone instead. A `host-down` of such a host means\n   the host still answers ping, or another host of its zone does, so the link is up and the host\n   itself stopped reporting.\n4. While the host is down its other alerts are held back (value 0 in Grafana, see `docs/modules.md`, grafana). Once `host-down` resolves, look at what fires on the host in the next minutes: that is what was hidden.\n5. Fired right after a maintenance window of the host ended? The window holds the alert back\n   only while it is open; a host still down two minutes after its end is down.\n",
+      "text": "# Host down\n\nNo fresh node metrics from the host for three minutes: the machine is off or asleep, vmagent cannot reach storage, or node-exporter is down. A host of the manifest that has never reported fires it too: a new agent with a wrong token, a blocked port, or one that is not deployed yet.\n\nThe alert lasts as long as the host stays away and repeats every 4 hours; it resolves when the\nhost reports, or when the host leaves the manifest and the Grafana host is deployed. Only a host\nthat is not in the manifest (removed from it, or shipping here from another one) drops out by\nitself, a day after its last sample.\n\n## What to do\n\n1. Is the host reachable at all (ping, ssh)? A laptop that sleeps fires this by design. If the\n   host is expected to disappear (a workstation switched off at night, a machine on an\n   unreliable link), mark it `volatile: true` in the manifest: `host-down` then leaves it out\n   and [host-gone](host-gone.md) warns only after it has been away for a day, or the duration\n   given. If the outage is planned and recurs (an update night, a weekly backup run that takes\n   the box down), declare a `maintenance` window on the host instead of a silence in Grafana:\n   it lives in the manifest, so nobody forgets it ([manifest](../manifest.md#volatile-hosts-and-maintenance-windows)).\n2. On the host: `docker compose ps`; vmagent buffers to disk while storage is unreachable and replays when it is back. The buffer lasts until `queue_max` is full, then [metrics-shipping-dropped](metrics-shipping-dropped.md) follows; `curl -s http://127.0.0.1:8429/metrics | grep pending_data_bytes` on the host shows its size in bytes.\n3. On the central host: is VictoriaMetrics up and is port 8428 reachable from the edge over the private address?\n   With [`ingest_auth`](../modules.md#authenticated-ingest) on the central host, `401` in\n   `docker compose logs vmagent` on the edge means its `AYE_METRICS_WRITE_TOKEN` is not\n   its own token on the central host, `AYE_METRICS_INGEST_TOKEN_<HOST>` (`_EDGE` for `edge`); the\n   samples wait in the queue until it is. A token of another host is accepted, and the samples\n   then arrive under that host's name: `host-down` of this one goes on. A host that ships through\n   a `url` other than the central host's own address has a token only when the central host names\n   it in `ingest_hosts`, and sends it from the variable of its `token_env`. During the\n   [move from the shared token of 0.5](../modules.md#authenticated-ingest) every updated agent\n   gets `401` until the central host is deployed.\n   A host that `probes.links` pings is held back while none of its zone answers: then\n   [link-down](link-down.md) fires once for the zone instead. A `host-down` of such a host means\n   the host still answers ping, or another host of its zone does, so the link is up and the host\n   itself stopped reporting.\n4. While the host is down its other alerts are held back (value 0 in Grafana, see `docs/modules.md`, grafana). Once `host-down` resolves, look at what fires on the host in the next minutes: that is what was hidden.\n5. Fired right after a maintenance window of the host ended? The window holds the alert back\n   only while it is open; a host still down two minutes after its end is down.\n6. A new host that never reported: is it deployed at all, and after its token was set? There,\n   `docker compose logs vmagent` names the refused address or the `401`. If the machine is not\n   installed yet, mark it `volatile: true` until it is.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/host-down.md"
     },
     "host-drift": {
@@ -1489,12 +1592,12 @@
     },
     "hygiene-stale": {
       "name": "hygiene-stale",
-      "text": "# Docker prune has not succeeded for 2 days\n\n`ayeops_hygiene_last_success_timestamp_seconds` on this host is more than two days old: the\nnightly prune of the [hygiene](../modules.md#hygiene) module failed, or its container is not\nrunning. Unused images and build cache are piling up again.\n\nA runner that has never succeeded counts from its first start, so a new host stays quiet for two\ndays.\n\n## What to do\n\n1. `docker compose ps hygiene` and `docker compose logs --tail 50 hygiene`. Each run logs one\n   JSON line with `success`, `error`, the bytes per kind and the before and after numbers.\n2. `docker compose exec -e AYE_HYGIENE_ONCE=1 hygiene python -I /app/hygiene_runner.py` runs one\n   prune now and writes the textfile; the alert clears on the next scrape once it succeeds.\n3. An error such as `403` or `permission denied` on `/var/run/docker.sock` means the socket is\n   not reachable as root inside the container, for example a rootless docker with its socket\n   elsewhere.\n4. `ayeops_hygiene_last_run_timestamp_seconds` newer than the last success means it runs and\n   fails; older means the container is down or the textfile directory is not the one\n   node-exporter reads.\n",
+      "text": "# Docker prune has not succeeded for 2 days\n\n`ayeops_hygiene_last_success_timestamp_seconds` on this host is more than two days old: the\nnightly prune of the [hygiene](../modules.md#hygiene) module failed, or its container is not\nrunning. Unused images and build cache are piling up again.\n\nA runner that has never succeeded counts from its first start, so a new host stays quiet for two\ndays.\n\n## What to do\n\n1. `docker compose ps hygiene` and `docker compose logs --tail 50 hygiene`. Each run logs one\n   JSON line with `success`, `error`, the bytes per kind and the before and after numbers.\n2. `docker compose exec -e AYE_HYGIENE_ONCE=1 hygiene python -I /app/hygiene_runner.py` runs one\n   prune now and writes the textfile; the alert clears on the next scrape once it succeeds.\n3. An error such as `403` or `permission denied` on `/var/run/docker.sock` means the socket is\n   not reachable as root inside the container, for example a rootless docker with its socket\n   elsewhere.\n4. `ayeops_hygiene_volume_prune_refused 1`, or `volumes not pruned` in `error`: the module has\n   `volumes: true` on a Docker Engine older than 23, whose volume prune deletes named volumes\n   too. The rest was pruned. Upgrade the engine or set `volumes: false`.\n5. `ayeops_hygiene_last_run_timestamp_seconds` newer than the last success means it runs and\n   fails; older means the container is down or the textfile directory is not the one\n   node-exporter reads.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/hygiene-stale.md"
     },
     "image-update-available": {
       "name": "image-update-available",
-      "text": "# A floating image tag points to a newer image\n\nFor 12 hours at least one container on this host has run an image whose floating tag (`latest`,\na bare major such as `postgres:18`, or no tag at all) now points to a different digest in the\nregistry than the image the container was created from. Usually the publisher rebuilt the tag\nfor a security or patch release; the container keeps running the old one until it is pulled and\nrecreated. Pinned versions such as `grafana/grafana:13.2.7` never fire this: Renovate opens a pull\nrequest for them instead. See the [image-updates](../modules.md#image-updates) module.\n\n## What to do\n\n1. `AyeOps / Hosts` → Images, «Containers with a newer image», lists `container`, `image` and `tag`.\n   The same in PromQL: `ayeops_image_update_available{host=\"<host>\"} == 1`.\n2. Read the release notes of the image if it has any. For a database (`postgres:18`) a minor\n   rebuild is safe to roll; a new major never arrives under a major tag.\n3. Pull and recreate the container the way the stack is deployed: `docker compose pull <service>`\n   then `docker compose up -d <service>`, or the project's own deploy script.\n4. The agent reads the running containers every minute: once the container runs the image the tag\n   points to, its series turns 0 and the alert resolves after the next evaluation.\n5. To stop watching one container on purpose, label it `io.ayeops.image-updates=false`; to watch a\n   pinned one anyway, `io.ayeops.image-updates=true`.\n",
+      "text": "# A floating image tag points to a newer image\n\nFor 12 hours at least one container on this host has run an image whose floating tag (`latest`,\na bare major such as `postgres:18`, or no tag at all) now points to a different digest in the\nregistry than the image the container was created from. Usually the publisher rebuilt the tag\nfor a security or patch release; the container keeps running the old one until it is pulled and\nrecreated. Pinned versions such as `grafana/grafana:13.2.9` never fire this: Renovate opens a pull\nrequest for them instead. See the [image-updates](../modules.md#image-updates) module.\n\n## What to do\n\n1. `AyeOps / Hosts` → Images, «Containers with a newer image», lists `container`, `image` and `tag`.\n   The same in PromQL: `ayeops_image_update_available{host=\"<host>\"} == 1`.\n2. Read the release notes of the image if it has any. For a database (`postgres:18`) a minor\n   rebuild is safe to roll; a new major never arrives under a major tag.\n3. Pull and recreate the container the way the stack is deployed: `docker compose pull <service>`\n   then `docker compose up -d <service>`, or the project's own deploy script.\n4. The agent reads the running containers every minute: once the container runs the image the tag\n   points to, its series turns 0 and the alert resolves after the next evaluation.\n5. To stop watching one container on purpose, label it `io.ayeops.image-updates=false`; to watch a\n   pinned one anyway, `io.ayeops.image-updates=true`.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/image-update-available.md"
     },
     "image-updates-check-stale": {
@@ -1504,7 +1607,7 @@
     },
     "image-updates-scan-stale": {
       "name": "image-updates-scan-stale",
-      "text": "# Running containers not read for 15 minutes\n\n`ayeops_image_updates_last_scan_timestamp_seconds` on this host is more than 15 minutes old:\nimage-updates-agent of the [image-updates](../modules.md#image-updates) module has not listed the\nrunning containers through its docker socket proxy, so the image states on the dashboard are\nstale.\n\n## What to do\n\n1. `docker compose ps image-updates-agent image-updates-proxy` and\n   `docker compose logs --tail 30 image-updates-agent`. Every scan logs one JSON line, `scan` with\n   the counts or `scan-failed` with the error.\n2. `GET /containers/json: 403` means the proxy refused the call: check that its environment still\n   has `CONTAINERS=1` and `IMAGES=1`.\n3. A connection error to `image-updates-proxy:2375` means the proxy is down or the two containers\n   no longer share the `image-updates-docker` network.\n4. A proxy that starts but cannot answer usually cannot open `/var/run/docker.sock`: a rootless\n   docker keeps its socket elsewhere.\n5. No log line at all and a stale textfile: the agent container is down, or the textfile\n   directory is not the one node-exporter reads.\n",
+      "text": "# Running containers not read for 15 minutes\n\n`ayeops_image_updates_last_scan_timestamp_seconds` on this host is more than 15 minutes old:\nimage-updates-agent of the [image-updates](../modules.md#image-updates) module has not listed the\nrunning containers through its docker socket proxy, so the image states on the dashboard are\nstale.\n\n## What to do\n\n1. `docker compose ps image-updates-agent image-updates-proxy` and\n   `docker compose logs --tail 30 image-updates-agent`. Every scan logs one JSON line, `scan` with\n   the counts or `scan-failed` with the error.\n2. `GET /containers/json: 403` means the proxy refused the call: the agent and the proxy come\n   from different renders, so deploy the host again.\n3. `No such file or directory` or `Connection refused` means the proxy is down or the two\n   containers no longer share the `image-updates-socket` volume.\n4. `502` with `docker did not answer` means the proxy cannot open `/var/run/docker.sock`: a\n   rootless docker keeps its socket elsewhere.\n5. No log line at all and a stale textfile: the agent container is down, or the textfile\n   directory is not the one node-exporter reads.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/image-updates-scan-stale.md"
     },
     "incidents-failing": {
@@ -1539,7 +1642,7 @@
     },
     "logs-shipping-failing": {
       "name": "logs-shipping-failing",
-      "text": "# Alloy drops log lines\n\nAlloy on `host` gave up on log lines after its retries ran out: the lines of that interval are\nnot in Loki. Alloy keeps tailing; new lines arrive once Loki answers again.\n\n## What to do\n\n1. Is Loki up? `target-down` with `job=\"loki\"` fires at the same time when it is not; see\n   [target-down](target-down.md).\n2. From the host, `curl -s -o /dev/null -w '%{http_code}' http://<loki address>:3100/ready`\n   should print `200`. A timeout points at the private network or the `expose` of the Loki host.\n3. `docker compose logs --tail 100 alloy` on the host for the push errors: `429` means Loki rate\n   limits (see [logs-ingestion-errors](logs-ingestion-errors.md)), `5xx` means Loki itself fails.\n4. Disk of the Loki host full? See [disk-full](disk-full.md); Loki stops accepting writes.\n",
+      "text": "# Alloy drops log lines\n\nAlloy on `host` gave up on log lines after its retries ran out: the lines of that interval are\nnot in Loki. Alloy keeps tailing; new lines arrive once Loki answers again.\n\n## What to do\n\n1. Is Loki up? `target-down` with `job=\"loki\"` fires at the same time when it is not; see\n   [target-down](target-down.md).\n2. From the host, `curl -s -o /dev/null -w '%{http_code}' http://<loki address>:3100/ready`\n   should print `200`. A timeout points at the private network or the `expose` of the Loki host.\n3. `docker compose logs --tail 100 alloy` on the host for the push errors: `429` means Loki rate\n   limits (see [logs-ingestion-errors](logs-ingestion-errors.md)), `5xx` means Loki itself fails.\n   `401` means the log server has [`ingest_auth`](../modules.md#authenticated-logs) and the host's\n   `AYE_LOGS_WRITE_TOKEN` (or the `token_env` of a push URL) is missing or not the server's\n   `AYE_LOGS_INGEST_TOKEN`: copy it into the host's `.env` and deploy the host. Lines refused\n   meanwhile are lost.\n4. Disk of the Loki host full? See [disk-full](disk-full.md); Loki stops accepting writes.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/logs-shipping-failing.md"
     },
     "mcp-calls-flow": {
@@ -1564,7 +1667,7 @@
     },
     "metrics-shipping-backlog": {
       "name": "metrics-shipping-backlog",
-      "text": "# vmagent falls behind shipping metrics\n\nFor 15 minutes vmagent on `host` has held more unshipped data than it collects in 30 minutes,\nor more than half of the room its queue has: `queue_max` of the\n[metrics](../modules.md#metrics) module, or the free disk under the queue when that is less.\nNothing is lost yet. When the queue is full, vmagent drops its oldest blocks and\n[metrics-shipping-dropped](metrics-shipping-dropped.md) fires.\n\nEach target has its own queue, and the alert names it in the label `url`: `1:secret-url` is\n`remote_write` (or the local store of a server), `2:secret-url` the\n[`mirror`](../modules.md#two-targets). One target falling behind does not hold back the other.\n\nvmagent sends fresh samples ahead of the backlog, so the host keeps reporting while the queue\ndrains and this alert sees the queue grow. While storage is out of reach entirely, nothing\narrives from the host: [host-down](host-down.md) fires and holds this alert back until the host\nreports again.\n\n## What to do\n\n1. How fast does the queue grow and how much room is left? In Grafana Explore:\n   `sum by (host, url) (vmagent_remotewrite_pending_data_bytes{host=\"<host>\"})` and\n   `sum by (host, name) (vm_persistentqueue_free_disk_space_bytes{host=\"<host>\"})` (`name` is\n   the `url` of the queue). The room divided by the growth per second,\n   `deriv(vmagent_remotewrite_pending_data_bytes{host=\"<host>\", url=\"<url>\"}[30m])`, is the time\n   left before data loss. The health dashboard draws the queue of every host and target in\n   \"Metrics waiting to be shipped\".\n2. On the host: `docker compose logs --tail 100 vmagent`. Timeouts or `connection refused`\n   point at the network or the store of that target; `429` or `5xx` answers mean the store\n   cannot keep up; `401` means the store runs\n   [`ingest_auth`](../modules.md#authenticated-ingest) and the host's\n   `AYE_METRICS_WRITE_TOKEN` (`AYE_METRICS_MIRROR_TOKEN`, or the `token_env`, `password_env` of a URL) is missing\n   or not the store's current token: copy `AYE_METRICS_INGEST_TOKEN` of the server into the\n   host's `.env` and deploy the host.\n3. From the host, `curl -s http://<central address>:8428/health` should print `OK`. On the\n   central host: is VictoriaMetrics up (and `vmauth`, with `ingest_auth`), is its disk full\n   ([disk-full](disk-full.md))?\n4. A queue that shrinks after an outage needs nothing; the alert resolves once the backlog is\n   under 30 minutes of traffic. A link that never catches up needs less traffic (a longer\n   `scrape_interval`, fewer scrape targets) or a faster link; a larger `queue_max` only buys time.\n",
+      "text": "# vmagent falls behind shipping metrics\n\nFor 15 minutes vmagent on `host` has held more unshipped data than it collects in 30 minutes,\nor more than half of the room its queue has: `queue_max` of the\n[metrics](../modules.md#metrics) module, or the free disk under the queue when that is less.\nNothing is lost yet. When the queue is full, vmagent drops its oldest blocks and\n[metrics-shipping-dropped](metrics-shipping-dropped.md) fires.\n\nEach target has its own queue, and the alert names it in the label `url`: `1:secret-url` is\n`remote_write` (or the local store of a server), `2:secret-url` the\n[`mirror`](../modules.md#two-targets). One target falling behind does not hold back the other.\n\nvmagent sends fresh samples ahead of the backlog, so the host keeps reporting while the queue\ndrains and this alert sees the queue grow. While storage is out of reach entirely, nothing\narrives from the host: [host-down](host-down.md) fires and holds this alert back until the host\nreports again.\n\n## What to do\n\n1. How fast does the queue grow and how much room is left? In Grafana Explore:\n   `sum by (host, url) (vmagent_remotewrite_pending_data_bytes{host=\"<host>\"})` and\n   `sum by (host, name) (vm_persistentqueue_free_disk_space_bytes{host=\"<host>\"})` (`name` is\n   the `url` of the queue). The room divided by the growth per second,\n   `deriv(vmagent_remotewrite_pending_data_bytes{host=\"<host>\", url=\"<url>\"}[30m])`, is the time\n   left before data loss. The health dashboard draws the queue of every host and target in\n   \"Metrics waiting to be shipped\".\n2. On the host: `docker compose logs --tail 100 vmagent`. Timeouts or `connection refused`\n   point at the network or the store of that target; `429` or `5xx` answers mean the store\n   cannot keep up; `401` means the store runs\n   [`ingest_auth`](../modules.md#authenticated-ingest) and the host's\n   `AYE_METRICS_WRITE_TOKEN` (`AYE_METRICS_MIRROR_TOKEN`, or the `token_env`, `password_env` of a URL) is missing\n   or not the store's current token: copy the host's own token on the server,\n   `AYE_METRICS_INGEST_TOKEN_<HOST>`, into the host's `.env` and deploy the host. A host that\n   ships through a `url` other than the server's own address has that token only when the server\n   names it in `ingest_hosts`.\n3. From the host, `curl -s http://<central address>:8428/health` should print `OK`. On the\n   central host: is VictoriaMetrics up (and `vmauth`, with `ingest_auth`), is its disk full\n   ([disk-full](disk-full.md))?\n4. A queue that shrinks after an outage needs nothing; the alert resolves once the backlog is\n   under 30 minutes of traffic. A link that never catches up needs less traffic (a longer\n   `scrape_interval`, up to `2m`, fewer scrape targets) or a faster link; a larger `queue_max`\n   only buys time.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-shipping-backlog.md"
     },
     "metrics-shipping-dropped": {
@@ -1579,7 +1682,7 @@
     },
     "metrics-store-forecast": {
       "name": "metrics-store-forecast",
-      "text": "# Metrics store outgrows its room before samples age out\n\nFor 6 hours the VictoriaMetrics store on `host` has been heading for a size it has no room for.\nAt its current ingest rate, the samples of the last day, it reaches its peak when it holds\n`retention` plus 31 days of samples: VictoriaMetrics deletes a monthly partition only on the\nfirst day of the next month. The alert compares that peak, bytes per stored sample times\ningested samples, with the `budget.disk` of the\n[metrics](../modules.md#store-budget-and-drop-list) module, or, without one, with the store's\nsize plus the free room on its disk (`vm_free_disk_space_bytes` minus\n`vm_free_disk_space_limit_bytes`).\n\nNothing is lost yet; the forecast looks weeks ahead. When the disk does run out, VictoriaMetrics\nswitches to read-only and every host's vmagent queues until [metrics-shipping-dropped](metrics-shipping-dropped.md)\nfires. Early in a store's life the estimate is a little high: the index of the first day weighs\nmore per sample than it will later.\n\n## What to do\n\n1. On the health dashboard, the panel \"Store size and its room\" draws the size, the budget, the\n   room on disk and the peak at full retention. How far apart are the peak and the room, and\n   since when did the ingest rate grow? \"New series per hour\" and \"Active series\" tell a new\n   high-cardinality exporter from more hosts.\n2. Lower the ingest: drop what nobody reads with `drop` of the metrics module\n   ([metrics-store-budget](metrics-store-budget.md#what-to-do) shows how to find it), scrape\n   less often (`scrape_interval`), or remove scrape targets.\n3. Or make room: a shorter `retention`, more disk under the store's volume, or a larger\n   `budget.disk` when the disk has it. A shorter `retention` frees space as VictoriaMetrics\n   deletes what falls outside it: parts during background merges, whole monthly partitions on\n   the first day of the next month.\n4. The alert resolves once the peak fits again; with a shorter `retention` the new value is in\n   `ayeops_metrics_store_info` after the deploy.\n",
+      "text": "# Metrics store outgrows its room before samples age out\n\nFor 6 hours the VictoriaMetrics store on `host` has been heading for a size it has no room for.\nAt its current ingest rate, the samples of the last day, it reaches its peak when it holds\n`retention` plus 31 days of samples: VictoriaMetrics deletes a monthly partition only on the\nfirst day of the next month. The alert compares that peak, bytes per stored sample times\ningested samples, with the `budget.disk` of the\n[metrics](../modules.md#store-budget-and-drop-list) module, or, without one, with the store's\nsize plus the free room on its disk (`vm_free_disk_space_bytes` minus\n`vm_free_disk_space_limit_bytes`).\n\nNothing is lost yet; the forecast looks weeks ahead. When the disk does run out, VictoriaMetrics\nswitches to read-only and every host's vmagent queues until [metrics-shipping-dropped](metrics-shipping-dropped.md)\nfires. Early in a store's life the estimate is a little high: the index of the first day weighs\nmore per sample than it will later.\n\n## What to do\n\n1. On the health dashboard, the panel \"Store size and its room\" draws the size, the budget, the\n   room on disk and the peak at full retention. How far apart are the peak and the room, and\n   since when did the ingest rate grow? \"New series per hour\" and \"Active series\" tell a new\n   high-cardinality exporter from more hosts.\n2. Lower the ingest: drop what nobody reads with `drop` of the metrics module\n   ([metrics-store-budget](metrics-store-budget.md#what-to-do) shows how to find it), scrape\n   less often (`scrape_interval`, up to `2m`), or remove scrape targets.\n3. Or make room: a shorter `retention`, more disk under the store's volume, or a larger\n   `budget.disk` when the disk has it. A shorter `retention` frees space as VictoriaMetrics\n   deletes what falls outside it: parts during background merges, whole monthly partitions on\n   the first day of the next month.\n4. The alert resolves once the peak fits again; with a shorter `retention` the new value is in\n   `ayeops_metrics_store_info` after the deploy.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/metrics-store-forecast.md"
     },
     "mutation-score-dropped": {
@@ -1619,7 +1722,7 @@
     },
     "offsite-restore-test": {
       "name": "offsite-restore-test",
-      "text": "# Off-site restore test failing\n\nThe last restore test of the off-site copy failed, or none has passed for 8 days. A copy that\ncannot be read back is no copy. Setup and commands: [offsite](offsite.md).\n\n## What to do\n\n1. `docker compose logs offsite | grep 'restore test'` names the broken link:\n   - `restored sha256 ... differs from the recorded ...`: restic returned other bytes than it\n     stored. Run `docker compose exec offsite /opt/restic/restic check --read-data` (it reads\n     every pack, so it downloads the whole repository) and look for damaged packs; check the\n     disk of the objectstore host (`smart`, `dmesg`).\n   - `does not start with the pg_dump custom-format header PGDMP`: the copied file is not a\n     custom-format dump. Check `source`; a plain SQL dump or a gzip archive needs\n     `verify: none`.\n   - `the snapshot has no sha256= tag`: the snapshot was made by hand or by another tool; the\n     next scheduled copy carries the tag.\n   - `restic dump failed` or `restic check failed`: the text after the code is restic's own. A\n     lock left by a killed run clears with `restic unlock`; a network error points to\n     [objectstore-down](objectstore-down.md).\n   - `no snapshot to restore`: see [offsite-stale](offsite-stale.md).\n2. After a fix, force a test: `docker compose exec offsite rm /state/state.json`; the next pass\n   copies and tests again.\n3. If the test keeps failing, do the [restore drill](offsite.md#restore-drill) by hand: it\n   shows whether the copies are readable from outside the agent.\n\nThe alert clears when a restore test passes.\n",
+      "text": "# Off-site restore test failing\n\nThe last restore test of the off-site copy failed, or none has passed for 8 days. A copy that\ncannot be read back is no copy. Setup and commands: [offsite](offsite.md).\n\n## What to do\n\n1. `docker compose logs offsite | grep 'restore test'` names the file and the broken link:\n   - `restored sha256 ... differs from the recorded ...`: restic returned other bytes than it\n     stored. Run `docker compose exec offsite /opt/restic/restic check --read-data` (it reads\n     every pack, so it downloads the whole repository) and look for damaged packs; check the\n     disk of the objectstore host (`smart`, `dmesg`).\n   - `does not start with the pg_dump custom-format header PGDMP`: the copied file is not a\n     custom-format dump. Check `source`; a plain SQL dump or a gzip archive needs\n     `verify: none`, on its own entry when the host copies several dumps\n     ([sources](../modules.md#sources)).\n   - `the snapshot has no sha256= tag`: the snapshot was made by hand or by another tool; the\n     next scheduled copy carries the tag.\n   - `restic dump failed` or `restic check failed`: the text after the code is restic's own. A\n     lock left by a killed run clears with `restic unlock`; a network error points to\n     [objectstore-down](objectstore-down.md).\n   - `no snapshot to restore`: see [offsite-stale](offsite-stale.md).\n2. After a fix, force a test: `docker compose exec offsite rm /state/state.json`; the next pass\n   copies and tests again.\n3. If the test keeps failing, do the [restore drill](offsite.md#restore-drill) by hand: it\n   shows whether the copies are readable from outside the agent.\n\nThe alert clears when a restore test passes.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/offsite-restore-test.md"
     },
     "offsite-retention": {
@@ -1629,13 +1732,23 @@
     },
     "offsite-stale": {
       "name": "offsite-stale",
-      "text": "# Off-site copy stale\n\nNo successful off-site copy for 26 hours, or for the shorter `rpo` of a service whose\n[`data`](../manifest.md#data) copies its dump off-site (`ayeops_offsite_max_age_seconds` holds\nthe threshold), or no `ayeops_offsite_last_success_timestamp_seconds` reaches the metrics store\nat all. The local dumps may be fine; what is missing is the copy in\nanother place. Setup and commands: [offsite](offsite.md).\n\n## What to do\n\n1. `docker compose ps offsite offsite-restic` on the host with the dumps: both up?\n2. `docker compose logs --tail 50 offsite`. The agent names the cause of every failed run:\n   - `the repository does not exist yet: run restic init`: the first run was skipped, see\n     [first run](offsite.md#first-run), step 4.\n   - `wrong AYE_OFFSITE_RESTIC_PASSWORD`: the `.env` does not hold the password the repository\n     was created with. Take it from the password manager; never `restic init` a second time\n     over a repository that has data.\n   - `restic snapshots failed (1): ... connection refused` or a timeout: the objectstore or the\n     private network is down, see [objectstore-down](objectstore-down.md). From the agent host,\n     `curl -s -o /dev/null -w '%{http_code}' http://<objectstore address>:3900/` must answer.\n   - `no settled file matches <source>`: the local dump did not run, or wrote elsewhere. Check\n     the host's own backup job first.\n   - `restic backup failed` with `Quota exceeded` or `403`: the bucket is full, see\n     [objectstore-quota](objectstore-quota.md).\n   - `changed while it was backed up`: the dump was still being written; raise\n     `settle_minutes` or move `schedule` later.\n3. No log line for a day: the agent sleeps between slots and runs one pass a minute.\n   `cat <textfile dir>/ayeops_offsite.prom` shows `last_attempt_timestamp_seconds`; a fresh file\n   with a stale metric in Grafana means node-exporter does not read that directory\n   (`textfile_dir` of the node module).\n4. To retry now instead of after `retry_minutes`:\n   `docker compose exec offsite rm /state/state.json`; the next pass, within a minute, copies.\n\nThe alert clears once a copy succeeds and node-exporter has scraped the textfile.\n",
+      "text": "# Off-site copy stale\n\nFor 26 hours no run of the agent has left every dump due in the off-site repository. The time is\nshorter when a service whose [`data`](../manifest.md#data) copies its dump off-site has a short\n`rpo` (`ayeops_offsite_max_age_seconds` holds the threshold). Or no `ayeops_offsite_last_success_timestamp_seconds` reaches the metrics store\nat all. The local dumps may be fine; what is missing is the copy in\nanother place. Setup and commands: [offsite](offsite.md).\n\n## What to do\n\n1. `docker compose ps offsite offsite-restic` on the host with the dumps: both up?\n2. `docker compose logs --tail 50 offsite`. The agent names the cause of every failed run:\n   - `the repository does not exist yet: run restic init`: the first run was skipped, see\n     [first run](offsite.md#first-run), step 4.\n   - `wrong AYE_OFFSITE_RESTIC_PASSWORD`: the `.env` does not hold the password the repository\n     was created with. Take it from the password manager; never `restic init` a second time\n     over a repository that has data.\n   - `restic snapshots failed (1): ... connection refused` or a timeout: the objectstore or the\n     private network is down, see [objectstore-down](objectstore-down.md). From the agent host,\n     `curl -s -o /dev/null -w '%{http_code}' http://<objectstore address>:3900/` must answer.\n   - `no settled file matches <source>`: the local dump did not run, wrote elsewhere or wrote a\n     directory, or every match was skipped (the line before says why). Check the host's own backup\n     job first.\n   - `skipped <file>: <n> bytes, less than <n>`: the newest dump is empty or smaller than the job's\n     `min_bytes`, the file of a failed run; the agent took the newest good one instead. Repair the\n     job ([backup-failed](backup-failed.md)) and run it again.\n   - `skipped <file>: it does not start with the pg_dump custom-format header PGDMP`: the dump is\n     broken, or it is no `pg_dump --format=custom` file at all (a `.sql.gz`, a tar). For those set\n     `verify: none` on the source and deploy.\n   - `no dump newer than <time> matches <source>, the newest settled one is ...`: tonight's dump\n     is missing, late or still being written, and the one named is already off-site or older than\n     its schedule allows. Check the job of that dump ([backup-failed](backup-failed.md),\n     [backup-missing](backup-missing.md)); the agent looks again every `retry_minutes` and the\n     other dumps are copied meanwhile. When the dump finishes after the slot every night, move\n     `schedule` later. A dump that is made less than daily needs its job, with its schedule, in\n     `backups` and as a key of `source` ([sources](../modules.md#sources)).\n   - `restic backup failed` with `Quota exceeded` or `403`: the bucket is full, see\n     [objectstore-quota](objectstore-quota.md).\n   - `changed while it was backed up`: the dump was still being written; raise\n     `settle_minutes` or move `schedule` later.\n3. No log line for a day: the agent sleeps between slots and runs one pass a minute.\n   `cat <textfile dir>/ayeops_offsite.prom` shows `last_attempt_timestamp_seconds`; a fresh file\n   with a stale metric in Grafana means node-exporter does not read that directory\n   (`textfile_dir` of the node module).\n4. To retry now instead of after `retry_minutes`:\n   `docker compose exec offsite rm /state/state.json`; the next pass, within a minute, copies.\n5. How old is what a restore would bring back? `ayeops_offsite_file_timestamp_seconds` in the\n   same file is the modification time of the copied dump of every job.\n\nThe alert clears once every dump due is copied and node-exporter has scraped the textfile.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/offsite-stale.md"
     },
     "oncall-failing": {
       "name": "oncall-failing",
-      "text": "# On-call bridge fails to deliver\n\nMore than two failures of one kind in 15 minutes, by `op`:\n\n| `op` | What failed | Look at |\n|---|---|---|\n| `relay` | Grafana's alert could not be handed to GoAlert | `docker compose ps goalert` and `docker compose logs --tail 50 goalert`; a `503` means the setup has not got through yet, see `setup` |\n| `setup` | the bridge could not write the manifest into GoAlert | `docker compose logs oncall-bridge \\| grep oncall-setup`: the `error` names what GoAlert refused; a login failure means `AYE_ONCALL_ADMIN_PASSWORD` changed after the admin was created, change it back or reset it in GoAlert |\n| `telegram` | a message or the button removal failed | the bridge's log; Telegram answers `429` when rate limited, and that passes on its own |\n| `goalert` | an acknowledge press was refused | the acknowledge API key may be gone: `docker compose restart oncall-bridge` mints a new one |\n| `poll` | Telegram polling failed | [oncall-telegram-silent](oncall-telegram-silent.md) |\n| `acks` | GoAlert refused or did not answer the read of its alert log for the incident journal | `docker compose ps goalert`; if GoAlert answers but refuses the query, the alert log key is gone or no longer matches its query: `docker compose restart oncall-bridge` mints a new one. Paging is not affected, only `acknowledged` in the [incident journal](../modules.md#incidents) |\n\nCritical alerts still reach the ops channel through Grafana's second route while this lasts.\nAfter a fix, send a test from GoAlert (your profile, the contact method `Telegram oncall bridge`,\nSend test): the bridge answers in Telegram.\n",
+      "text": "# On-call bridge fails to deliver\n\nMore than two failures of one kind in 15 minutes, by `op`:\n\n| `op` | What failed | Look at |\n|---|---|---|\n| `relay` | Grafana's alert could not be handed to GoAlert | `docker compose ps goalert` and `docker compose logs --tail 50 goalert`; a `503` means the setup has not got through yet, see `setup` |\n| `setup` | the bridge could not write the manifest into GoAlert | `docker compose logs oncall-bridge \\| grep oncall-setup`: the `error` names what GoAlert refused; a login failure means `AYE_ONCALL_ADMIN_PASSWORD` changed after the admin was created, change it back or reset it in GoAlert |\n| `telegram` | a message or the button removal failed | the bridge's log; Telegram answers `429` when rate limited, and that passes on its own |\n| `goalert` | an acknowledge press was refused | the acknowledge API key may be gone: `docker compose restart oncall-bridge` mints a new one |\n| `poll` | Telegram polling failed | [oncall-telegram-silent](oncall-telegram-silent.md) |\n| `acks` | GoAlert refused or did not answer the read of its alert log for the incident journal | `docker compose ps goalert`; if GoAlert answers but refuses the query, the alert log key is gone or no longer matches its query: `docker compose restart oncall-bridge` mints a new one; if alerts of a bundle are still open, read the `bundle` rows below before the restart. Paging is not affected, only `acknowledged` in the [incident journal](../modules.md#incidents) |\n| `state` | the bridge could not write its state (`alerts.json`) | the disk of the host: `df -h` and `df -i`. The bridge goes on from memory and writes again on its own; a restart before that forgets the open alerts it could not write |\n| `tick` | a run of the repeat loop failed | `docker compose logs oncall-bridge \\| grep oncall-tick-failed`, then [oncall-repeats-stalled](oncall-repeats-stalled.md) |\n| `bundle`, and one message with a number and a link | GoAlert announced several alerts at once and the bridge could not read them | open GoAlert and acknowledge there; `docker compose ps goalert`, then `docker compose restart oncall-bridge`, which switches bundles off again and renews the alert log key. If other alerts repeat at the same time, read the next row before the restart |\n| `bundle`, and alerts with their own messages go on repeating | the bridge sent every alert of a bundle, but cannot read whether they were acknowledged or closed since | `docker compose ps goalert`. Once GoAlert answers, the bridge reads within 15 seconds what was acknowledged there and stops the repeats: no restart is needed. If GoAlert runs and the reads still fail, the alert log key is gone: press Acknowledge in Telegram under each of these alerts first, then `docker compose restart oncall-bridge` for a new key. A restarted bridge no longer asks about these alerts: only the button stops their repeats, and an [incident topic](../modules.md#oncall) of theirs that is still open stays open, so close it in Telegram by hand |\n| `unknown` | GoAlert sent a kind of message the bridge does not know, and nothing was sent on | the GoAlert image was moved off the version the module pins, or something else posts to the bridge's webhook address |\n\nCritical alerts still reach the ops channel through Grafana's second route while this lasts.\nAfter a fix, send a test from GoAlert (your profile, the contact method `Telegram oncall bridge`,\nSend test): the bridge answers in Telegram.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/oncall-failing.md"
+    },
+    "oncall-method-disabled": {
+      "name": "oncall-method-disabled",
+      "text": "# On-call contact method is disabled in GoAlert\n\nGoAlert creates every contact method disabled and enables it once its code is entered. A\nnotification for a disabled method is dropped with `contact method disabled`, so the method in\nthe alert's `method` label notifies nobody. The bridge reads the state every 5 minutes.\n\n## What to do\n\n| `method` | Do |\n|---|---|\n| `Telegram oncall bridge` | nothing pages in Telegram. The bridge verifies this one itself at start: `docker compose restart oncall-bridge`, then `docker compose logs oncall-bridge \\| grep oncall-setup` |\n| `Email` | open GoAlert, your profile, the method `Email`, and enter the code GoAlert mailed; send a new code from there when it is gone. No email wanted: `email: false` |\n| `Voice Twilio` | open GoAlert, your profile, the method `Voice Twilio`, let it call the phone and enter the code you hear. No call, or a call with an error instead of a code: see below |\n\nTwilio fetches what a call says from GoAlert at the address of `oncall.url`, paths\n`/api/v2/twilio/call` and `/api/v2/twilio/call/status`. From a machine outside your networks:\n\n```sh\ncurl -s -o /dev/null -w '%{http_code}\\n' -X POST https://oncall.ops.acme.example/api/v2/twilio/call\n```\n\n- `400` is right: GoAlert answered and refused a request without Twilio's signature.\n- A redirect to the sign-in means the request did not take the callback router: is `twilio: true`\n  deployed to the host of the ingress route?\n- No answer means the address or its firewall is closed to the internet, and Twilio cannot\n  reach it either.\n\nA `400` and still no code: Twilio's debugger names the error; a wrong\n`AYE_ONCALL_TWILIO_AUTH_TOKEN` makes GoAlert refuse Twilio's own requests.\n\nThe alert clears within 5 minutes after the method is verified.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/oncall-method-disabled.md"
+    },
+    "oncall-repeats-stalled": {
+      "name": "oncall-repeats-stalled",
+      "text": "# On-call bridge has not repeated alerts for 5 minutes\n\nThe bridge runs its repeat loop every 15 seconds: it repeats an unacknowledged alert, sends\nagain a first message that failed, and starts ringing when quiet hours end. The loop has not\nfinished for 5 minutes. New alerts still get their first message, but nothing repeats it, so a\nnight alert may stay silent in the morning. `/health` of the bridge answers `503` meanwhile and\nDocker shows the container as unhealthy.\n\n## What to do\n\n1. Look at the open alerts in GoAlert now and acknowledge them there: their repeats are not\n   coming.\n2. `docker compose logs --tail 50 oncall-bridge` on the host. An `oncall-tick-failed` line names\n   the error of each failed run (`ayeops_oncall_failures_total{op=\"tick\"}` counts them).\n3. No such line means the loop is stuck, most often in calls to Telegram that all time out:\n   check `ayeops_oncall_failures_total{op=\"telegram\"}` and\n   [oncall-telegram-silent](oncall-telegram-silent.md).\n4. `docker compose restart oncall-bridge` starts a new loop; open alerts are read back from the\n   `oncall-state` volume. The alert clears once\n   `ayeops_oncall_last_tick_timestamp_seconds` moves again.\n5. If an alert that GoAlert announced in a bundle, several at once, was open, press Acknowledge\n   under it in Telegram after the restart, also when you acknowledged it in GoAlert: a restarted\n   bridge no longer asks GoAlert about it and repeats it again until the button is pressed. Its\n   [incident topic](../modules.md#oncall) stays open, so close it in Telegram by hand, see the\n   `bundle` rows of [oncall-failing](oncall-failing.md).\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/oncall-repeats-stalled.md"
     },
     "oncall-telegram-silent": {
       "name": "oncall-telegram-silent",
@@ -1649,8 +1762,13 @@
     },
     "probe-failing": {
       "name": "probe-failing",
-      "text": "# Probe failing\n\nThe URL did not answer with a 2xx status for 5 minutes, as seen from the probing host.\n\n## What to do\n\n1. Open the URL yourself, from another network if possible.\n2. `probe_http_status_code` and `probe_failed_due_to_regex` on the probes dashboard narrow it down.\n3. DNS or TLS failures show up as `probe_dns_lookup_time_seconds` or a missing `probe_ssl_earliest_cert_expiry`.\n",
+      "text": "# Probe failing\n\nThe URL did not answer its probe for 5 minutes, as seen from the probing host. A URL needs a 2xx\nstatus after its redirects. A URL below an ingress domain is asked without following redirects,\nso its first answer counts: 200, 204, a redirect such as the one to the sign-in, or 401. A\nservice behind a redirect of Traefik, such as the sign-in, has an alert of its own,\n[`route-backend-down`](route-backend-down.md).\n\n## What to do\n\n1. Open the URL yourself, from another network if possible.\n2. `probe_http_status_code` and `probe_failed_due_to_regex` on the probes dashboard narrow it down.\n3. DNS or TLS failures show up as `probe_dns_lookup_time_seconds` or a missing `probe_ssl_earliest_cert_expiry`.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/probe-failing.md"
+    },
+    "rdap-exporter-stale": {
+      "name": "rdap-exporter-stale",
+      "text": "# RDAP exporter stopped polling\n\n`rdap-exporter` has not finished a poll for longer than `ayeops_rdap_poll_max_age_seconds`:\nthree poll intervals and ten minutes, 18 hours with the default interval. It still answers\nscrapes, so `ayeops_domain_rdap_success` and the expiry dates keep their last values, and a\nrenewed or lost domain goes unnoticed. Its `/health` answers 503 in this state and Docker marks\nthe container unhealthy. A failing API alone does not fire this alert: a poll whose requests\nfail still finishes and sets `ayeops_domain_rdap_success` to 0.\n\n## What to do\n\n1. `docker compose logs --tail 50 rdap-exporter`: a `poll_crashed` line names the error that\n   stopped a poll; the next interval tries again. A finished poll logs nothing.\n2. No line at all: the poll hangs on requests that time out one after another. Check outbound\n   HTTPS and DNS from the host, a proxy and the firewall.\n3. `docker compose restart rdap-exporter` starts a new poll at once. The age counts from that\n   start, so the alert resolves; it comes back if no poll finishes.\n4. If it comes back, report the crash line as a bug of the [probes](../modules.md#probes)\n   module.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/rdap-exporter-stale.md"
     },
     "reboot-pending": {
       "name": "reboot-pending",
@@ -1666,6 +1784,11 @@
       "name": "reconciler-stale",
       "text": "# Reconciler stopped checking\n\n`ayeops_reconciler_last_run_timestamp_seconds` on this host is more than 5 minutes old: the\n[reconciler](../modules.md#reconciler) has not finished a pass over the declared containers. A\ncontainer that goes down now stays down until a person or Docker's own restart policy brings it\nback.\n\n## What to do\n\n1. `docker compose ps reconciler` and `docker compose logs --tail 50 reconciler` in the rendered\n   project of the host. A pass that could not read Docker logs one line with\n   `\"event\": \"error\"` and the reason.\n2. `docker compose exec -e AYE_RECONCILER_ONCE=1 reconciler python -I /app/reconciler.py` runs\n   one pass now and writes the textfile; the alert clears on the next scrape once it succeeds.\n3. `permission denied` or `connection refused` on `/var/run/docker.sock`: the socket is not\n   reachable as root inside the container, for example a rootless docker with its socket\n   elsewhere.\n4. The container runs and logs no error, but the metric stays old: the textfile directory is not\n   the one node-exporter reads, or node-exporter is down (`target-down`, `host-down`).\n5. A pass that hangs: an attempt waits at most `timeout` (2 minutes) for its containers and each\n   Docker call at most 30 seconds, so a pass much longer than that points at a daemon that does\n   not answer; `docker info` on the host tells.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/reconciler-stale.md"
+    },
+    "route-backend-down": {
+      "name": "route-backend-down",
+      "text": "# Service of an ingress route down\n\nThe service behind an ingress route has accepted no TCP connection for 5 minutes. The probe of\nthe route's URL stops at a redirect Traefik answers without asking the service, to the sign-in or\nfrom the root of VictoriaMetrics to `/vmui/`, so `probe-failing` stays quiet: only people who\nfollow the redirect, signed in where there is a sign-in, see the error, usually a 502.\n\nThe label `route` is the name of the route, `instance` the `<service>:<port>` it leads to, asked\nby blackbox-exporter over the compose network of the host.\n\n## What to do\n\n1. `docker compose ps <service>` in the project of the host: stopped, restarting or unhealthy?\n2. `docker compose logs --tail 100 <service>` says why; `container-restarting`\n   often fires with this alert.\n3. If the service runs, check that it listens on the port the route names in\n   `modules.ingress.routes`, on every address and not only on `127.0.0.1`.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/route-backend-down.md"
     },
     "sentinel-digest-overdue": {
       "name": "sentinel-digest-overdue",
@@ -1697,6 +1820,11 @@
       "text": "# Bad sectors or media errors growing\n\nWithin the last day the drive reallocated sectors, found new pending or offline-uncorrectable\nsectors (SATA), or logged media errors (NVMe). A single event can be benign; a growing count is\nthe classic early sign of a dying drive.\n\n## What to do\n\n1. `sudo smartctl -a /dev/<device>`: note `Reallocated_Sector_Ct`, `Current_Pending_Sector`,\n   `Offline_Uncorrectable` or `Media and Data Integrity Errors`, and compare with the day before.\n2. Verify the backups of the drive.\n3. Run a long self-test while the drive is idle: `sudo smartctl -t long /dev/<device>`.\n4. If the count keeps growing over the next days, plan a replacement.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/smart-sectors-growing.md"
     },
+    "status-notices-failing": {
+      "name": "status-notices-failing",
+      "text": "# Status page cannot send Telegram notices\n\nThe status page Worker sends the [notices](../status.md#notices) of an outage to a Telegram chat\nfrom outside the fleet. It asks Telegram for that chat once an hour, and it records the answer to\nevery notice. For 15 minutes the chat has been refused, or no check has got through for 3 hours. A\nrefused notice counts until a message gets through, also when the outage it was about is over and\nthe hourly check passes: that check does not prove the right to write. Until this is fixed, an\noutage that takes Grafana down too is announced to nobody.\n\n## What to do\n\n1. Read the reason: `docker compose logs status-reporter | grep '\"notices\"'` prints the `state`\n   and Telegram's `error`. `GET https://<status hostname>/api/admin/notices`, behind Cloudflare\n   Access, answers the same with the time of the check.\n2. Go by the state and the error:\n\n| State and error | Meaning | Fix |\n|---|---|---|\n| `refused`, `400 Bad Request: chat not found` | the chat id is wrong, or the bot was never added to the chat | add the bot to the chat, or correct `status_page.notify.telegram_chat_id` and run `aye status deploy` |\n| `refused`, `403 Forbidden: ...` | the bot was removed or blocked, or may not write there | add the bot again and let it send messages |\n| `refused`, `400 ... upgraded to a supergroup chat` | the group has a new id | usually nothing: the Worker follows the new id by itself. Put the new id into the manifest and run `aye status deploy` |\n| `refused`, `401 Unauthorized` or `404 Not Found` | the bot token was revoked or is wrong | put the new `TELEGRAM_BOT_TOKEN` into Infisical and run `aye status deploy` |\n| `unchecked` | no check has got through for 3 hours, or none ever has: Telegram does not answer the Worker, or the Worker has no `TELEGRAM_BOT_TOKEN` | run `aye status deploy`, which sets the secret; then the Worker's logs (`npx wrangler@4.148.0 tail`) |\n\n3. Prove the fix with a real message: `aye status deploy --test-notice` sends one to the chat.\n   When Telegram accepts it, the command clears the refusal the Worker holds, the Worker checks the\n   chat on its next minute and the alert resolves with the push after that. After a refused notice\n   nothing else clears it but the next notice that arrives or a new chat in the manifest.\n",
+      "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/status-notices-failing.md"
+    },
     "status-push-failing": {
       "name": "status-push-failing",
       "text": "# Status page reporter cannot push\n\nThe [status reporter](../modules.md#status) has not had a push accepted by the status page\nWorker for 5 minutes. The Worker shows every component that waits for pushes as **no data**\nafter the same 5 minutes, so the public page has lost the stack's view of them. The alert also\nfires when the reporter stopped exporting its metrics at all (no data counts as firing).\n\n## What to do\n\n1. `docker compose logs --tail 20 status-reporter`: each failed round logs one `push_failed`\n   line with `reason`, the HTTP `status` and the Worker's answer in `detail`.\n2. Go by the reason and status:\n\n| `reason` / `status` | Meaning | Fix |\n|---|---|---|\n| `refused` / `401` `signature does not verify` | `AYE_STATUS_PUSH_SECRET` differs from the tenant secret in D1, or the tenant has none | set the same value on both sides: `aye status deploy` for D1 ([status.md](../status.md#deploy)), the host's `.env` for the reporter, then `docker compose up -d status-reporter` |\n| `refused` / `401` `ts is more than 300 s away` | the host clock is off by more than 5 minutes | `timedatectl status`; enable NTP (`timedatectl set-ntp true`) |\n| `refused` / `422` `unknown components` | the manifest has a component the D1 seed does not | run `aye status deploy`, which seeds the components D1 is missing ([status.md](../status.md#deploy)) |\n| `refused` / `400` `tenant does not match the hostname` | `status_page.hostname` routes to another tenant | fix the hostname in the manifest or the `tenants` row |\n| `refused` / `404` | the hostname does not route to the Worker | the routes `aye status deploy` prints and the custom domain in the Cloudflare dashboard |\n| `transient` / `0` | DNS, TLS or the connection failed three times in a row | `docker compose exec status-reporter python -c \"import urllib.request; urllib.request.urlopen('https://<status hostname>/api/status', timeout=10)\"`; outbound HTTPS from the host |\n| `transient` / `429` or `5xx` | Cloudflare or the Worker failed | the Worker's logs (`npx wrangler@4.148.0 tail`) and the Workers and D1 free-tier limits in [status.md](../status.md#free-tier-budget) |\n\n3. No `push_failed` lines and no recent lines at all: the loop stalled or the container is\n   gone. `docker compose ps status-reporter`, then `docker compose restart status-reporter`.\n\n`ayeops_status_push_failures_total{reason}` counts failed rounds; a `refused` one never heals by\nitself, a `transient` one usually does.\n",
@@ -1719,7 +1847,7 @@
     },
     "tls-expiring": {
       "name": "tls-expiring",
-      "text": "# TLS certificate expires in less than 14 days\n\nThe certificate served at the probed URL expires within 14 days; automatic renewal normally happens at 30.\n\n## What to do\n\n1. Check the renewal logs of whatever issues the certificate (ACME client, CDN, proxy).\n2. Renew by hand if needed, then confirm the new expiry on the probes dashboard.\n",
+      "text": "# TLS certificate expires in less than 14 days\n\nThe certificate served at the probed URL expires within 14 days; automatic renewal normally happens at 30.\nFor a URL below an ingress domain it is the certificate Traefik serves, also when the route\nredirects to the sign-in.\n\n## What to do\n\n1. Check the renewal logs of whatever issues the certificate (ACME client, CDN, proxy); for\n   an ingress route that is Traefik, and an expired `AYE_CLOUDFLARE_DNS_API_TOKEN` is the usual cause.\n2. Renew by hand if needed, then confirm the new expiry on the probes dashboard.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/tls-expiring.md"
     },
     "updates-pending-old": {
@@ -1729,12 +1857,12 @@
     },
     "updates-stale": {
       "name": "updates-stale",
-      "text": "# No successful dependency update run for 2 days\n\n`ayeops_updates_last_success_timestamp_seconds` on this host is more than two days old: the\ndaily Renovate run of the [updates](../modules.md#updates) module failed, did not reach every\nrepository, or did not run. New versions are not turning into pull requests.\n\nAn agent that has never succeeded counts from its first start, so a new host stays quiet for two\ndays.\n\n## What to do\n\n1. `docker compose logs --tail 20 updates-agent`: one JSON line per run with `success`,\n   `exit_code`, `missing` (repositories absent from the report) and the open and pending counts.\n2. `ayeops_updates_last_run_exit_code`: `124` is the `timeout_minutes` limit, `137` the memory\n   limit (raise it with `resources`), `1` a Renovate error.\n3. `docker compose logs --tail 200 updates | grep -E '\"level\":(50|60)'` shows Renovate's errors.\n   `Bad credentials` or `401` means `AYE_UPDATES_TOKEN` expired or was revoked; `Repository is\n   disabled` or a missing repository means the token does not cover it.\n4. `docker compose exec -e AYE_UPDATES_ONCE=1 updates-agent python -I /app/updates_agent.py`\n   asks for a run now; the alert clears on the next scrape once a run succeeds.\n5. `ayeops_updates_last_run_timestamp_seconds` older than a day means the loop is not running:\n   `docker compose ps updates updates-agent`.\n",
+      "text": "# No successful dependency update run for 2 days\n\n`ayeops_updates_last_success_timestamp_seconds` on this host is more than two days old: the\ndaily Renovate run of the [updates](../modules.md#updates) module failed, did not reach every\nrepository, or did not run. New versions are not turning into pull requests.\n\nAn agent that has never succeeded counts from its first start, so a new host stays quiet for two\ndays.\n\n## What to do\n\n1. `docker compose logs --tail 20 updates-agent`: one JSON line per run with `success`,\n   `exit_code`, `missing` (repositories absent from the report) and the open and pending counts.\n2. `ayeops_updates_last_run_exit_code`: `124` is the `timeout_minutes` limit, `137` the memory\n   limit (raise it with `resources`), `1` a Renovate error.\n3. `docker compose logs --tail 200 updates | grep -E '\"level\":(50|60)'` shows Renovate's errors.\n   `Bad credentials` or `401` means `AYE_UPDATES_TOKEN` expired or was revoked (the token of a\n   GitHub App expires after an hour, use one of a bot user); `Repository is disabled` or a missing\n   repository means the token does not cover it.\n4. `docker compose exec -e AYE_UPDATES_ONCE=1 updates-agent python -I /app/updates_agent.py`\n   asks for a run now; the alert clears on the next scrape once a run succeeds.\n5. `ayeops_updates_last_run_timestamp_seconds` older than a day means the loop is not running:\n   `docker compose ps updates updates-agent`.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/updates-stale.md"
     },
     "vulns-critical-fixable": {
       "name": "vulns-critical-fixable",
-      "text": "# A running image has a critical vulnerability with a fix\n\nFor an hour at least, the last Trivy scan of the [vulns](../modules.md#vulns) module found a\n`CRITICAL` vulnerability in an image this host runs, and the advisory names a fixed version of\nthe package. The fix exists: a newer image, or a rebuild of the same tag on a newer base, would\nremove it.\n\nThe alert fires once per image. Critical says how bad the flaw is in general, not whether this\ncontainer can be reached through it: a vulnerable library the service never loads, or a tool in\nthe image nobody calls, is still counted.\n\n## What to do\n\n1. `docker compose logs --tail 20 vulns-agent`: the JSON line of the last run lists\n   `critical_fixable` per image. The counts in PromQL:\n   `ayeops_vulns_vulnerabilities{host=\"<host>\", severity=\"critical\", fixed=\"true\"} > 0`.\n2. The details are in the report Trivy wrote:\n   `docker compose exec vulns-agent cat /state/reports/results` lists the key, exit code and\n   image of every scan, and `/state/reports/<key>.json` lists each `VulnerabilityID`,\n   `PkgName`, `InstalledVersion` and `FixedVersion` of that image.\n3. A pinned image (`grafana/grafana:13.2.7`): look for a newer release that carries the fixed\n   package; Renovate's pull request from the [updates](../modules.md#updates) module may already\n   be open. An image of the project: rebuild it on a current base image and bump what pins the\n   fixed library.\n4. Deploy the new image the way the stack is deployed (`aye deploy`, or the project's script).\n   The agent asks for a new scan as soon as the list of images it was rendered with changes, so\n   the alert resolves within minutes of the deploy, or after the next daily run.\n5. When the advisory does not apply and nothing better exists yet, add the image to the module's\n   `exclude` with a note in the manifest of why; the image is then not scanned at all.\n",
+      "text": "# A running image has a critical vulnerability with a fix\n\nFor an hour at least, the last Trivy scan of the [vulns](../modules.md#vulns) module found a\n`CRITICAL` vulnerability in an image this host runs, and the advisory names a fixed version of\nthe package. The fix exists: a newer image, or a rebuild of the same tag on a newer base, would\nremove it.\n\nThe alert fires once per image. Critical says how bad the flaw is in general, not whether this\ncontainer can be reached through it: a vulnerable library the service never loads, or a tool in\nthe image nobody calls, is still counted.\n\n## What to do\n\n1. `docker compose logs --tail 20 vulns-agent`: the JSON line of the last run lists\n   `critical_fixable` per image. The counts in PromQL:\n   `ayeops_vulns_vulnerabilities{host=\"<host>\", severity=\"critical\", fixed=\"true\"} > 0`.\n2. The details are in the report Trivy wrote:\n   `docker compose exec vulns-agent cat /state/reports/results` lists the key, exit code and\n   image of every scan, and `/state/reports/<key>.json` lists each `VulnerabilityID`,\n   `PkgName`, `InstalledVersion` and `FixedVersion` of that image.\n3. A pinned image (`grafana/grafana:13.2.9`): look for a newer release that carries the fixed\n   package; Renovate's pull request from the [updates](../modules.md#updates) module may already\n   be open. An image of the project: rebuild it on a current base image and bump what pins the\n   fixed library.\n4. Deploy the new image the way the stack is deployed (`aye deploy`, or the project's script).\n   The agent asks for a new scan as soon as the list of images it was rendered with changes, so\n   the alert resolves within minutes of the deploy, or after the next daily run.\n5. When the advisory does not apply and nothing better exists yet, add the image to the module's\n   `exclude` with a note in the manifest of why; the image is then not scanned at all.\n",
       "url": "https://github.com/AyeOps/ayeops/blob/main/docs/runbooks/vulns-critical-fixable.md"
     },
     "vulns-scan-failed": {
@@ -1786,7 +1914,8 @@
         "ai-budget-exceeded",
         "ai-spend-spike",
         "ai-query-failing",
-        "ai-key-expiring"
+        "ai-key-expiring",
+        "ai-usage-exporter-stale"
       ],
       "description": "Polls the usage, cost, rate limit and API key reports of the configured AI providers and serves the numbers to vmagent.",
       "host": "central",
@@ -1796,7 +1925,8 @@
         "ayeops_ai_cost_month_usd",
         "ayeops_ai_cost_day_usd",
         "ayeops_ai_tokens_month",
-        "ayeops_ai_query_success"
+        "ayeops_ai_query_success",
+        "ayeops_ai_poll_timestamp_seconds"
       ],
       "name": "ai-usage-exporter",
       "source": "module ai-usage",
@@ -1859,6 +1989,7 @@
       "alerts": [
         "target-down",
         "probe-failing",
+        "route-backend-down",
         "tls-expiring",
         "link-down"
       ],
@@ -1912,7 +2043,8 @@
         "cloudflare-origin-errors",
         "cloudflare-cache-ratio-drop",
         "cloudflare-free-limit",
-        "cloudflare-query-failing"
+        "cloudflare-query-failing",
+        "cloudflare-exporter-stale"
       ],
       "description": "Polls the Cloudflare GraphQL Analytics API for the configured zones and accounts and serves the numbers to vmagent.",
       "host": "central",
@@ -1922,7 +2054,8 @@
         "ayeops_cloudflare_requests",
         "ayeops_cloudflare_origin_errors",
         "ayeops_cloudflare_usage",
-        "ayeops_cloudflare_query_success"
+        "ayeops_cloudflare_query_success",
+        "ayeops_cloudflare_poll_timestamp_seconds"
       ],
       "name": "cloudflare-exporter",
       "source": "module cloudflare",
@@ -1979,7 +2112,8 @@
         "target-down",
         "github-minutes-limit",
         "github-query-failing",
-        "github-report-import-failing"
+        "github-report-import-failing",
+        "github-exporter-stale"
       ],
       "description": "Polls the GitHub billing usage of the configured accounts and imports the aye report artifacts of the configured repositories into storage.",
       "host": "central",
@@ -1989,7 +2123,10 @@
         "ayeops_github_usage",
         "ayeops_github_included_minutes_used",
         "ayeops_github_query_success",
-        "ayeops_github_report_import_success"
+        "ayeops_github_report_import_success",
+        "ayeops_github_reports_refused_total",
+        "ayeops_github_reports_unreadable_total",
+        "ayeops_github_poll_timestamp_seconds"
       ],
       "name": "github-exporter",
       "source": "module github",
@@ -2130,6 +2267,27 @@
       "state": "live",
       "status": {
         "internal": "storage behind log dashboards, not a user-facing component"
+      }
+    },
+    "central/loki-auth": {
+      "alerts": [
+        "target-down",
+        "logs-shipping-failing"
+      ],
+      "description": "With ingest_auth on, answers port 3100 on the network in front of Loki; pushes need the ingest token, queries the query token, only the readiness check passes without one, and no delete, shutdown or admin call passes at all.",
+      "host": "central",
+      "id": "central/loki-auth",
+      "logs": "docker",
+      "metrics": [
+        "vmauth_user_requests_total",
+        "vmauth_unauthorized_user_requests_total",
+        "vmauth_http_request_errors_total"
+      ],
+      "name": "loki-auth",
+      "source": "module logs",
+      "state": "live",
+      "status": {
+        "internal": "the network door of the log store; a failure stops the agents' shipping and surfaces as target-down and logs-shipping-failing"
       }
     },
     "central/mcp": {
@@ -2301,7 +2459,9 @@
       "alerts": [
         "target-down",
         "oncall-telegram-silent",
+        "oncall-repeats-stalled",
         "oncall-failing",
+        "oncall-method-disabled",
         "oncall-topics-unavailable"
       ],
       "description": "Writes the manifest into GoAlert at start, then takes critical alerts from Grafana into GoAlert and GoAlert's notifications to Telegram, with an acknowledge button, repeats and quiet hours, and with topics one forum topic per incident in the ops group; no port outside the compose network, button presses arrive by long polling.",
@@ -2312,7 +2472,9 @@
         "ayeops_oncall_messages_total",
         "ayeops_oncall_failures_total",
         "ayeops_oncall_last_poll_timestamp_seconds",
+        "ayeops_oncall_last_tick_timestamp_seconds",
         "ayeops_oncall_setup_ok",
+        "ayeops_oncall_contact_method_disabled",
         "ayeops_oncall_topics_available"
       ],
       "name": "oncall-bridge",
@@ -2324,7 +2486,7 @@
     },
     "central/portal": {
       "alerts": [
-        "target-down",
+        "route-backend-down",
         "probe-failing"
       ],
       "description": "Serves the generated pages that show where every service runs, how to open it and where its secrets live.",
@@ -2332,7 +2494,7 @@
       "id": "central/portal",
       "logs": "docker",
       "metrics": {
-        "none": "static files without an exporter; the ingress probe and the traefik metrics cover it"
+        "none": "static files without an exporter; the connection probe behind its ingress route covers it"
       },
       "name": "portal",
       "source": "module portal",
@@ -2347,7 +2509,8 @@
         "domain-expiring-60d",
         "domain-expiring-30d",
         "domain-expiring-7d",
-        "domain-expiry-unknown"
+        "domain-expiry-unknown",
+        "rdap-exporter-stale"
       ],
       "description": "Looks up domain expiry dates over RDAP, choosing the registry from the IANA bootstrap file.",
       "host": "central",
@@ -2355,7 +2518,8 @@
       "logs": "docker",
       "metrics": [
         "ayeops_domain_expiry_days",
-        "ayeops_domain_rdap_success"
+        "ayeops_domain_rdap_success",
+        "ayeops_rdap_poll_timestamp_seconds"
       ],
       "name": "rdap-exporter",
       "source": "module probes",
@@ -2397,7 +2561,8 @@
       "alerts": [
         "target-down",
         "status-push-failing",
-        "status-query-failing"
+        "status-query-failing",
+        "status-notices-failing"
       ],
       "description": "Turns the alerts of the services behind each public status page component into a signed push of operational, degraded, outage, maintenance or no data to the status page Worker, once a minute.",
       "host": "central",
@@ -2408,6 +2573,7 @@
         "ayeops_status_last_push_timestamp_seconds",
         "ayeops_status_push_failures_total",
         "ayeops_status_query_success",
+        "ayeops_status_notices_ok",
         "ayeops_status_component"
       ],
       "name": "status-reporter",
@@ -2517,7 +2683,7 @@
         "target-down",
         "metrics-shipping-backlog"
       ],
-      "description": "With ingest_auth on, answers the store's port 8428 on the network in front of VictoriaMetrics; writes need the bearer token of their role (agents write remote_write, reports import Prometheus text), queries and health pass without one, deletes, snapshots and admin calls do not pass.",
+      "description": "With ingest_auth on, answers the store's port 8428 on the network in front of VictoriaMetrics; writes need a bearer token (each agent host its own, which forces the host label of its samples; reports import Prometheus text), queries and health pass without one, deletes, snapshots and admin calls do not pass.",
       "host": "central",
       "id": "central/vmauth",
       "logs": "docker",
@@ -2651,6 +2817,7 @@
       "alerts": [
         "target-down",
         "probe-failing",
+        "route-backend-down",
         "tls-expiring",
         "link-down"
       ],
@@ -2791,7 +2958,7 @@
       "alerts": [
         "image-updates-scan-stale"
       ],
-      "description": "A docker socket proxy that answers only the container list and image inspect, read-only, on an internal network that only image-updates-agent shares.",
+      "description": "Holds the docker socket and answers exactly two reads, the container list and image inspect by id, on a unix socket in a volume that only image-updates-agent shares; it has no network.",
       "host": "edge",
       "id": "edge/image-updates-proxy",
       "logs": "docker",
@@ -2884,12 +3051,13 @@
         "offsite-quota",
         "offsite-retention"
       ],
-      "description": "Once a day after the dump, backs up the newest settled file matching source into the restic repository on the target, tagged with its sha256, applies the retention and prunes unless the target is append-only; once a week streams the newest snapshot back and compares its sha256 and pg_dump header.",
+      "description": "Once a day after the dumps, backs up the newest settled file of every source into one snapshot of the restic repository on the target, tagged with their sha256, and tries again until each dump due is there; applies the retention and prunes unless the target is append-only; once a week streams the newest snapshot back and compares every sha256 and pg_dump header.",
       "host": "edge",
       "id": "edge/offsite",
       "logs": "docker",
       "metrics": [
         "ayeops_offsite_last_success_timestamp_seconds",
+        "ayeops_offsite_file_timestamp_seconds",
         "ayeops_offsite_max_age_seconds",
         "ayeops_offsite_snapshots",
         "ayeops_offsite_repo_size_bytes",

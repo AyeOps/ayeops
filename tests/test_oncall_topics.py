@@ -720,3 +720,21 @@ def test_a_group_notification_without_a_summary_or_a_body_posts_nothing() -> Non
     for body in (grouped([bare]), b"not json", b'{"alerts": []}', b'{"alerts": [1]}', b"[]"):
         eng.on_group(body)
     assert len(telegram.group()) == 1
+
+
+def test_the_topic_of_an_alert_from_a_bundle_closes_after_its_acknowledgement() -> None:
+    telegram = ForumTelegram()
+    eng = engine(Clock(at(20, 12)), telegram)
+    eng.on_alert(payload())
+    taken: list[dict[str, Any]] = [{"alertID": 7, "status": "StatusAcknowledged"}]
+    eng.follow({7}, lambda: taken)
+    eng.tick()
+    eng.tick()
+    assert [p["text"] for p in telegram.group()][1:] == [
+        "✅ " + TEXTS["uk"]["acked_by"].format(who="GoAlert", time="09:00")
+    ]
+    assert eng.followed == {7}
+    taken.clear()
+    eng.tick()
+    assert telegram.made("closeForumTopic") == [{"chat_id": GROUP, "message_thread_id": 101}]
+    assert eng.followed == set()

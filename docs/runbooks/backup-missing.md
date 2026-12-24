@@ -33,6 +33,7 @@ The label names a job of the manifest or a built-in dump, `secrets` (`infisical-
    `max_age_seconds`; `docker compose ps backup-jobs` must be up. A job with its own cron line
    whose schedule changed on the host but not in the manifest gives the wrong age: keep both the
    same, or give the job a `command` so the kit installs the schedule.
-3. Run the job once: `systemctl start ayeops-<host>-backup-<backup>.service`, or the cron line.
+3. Run the job once: `systemctl start ayeops-<host>-backup-<backup>.service`, or the cron line
+   when no run of the job is still active ([why](backup-failed.md#what-to-do), step 5).
 
 The alert clears once a run succeeds and node-exporter has scraped the file.

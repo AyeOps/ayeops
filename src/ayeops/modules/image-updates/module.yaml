@@ -27,9 +27,9 @@ settings_schema:
       pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$'
 services:
   image-updates-proxy:
-    description: A docker socket proxy that answers only the container list and image inspect, read-only, on an internal network that only image-updates-agent shares.
-    memory: 32m
-    cpus: 0.1
+    description: Holds the docker socket and answers exactly two reads, the container list and image inspect by id, on a unix socket in a volume that only image-updates-agent shares; it has no network.
+    memory: 48m
+    cpus: 0.25
     metrics: [ayeops_image_updates_last_scan_timestamp_seconds]
     alerts: [image-updates-scan-stale]
     logs: docker
@@ -77,6 +77,8 @@ alerts:
     runbook: image-updates-check-stale
 dashboards: []
 files:
+  - src: files/image_updates_proxy.py
+    dest: image-updates/image_updates_proxy.py
   - src: files/image_updates_agent.py
     dest: image-updates/image_updates_agent.py
 permissions:

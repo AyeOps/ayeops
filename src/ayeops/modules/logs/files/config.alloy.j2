@@ -48,8 +48,22 @@ loki.source.docker "containers" {
   relabel_rules    = discovery.relabel.containers.rules
   refresh_interval = "10s"
   labels           = {job = "docker"}
-  forward_to       = [loki.write.central.receiver]
+  forward_to       = [{% if logs.server %}loki.process.containers.receiver{% else %}loki.write.central.receiver{% endif %}]
 }
+{% if logs.server %}
+
+loki.process "containers" {
+  forward_to = [loki.write.central.receiver]
+
+  stage.match {
+    selector = "{compose_service=\"loki\"}"
+
+    stage.drop {
+      expression = "deletion is not available for this tenant"
+    }
+  }
+}
+{% endif %}
 {% if settings.journald %}
 
 discovery.relabel "journal" {
@@ -83,6 +97,10 @@ loki.source.journal "system" {
 loki.write "central" {
   endpoint {
     url = {{ logs.push_url | tojson }}
+{% if logs.push_token_env %}
+
+    bearer_token = sys.env({{ logs.push_token_env | tojson }})
+{% endif %}
   }
 
   external_labels = {host = {{ host.name | tojson }}, project = {{ project | tojson }}{% if host.group %}, group = {{ host.group | tojson }}{% endif %}}

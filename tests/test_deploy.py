@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -35,11 +36,13 @@ from ayeops.deploy import (
     STEPS,
     TIMED_OUT,
     TIMEOUT,
+    UNREACHABLE,
     Connection,
     Note,
     Result,
     add_connection,
     add_parser,
+    bring_up,
     chosen_hosts,
     compose_script,
     connection,
@@ -54,6 +57,7 @@ from ayeops.deploy import (
     install_timers,
     installed_units,
     is_central,
+    list_settled,
     log_in,
     login_input,
     login_problem,
@@ -79,14 +83,17 @@ from ayeops.deploy import (
     rollout,
     seconds,
     service_sums,
+    settle,
     ship,
     ssh_runner,
+    starting,
     status_rows,
     summary,
     swap_script,
     table,
     tarball,
     timers_script,
+    up_script,
     wave_name,
 )
 from ayeops.logins import Login
@@ -111,14 +118,25 @@ from tests.conftest import (
     check_once,
     example_data,
     manifest_from,
+    missing_host_tools,
+    on_a_host,
     render_once,
 )
 
 TOOLS = all(shutil.which(tool) for tool in ("sh", "tar", "cmp", "grep"))
 needs_shell = pytest.mark.skipif(not TOOLS, reason="needs sh, tar, cmp and grep")
+LOCK = ".aye-lock"
 GZIP = b"\x1f\x8b"
 PULL_FLAGS = "pull --quiet --policy missing --ignore-buildable"
 RECORD_OUT = "recorded 1767225600\nbaseline yes\nchanged grafana\nremoved \n"
+
+
+@pytest.fixture(autouse=True)
+def no_real_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(seconds: float) -> None:
+        raise AssertionError(f"a deploy slept {seconds}s, take the naps fixture")
+
+    monkeypatch.setattr(deploy_module, "sleep", refuse)
 
 
 def labels(data: dict[str, Any], stamp: Stamp | None = None) -> dict[str, str | None]:
@@ -301,12 +319,29 @@ def test_remote_steps_run_every_script_and_compose_call_in_the_target() -> None:
         "login": remote(login_script(target), True),
         "pull": remote(pull_script(target), True),
         "swap": remote(swap_script(target), True),
-        "up": remote(compose_script(target, "up -d --remove-orphans"), True),
+        "up": remote(up_script(target), True),
         "ps": remote(compose_script(target, "ps --all --format json"), True),
         "diff": remote(diff_script(target), True),
         "timers": remote(timers_script(target), True),
         "record": remote(record_script(target), True),
     }
+
+
+def test_every_script_step_reads_its_own_file_of_the_host_side(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(deploy_module, "hostside", lambda name: f"<{name}>")
+    scripts = {
+        "swap.sh": swap_script,
+        "up.sh": up_script,
+        "diff.sh": diff_script,
+        "timers.sh": timers_script,
+        "pull.sh": pull_script,
+        "record.sh": record_script,
+        "login.sh": login_script,
+    }
+    for name, script in scripts.items():
+        assert script("/opt/a b") == f"set -- '/opt/a b'\n<{name}>"
 
 
 def test_parse_swap_reads_changed_and_removed_lines() -> None:
@@ -337,7 +372,7 @@ def test_status_rows_and_table() -> None:
     assert status_rows([{"Service": "W"}, {}], {}) == [("", "", "", ""), ("W", "", "", "")]
     assert [healthy(row) for row in rows] == [True, False, True]
     assert not healthy(("x", "running", "unhealthy", ""))
-    assert healthy(("x", "running", "starting", ""))
+    assert not healthy(("x", "running", "starting", ""))
     assert table(rows).splitlines() == [
         "SERVICE  STATE    HEALTH   CONFIG CHANGED",
         "grafana  running  healthy  2 file(s)",
@@ -419,7 +454,7 @@ def test_deploy_ships_swaps_starts_and_reports(capsys: pytest.CaptureFixture[str
     assert swap.startswith("sudo sh -c ")
     assert swap.startswith("sudo sh -c 'set -- /opt/ayeops/central\nset -eu\nD=$1\n")
     assert "\nS=$D/.aye-staging\n" in swap
-    assert "cd /opt/ayeops/central && docker compose up -d --remove-orphans" in up
+    assert up == remote(up_script("/opt/ayeops/central"), True)
     assert "ps --all --format json" in ps
     assert noted == remote(record_script("/opt/ayeops/central"), True)
     assert runner.calls[0][1] is None
@@ -495,6 +530,7 @@ def test_a_compose_up_that_times_out_fails_the_deploy(
     assert capsys.readouterr().err.splitlines() == [
         "ssh timed out after 5s",
         "central: docker compose up failed",
+        "central: docker compose may still be running on the host, deploy again to see how it ends",
     ]
 
 
@@ -599,10 +635,10 @@ def test_the_cli_passes_every_deploy_option_through(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(deploy_module, "deploy", fake)
     argv = ["deploy", "m.yaml", "--host", "h", "--ssh", "a", "--sudo", "--dir", "/x"]
     assert main([*argv, "--build-time", "t", "--commit", "c", "--timeout", "60"]) == 7
-    options = {"time": "t", "commit": "c", "timeout": 60.0, "helper": False}
+    options = {"time": "t", "commit": "c", "timeout": 60.0, "helper": False, "health": 600}
     assert seen == [(Path("m.yaml"), "h", "a", True, "/x", options)]
     assert main(["deploy", "m.yaml", "--host", "h"]) == 7
-    defaults = {"time": None, "commit": None, "timeout": TIMEOUT, "helper": False}
+    defaults = {"time": None, "commit": None, "timeout": TIMEOUT, "helper": False, "health": 600}
     assert seen[-1] == (Path("m.yaml"), "h", None, False, None, defaults)
     assert main(["deploy", "m.yaml", "--host", "h", "--helper"]) == 7
     assert seen[-1][3] is False
@@ -616,7 +652,9 @@ def test_the_cli_refuses_sudo_and_helper_together(capsys: pytest.CaptureFixture[
 
 
 def sh(script: str, stdin: bytes) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(["sh", "-c", script], input=stdin, capture_output=True, check=False)
+    return subprocess.run(
+        ["sh", "-c", on_a_host(script)], input=stdin, capture_output=True, check=False
+    )
 
 
 @needs_shell
@@ -777,6 +815,8 @@ def test_the_helper_and_the_swap_name_the_paths_deploy_uses() -> None:
     assert all(f"\n    {step})" in helper for step in STEPS)
     swap = hostside("swap.sh")
     assert f"\nS=$D/{STAGING}\n" in swap
+    assert f"\nK=$D/{LOCK}\n" in swap
+    assert f'\nexec 9>> "$D/{LOCK}"\n' in hostside("up.sh")
     assert f"< {INDEX}\n" in swap
 
 
@@ -961,7 +1001,8 @@ def test_a_failed_timers_step_fails_the_deploy_after_the_stack_is_up(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     refused = Result(64, "", "aye-host: usage: aye-host </opt/ayeops/name> rules|swap|up|ps|diff")
-    runner = FakeSsh(Result(0), Result(0), ps=edge_ps(), timers=refused)
+    up = Result(0, "detached\n")
+    runner = FakeSsh(Result(0), up, ps=edge_ps(), timers=refused)
     assert deploy(EXAMPLE, "edge", runner=runner, helper=True) == 1
     assert runner.calls[-2][0][-1].endswith(" ps")
     assert (runner.calls[-1][1] or b"").startswith(b"result unhealthy\n")
@@ -974,9 +1015,7 @@ def test_a_failed_timers_step_fails_the_deploy_after_the_stack_is_up(
         "refused: x",
         "edge: backup timers not installed",
     ]
-    timed = FakeSsh(
-        Result(0), Result(0), ps=edge_ps(), timers=Result(TIMED_OUT, "", "ssh timed out")
-    )
+    timed = FakeSsh(Result(0), up, ps=edge_ps(), timers=Result(TIMED_OUT, "", "ssh timed out"))
     assert deploy(EXAMPLE, "edge", runner=timed, helper=True) == 1
     assert "host-init" not in capsys.readouterr().err
 
@@ -1294,9 +1333,9 @@ def compose_env(tmp_path: Path) -> tuple[dict[str, str], Path]:
     bin_dir = tmp_path / "bin"
     state.mkdir()
     bin_dir.mkdir()
-    docker = bin_dir / "docker"
-    docker.write_text(FAKE_COMPOSE, encoding="utf-8", newline="\n")
-    docker.chmod(0o755)
+    for name, body in {"docker": FAKE_COMPOSE, **host_tools()}.items():
+        (bin_dir / name).write_text(body, encoding="utf-8", newline="\n")
+        (bin_dir / name).chmod(0o755)
     found = {str(Path(found).parent) for tool in SHELL_TOOLS if (found := shutil.which(tool))}
     names = ("docker", "docker.exe", "docker.cmd", "docker.bat")
     if os.name == "posix":
@@ -1514,7 +1553,7 @@ def test_deploy_with_connect_helper_runs_the_helper_and_checks_its_directory(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     loaded(monkeypatch, connected(central={"helper": True}))
-    runner = FakeSsh(Result(0), Result(0))
+    runner = FakeSsh(Result(0), Result(0, "detached\n"))
     assert deploy(EXAMPLE, "central", runner=runner) == 0
     assert runner.calls[0][0][-1] == f"sudo -n {HELPER} /opt/ayeops/central rules"
     loaded(monkeypatch, connected(central={"helper": True, "dir": "/srv/central"}))
@@ -1743,6 +1782,7 @@ def test_the_cli_passes_every_option_of_several_hosts_to_the_fleet(
     seen = recorded(monkeypatch)
     argv = ["deploy", "m.yaml", "--host", "a", "--host", "b", "--sudo", "--dir", "/x"]
     argv += ["--build-time", "t", "--commit", "c", "--timeout", "60", "--parallel", "4"]
+    argv += ["--health-timeout", "2.5"]
     assert main(argv) == 4
     options = {
         "time": "t",
@@ -1751,6 +1791,7 @@ def test_the_cli_passes_every_option_of_several_hosts_to_the_fleet(
         "helper": False,
         "parallel": 4,
         "dry_run": False,
+        "health": 2.5,
     }
     assert seen == [("fleet", (Path("m.yaml"), ["a", "b"], None, True, "/x"), options)]
     assert main(["deploy", "m.yaml", "--all", "--helper", "--ssh", "s", "--dry-run"]) == 4
@@ -1761,6 +1802,7 @@ def test_the_cli_passes_every_option_of_several_hosts_to_the_fleet(
         "helper": True,
         "parallel": 1,
         "dry_run": True,
+        "health": 600,
     }
     assert seen[-1] == ("fleet", (Path("m.yaml"), None, "s", False, None), plain)
 
@@ -1770,7 +1812,7 @@ def test_the_cli_sends_only_one_host_without_a_dry_run_to_the_single_deploy(
 ) -> None:
     seen = recorded(monkeypatch)
     assert main(["deploy", "m.yaml", "--host", "h", "--parallel", "2"]) == 3
-    defaults = {"time": None, "commit": None, "timeout": TIMEOUT, "helper": False}
+    defaults = {"time": None, "commit": None, "timeout": TIMEOUT, "helper": False, "health": 600}
     assert seen == [("deploy", (Path("m.yaml"), "h", None, False, None), defaults)]
     assert main(["deploy", "m.yaml", "--host", "h", "--dry-run"]) == 4
     assert seen[-1][0] == "fleet"
@@ -1812,6 +1854,8 @@ def test_the_deploy_command_documents_every_option(monkeypatch: pytest.MonkeyPat
         "--build-time BUILD_TIME footer build time, default now or SOURCE_DATE_EPOCH",
         "--commit COMMIT footer manifest commit, default git rev-parse",
         "--timeout TIMEOUT seconds each ssh call may take, default 1800",
+        "--health-timeout HEALTH_TIMEOUT seconds the containers of a host may take to leave the"
+        " health state starting, default 600",
         "--parallel PARALLEL hosts deployed at once after the canary, default 1",
         "--dry-run print the canary and the waves, connect to nothing",
     )
@@ -1834,11 +1878,13 @@ def test_the_deploy_command_parses_its_options_and_their_defaults(
         "build_time": None,
         "commit": None,
         "timeout": 1800,
+        "health_timeout": 600,
         "parallel": 1,
         "dry_run": False,
     }
     argv = ["deploy", "m.yaml", "--host", "a", "--host", "b", "--ssh", "s", "--helper"]
     argv += ["--dir", "/d", "--build-time", "t", "--commit", "c", "--timeout", "2.5"]
+    argv += ["--health-timeout", "4.5"]
     argv += ["--parallel", "3", "--dry-run"]
     assert vars(parser.parse_args(argv)) == {
         "command": "deploy",
@@ -1852,12 +1898,18 @@ def test_the_deploy_command_parses_its_options_and_their_defaults(
         "build_time": "t",
         "commit": "c",
         "timeout": 2.5,
+        "health_timeout": 4.5,
         "parallel": 3,
         "dry_run": True,
     }
     assert parser.parse_args(["deploy", "--all"]).all is True
     assert parser.parse_args(["deploy", "--all"]).host is None
-    for bad in (["--all", "--host", "a"], ["--parallel", "0"], ["--timeout", "0"]):
+    for bad in (
+        ["--all", "--host", "a"],
+        ["--parallel", "0"],
+        ["--timeout", "0"],
+        ["--health-timeout", "0"],
+    ):
         with pytest.raises(SystemExit):
             parser.parse_args(["deploy", *bad])
     err = capsys.readouterr().err
@@ -2202,9 +2254,9 @@ def test_record_input_is_one_line_per_field_service_and_touched_service() -> Non
     compose = {"services": {"web": {"image": "x"}, "db": {}}}
     sums = service_sums(compose)
     assert (
-        record_input(note, "ok", compose, ["web", "api"])
+        record_input(note, "ok", compose, ["web", "api"], 63)
         == (
-            "result ok\ncommit abc 1\nbuild_time 2026-01-01 00:00 UTC\nby ci bot\n"
+            "result ok\ncommit abc 1\nbuild_time 2026-01-01 00:00 UTC\nby ci bot\nago 63\n"
             f"service db {sums['db']}\nservice web {sums['web']}\n"
             "touched api\ntouched web\n"
         ).encode()
@@ -2267,9 +2319,9 @@ def test_record_sends_the_record_and_never_fails_the_deploy(
     compose = {"services": {"web": {"image": "x"}}}
     runner = Scripted(**{steps["record"]: answer})
     streams = io.StringIO(), io.StringIO()
-    assert record(note, "ok", compose, ["web"], "box", steps, runner, 7, *streams) is recorded
+    assert record(note, "ok", compose, ["web"], 7, "box", steps, runner, 7, *streams) is recorded
     assert runner.calls == [
-        (["ssh", "box", steps["record"]], record_input(note, "ok", compose, ["web"]), 7)
+        (["ssh", "box", steps["record"]], record_input(note, "ok", compose, ["web"], 7), 7)
     ]
     assert (streams[0].getvalue(), streams[1].getvalue()) == (out, err)
 
@@ -2285,7 +2337,7 @@ def test_record_sends_the_record_and_never_fails_the_deploy(
     ],
 )
 def test_finish_with_a_note_records_the_result_after_the_swap(
-    results: dict[str, Result], code: int, result: str
+    results: dict[str, Result], code: int, result: str, naps: list[float]
 ) -> None:
     files = {"compose.yaml": "services:\n  web:\n    image: x\n    volumes: [./web:/w]\n"}
     files["web/a.conf"] = "a"
@@ -2299,7 +2351,7 @@ def test_finish_with_a_note_records_the_result_after_the_swap(
     assert argv == ["ssh", "box", "record"]
     assert limit == 3
     compose = yaml.safe_load(files["compose.yaml"])
-    assert stdin == record_input(note, result, compose, ["web"])
+    assert stdin == record_input(note, result, compose, ["web"], 0)
     assert out.getvalue().endswith(
         "box: deploy recorded: 1 service(s) changed (grafana), 0 removed\n"
     )
@@ -2398,6 +2450,32 @@ def test_record_sh_keeps_a_textfile_of_the_deploys_and_the_service_sums(tmp_path
         "ayeops_deploy.prom",
         "services",
     ]
+
+
+@needs_shell
+def test_record_sh_stamps_the_moment_the_containers_changed(tmp_path: Path) -> None:
+    clock = "date() { echo 1800000000; }\n"
+    for number, (ago, at) in enumerate(
+        [
+            ("ago 302", 1_799_999_698),
+            ("ago 0", 1_800_000_000),
+            ("ago 999999", 1_799_000_001),
+            ("ago", 1_800_000_000),
+            ("ago -5", 1_800_000_000),
+            ("ago 08", 1_800_000_000),
+            ("ago 5 6", 1_800_000_000),
+            ("ago 1000000", 1_800_000_000),
+            ("by me", 1_800_000_000),
+        ]
+    ):
+        target = tmp_path / f"box{number}"
+        script = clock + record_script(target.as_posix())
+        done = sh(script, f"result ok\n{ago}\nservice web 0123456789ab\n".encode())
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.startswith(f"recorded {at}\n".encode()), ago
+        found = SAMPLE.match(journal(target)[2])
+        assert found is not None
+        assert (found.group(1), found.group(9)) == (str(at), str(at))
 
 
 @needs_shell
@@ -3035,7 +3113,8 @@ def test_a_failed_pull_in_a_wave_holds_back_the_pulled_host_and_skips_the_rest(
             {("edge", "up"): Result(TIMED_OUT, "", "late")},
             "timed out",
             f"{SWAPPED.format('edge')}\n{FIRST_RECORD.format('edge')}\n",
-            "late\nedge: docker compose up failed\n",
+            "late\nedge: docker compose up failed\nedge: docker compose may still be running"
+            " on the host, deploy again to see how it ends\n",
         ),
         ({("edge", "pull"): OSError("no ssh")}, "failed", "", "edge: OSError('no ssh')\n"),
         (
@@ -3091,7 +3170,8 @@ def test_deploy_hands_ship_the_connection_the_stamp_and_the_process_streams(
     monkeypatch.setattr(deploy_module, "ship", shipped)
     runner = Lanes()
     assert deploy(EXAMPLE, "edge", runner=runner, time="T", commit="c1", timeout=4.0) == 5
-    [(files, alias, target, steps, used, timeout, out, err, helper, note, logins)] = seen
+    [(files, alias, target, steps, used, timeout, out, err, helper, note, logins, health)] = seen
+    assert health == 600
     stamp = Stamp("T", "c1")
     assert files == host_files(render_once(manifest, load_modules(), stamp), "edge")
     assert (alias, target, used, timeout) == ("ops-edge", "/opt/ayeops/edge", runner, 4.0)
@@ -3099,3 +3179,499 @@ def test_deploy_hands_ship_the_connection_the_stamp_and_the_process_streams(
     assert out is sys.stdout
     assert err is sys.stderr
     assert (helper, note, logins) == (False, Note("c1", "T", "ops"), [])
+
+
+def web(state: str = "running", health: str = "starting", name: str = "web") -> dict[str, str]:
+    return {"Service": name, "State": state, "Health": health}
+
+
+class Fading:
+    def __init__(self, **answers: list[Result]) -> None:
+        self.answers = answers
+        self.calls: list[tuple[str, float]] = []
+
+    def __call__(self, argv: list[str], stdin: bytes | None, timeout: float) -> Result:
+        assert argv[:2] == ["ssh", "box"]
+        assert stdin is None or argv[2] in ("pull", "swap", "record")
+        self.calls.append((argv[2], timeout))
+        left = self.answers.get(argv[2], [Result(0)])
+        return left.pop(0) if len(left) > 1 else left[0]
+
+    def steps(self) -> list[str]:
+        return [step for step, _ in self.calls]
+
+
+@pytest.fixture
+def naps(no_real_sleep: None, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    slept: list[float] = []
+
+    def nap(seconds: float) -> None:
+        assert len(slept) < 100, "the wait does not end"
+        slept.append(seconds)
+
+    monkeypatch.setattr(deploy_module, "sleep", nap)
+    monkeypatch.setattr(deploy_module, "monotonic", lambda: 1000.0 + sum(slept))
+    return slept
+
+
+def listed(*rows: dict[str, str]) -> Result:
+    return Result(0, json.dumps(list(rows)))
+
+
+class Flushed(io.StringIO):
+    flushes = 0
+
+    def flush(self) -> None:
+        self.flushes += 1
+
+
+def test_starting_names_the_running_services_without_a_health_verdict_once() -> None:
+    rows = [
+        ("b", "running", "starting", ""),
+        ("a", "running", "starting", ""),
+        ("a", "running", "starting", ""),
+        ("c", "running", "healthy", ""),
+        ("d", "exited", "starting", ""),
+        ("e", "running", "", ""),
+    ]
+    assert starting(rows) == ["a", "b"]
+
+
+def test_a_deploy_waits_until_no_container_is_starting_and_then_judges(
+    naps: list[float],
+) -> None:
+    waiting = listed(web(), web(name="api"))
+    for last, code in (("healthy", 0), ("unhealthy", 1)):
+        naps.clear()
+        runner = Fading(ps=[waiting, waiting, listed(web(health=last))])
+        out, err = Flushed(), io.StringIO()
+        assert finish({"compose.yaml": WEB}, "box", "/srv/x", NAMED, runner, 9, out, err) == code
+        assert runner.calls == [(step, 9) for step in ("swap", "up", "ps", "ps", "ps")]
+        assert naps == [5, 5]
+        lines = out.getvalue().splitlines()
+        assert lines[1] == "box: waiting up to 600s for the health of api, web"
+        assert lines[-1].split() == ["web", "running", last]
+        assert out.getvalue().count("waiting") == 1
+        assert out.flushes == 1
+        assert err.getvalue() == ""
+
+
+def test_a_container_that_never_leaves_starting_fails_the_deploy_at_the_deadline(
+    naps: list[float],
+) -> None:
+    runner = Fading(ps=[listed(web())], record=[Result(0, RECORD_OUT)])
+    out, err = io.StringIO(), io.StringIO()
+    note = Note("c", "t", "me")
+    args = ({"compose.yaml": WEB}, "box", "/srv/x", NAMED, runner, 9, out, err)
+    assert finish(*args, note, 10) == 1
+    assert runner.steps() == ["swap", "up", "ps", "ps", "ps", "record"]
+    assert naps == [5, 5]
+    assert err.getvalue() == "box: still starting after 10s: web\n"
+    assert "SERVICE  STATE    HEALTH    CONFIG CHANGED\nweb      running  starting\n" in (
+        out.getvalue()
+    )
+    compose = yaml.safe_load(WEB)
+    changed: list[str] = []
+    judged = settle(
+        {"compose.yaml": WEB}, compose, changed, Result(0), "box", NAMED, runner, 9, out, err, 5
+    )
+    assert judged == (1, "unhealthy")
+
+
+def test_the_record_says_how_long_ago_the_containers_changed(naps: list[float]) -> None:
+    lost = Result(UNREACHABLE)
+    waiting = listed(web())
+    sent: list[bytes] = []
+    answers = Fading(up=[lost, Result(0)], ps=[waiting, waiting, WEB_UP], record=[Result(0)])
+
+    def runner(argv: list[str], stdin: bytes | None, timeout: float) -> Result:
+        if argv[2] == "record":
+            sent.append(stdin or b"")
+        return answers(argv, stdin, timeout)
+
+    out, err = io.StringIO(), io.StringIO()
+    note = Note("c", "t", "me")
+    assert finish({"compose.yaml": WEB}, "box", "/srv/x", NAMED, runner, 9, out, err, note) == 0
+    assert naps == [10, 5, 5]
+    assert sent == [record_input(note, "ok", yaml.safe_load(WEB), [], 10)]
+
+
+def test_containers_still_starting_past_the_deadline_are_named_without_a_wait(
+    naps: list[float],
+) -> None:
+    waiting = listed(web(), web(name="api"))
+    runner = Fading(ps=[waiting])
+    out, err = io.StringIO(), io.StringIO()
+    assert list_settled("box", NAMED, runner, 9, 0, out, err) == waiting
+    assert runner.calls == [("ps", 9)]
+    assert naps == []
+    assert out.getvalue() == ""
+    assert err.getvalue() == "box: still starting after 0s: api, web\n"
+
+
+def test_a_lost_connection_during_the_wait_is_told_and_a_failed_list_ends_it(
+    naps: list[float],
+) -> None:
+    broken = Result(1, "no json", "no ps")
+    runner = Fading(ps=[listed(web()), Result(UNREACHABLE), broken])
+    out, err = io.StringIO(), io.StringIO()
+    assert list_settled("box", NAMED, runner, 9, 60, out, err) == broken
+    assert runner.calls == [("ps", 9)] * 3
+    assert naps == [5, 10]
+    assert out.getvalue() == "box: waiting up to 60s for the health of web\n"
+    assert err.getvalue() == "box: connection lost, trying again in 10s\n"
+
+
+def test_a_container_that_restarts_ends_the_wait_and_fails_the_deploy(naps: list[float]) -> None:
+    runner = Fading(ps=[listed(web()), listed(web("restarting"))])
+    out, err = io.StringIO(), io.StringIO()
+    assert finish({"compose.yaml": WEB}, "box", "/srv/x", NAMED, runner, 9, out, err) == 1
+    assert naps == [5]
+
+
+def test_ship_deploy_and_fleet_hand_the_health_timeout_down(
+    naps: list[float], capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, err = io.StringIO(), io.StringIO()
+    runner = Fading(ps=[listed(web())])
+    files = {"compose.yaml": WEB}
+    assert ship(files, "box", "/srv/x", NAMED, runner, 8, out, err, health=5) == 1
+    assert err.getvalue() == "box: still starting after 5s: web\n"
+    compose = yaml.safe_load((EXAMPLE.parent / "rendered/edge/compose.yaml").read_text("utf-8"))
+    slow = listed(*(web(name=name) for name in compose["services"]))
+    assert deploy(EXAMPLE, "edge", runner=FakeSsh(Result(0), Result(0), ps=slow), health=15) == 1
+    assert "edge: still starting after 15s: " in capsys.readouterr().err
+    shared = FakeSsh(Result(0), Result(0), ps=slow)
+    assert fleet(EXAMPLE, None, runner=shared, health=20) == 1
+    said = capsys.readouterr()
+    assert "edge: still starting after 20s: " in said.err
+    assert [line.split() for line in said.out.splitlines()[-2:]] == [
+        ["edge", "failed"],
+        ["central", "skipped"],
+    ]
+
+
+def test_a_lost_connection_during_up_and_ps_is_made_again(naps: list[float]) -> None:
+    lost = Result(UNREACHABLE, "", "closed")
+    runner = Fading(up=[lost, Result(0)], ps=[lost, lost, lost, WEB_UP])
+    out, err = io.StringIO(), io.StringIO()
+    assert finish({"compose.yaml": WEB}, "box", "/srv/x", NAMED, runner, 9, out, err) == 0
+    assert runner.calls == [(step, 9) for step in ("swap", "up", "up", "ps", "ps", "ps", "ps")]
+    assert naps == [10, 10, 10, 10]
+    assert err.getvalue() == "box: connection lost, trying again in 10s\n" * 4
+
+
+def test_a_connection_that_stays_lost_fails_the_deploy(naps: list[float]) -> None:
+    lost = Result(UNREACHABLE, "", " closed \n")
+    again = "box: connection lost, trying again in 10s\n" * 3
+    out, err = io.StringIO(), io.StringIO()
+    runner = Fading(up=[lost])
+    assert finish({"compose.yaml": WEB}, "box", "/srv/x", NAMED, runner, 9, out, err) == 1
+    assert runner.steps() == ["swap", "up", "up", "up", "up"]
+    assert err.getvalue() == f"{again}closed\nbox: docker compose up failed\n"
+    out, err = io.StringIO(), io.StringIO()
+    runner = Fading(ps=[lost])
+    assert finish({"compose.yaml": WEB}, "box", "/srv/x", NAMED, runner, 9, out, err) == 1
+    assert runner.steps() == ["swap", "up", "ps", "ps", "ps", "ps"]
+    assert err.getvalue() == f"{again}closed\n"
+
+
+UP_HINT = (
+    f"box: the up step of {HELPER} predates the detached docker compose up, "
+    "a lost connection can stop it half way; "
+    "run the aye host-init script of this host again\n"
+)
+GOES_ON = "box: docker compose may still be running on the host, deploy again to see how it ends\n"
+UP_BROKE = "box: docker compose up failed\n"
+
+
+@pytest.mark.parametrize(
+    ("steps", "answer", "said"),
+    [
+        (HELPER_STEPS, Result(0, "detached\n"), ""),
+        (HELPER_STEPS, Result(0), UP_HINT),
+        (HELPER_STEPS, Result(0, "not detached\n"), UP_HINT),
+        (HELPER_STEPS, Result(1, "", " boom \n"), f"boom\n{UP_BROKE}{UP_HINT}"),
+        (HELPER_STEPS, Result(1, "detached\n", "boom"), f"boom\n{UP_BROKE}"),
+        (HELPER_STEPS, Result(TIMED_OUT, "", "late"), f"late\n{UP_BROKE}{GOES_ON}"),
+        (NAMED, Result(TIMED_OUT, "", "late"), f"late\n{UP_BROKE}{GOES_ON}"),
+        (NAMED, Result(0), ""),
+        ({"up": f"sudo sh -c 'sudo -n {HELPER} x'"}, Result(0), ""),
+    ],
+)
+def test_up_says_when_the_helper_is_too_old_to_outlive_the_connection(
+    steps: dict[str, str], answer: Result, said: str
+) -> None:
+    runner = Scripted(**{steps["up"]: answer})
+    err = io.StringIO()
+    assert bring_up("box", steps, runner, 7, err) is (answer.code == 0)
+    assert runner.calls == [(["ssh", "box", steps["up"]], None, 7)]
+    assert err.getvalue() == said
+
+
+def test_an_unreachable_host_gets_no_hint_about_its_helper(naps: list[float]) -> None:
+    err = io.StringIO()
+    runner = Scripted(**{HELPER_STEPS["up"]: Result(UNREACHABLE)})
+    assert bring_up("box", HELPER_STEPS, runner, 7, err) is False
+    assert UP_HINT not in err.getvalue()
+
+
+def stubs(directory: Path, **bodies: str) -> dict[str, str]:
+    directory.mkdir()
+    for name, body in bodies.items():
+        path = directory / name
+        path.write_text(
+            body if body[:2] == "#!" else f"#!/bin/sh\n{body}", encoding="utf-8", newline="\n"
+        )
+        path.chmod(0o755)
+    path_value = f"{directory.as_posix()}{os.pathsep}{os.environ.get('PATH', '')}"
+    return {**os.environ, "PATH": path_value}
+
+
+def host_tools() -> dict[str, str]:
+    return {name: f"#!/bin/sh\n{body}" for name, body in missing_host_tools().items()}
+
+
+def swapped(target: Path) -> Path:
+    target.mkdir()
+    (target / LOCK).touch()
+    return target
+
+
+def eventually(path: Path) -> bool:
+    deadline = time.monotonic() + WAIT
+    while time.monotonic() < deadline:
+        if path.exists():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+SLOW_DOCKER = """echo "$*" > called
+echo removed the old containers >&2
+touch started
+while [ ! -f release ]; do sleep 0.1; done
+echo started the new containers
+echo and their dependents >&2
+touch finished
+"""
+
+
+@needs_shell
+def test_compose_up_finishes_after_its_ssh_session_ended(tmp_path: Path) -> None:
+    target = swapped(tmp_path / "box")
+    env = stubs(tmp_path / "bin", docker=SLOW_DOCKER, **host_tools())
+    session = subprocess.Popen(
+        ["sh", "-c", up_script(target.as_posix())],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert session.stdout is not None and session.stderr is not None
+    try:
+        assert eventually(target / "started")
+        assert session.stdout.readline() == b"detached\n"
+        session.stdout.close()
+        session.stderr.close()
+        session.kill()
+        session.wait(WAIT)
+    finally:
+        (target / "release").touch()
+    assert eventually(target / "finished")
+    assert (target / "called").read_text("utf-8") == "compose up -d --remove-orphans\n"
+
+
+@needs_shell
+def test_up_hands_back_the_output_and_the_exit_code_of_compose(tmp_path: Path) -> None:
+    target = swapped(tmp_path / "box")
+    env = stubs(tmp_path / "bin", docker="echo one\necho two >&2\nexit 17\n", **host_tools())
+    script = up_script(target.as_posix())
+    done = subprocess.run(["sh", "-c", script], env=env, capture_output=True, check=False)
+    assert (done.returncode, done.stdout, done.stderr) == (17, b"detached\n", b"one\ntwo\n")
+    assert list(target.iterdir()) == [target / LOCK]
+
+
+@needs_shell
+def test_up_starts_nothing_on_a_host_without_the_tools_to_detach(tmp_path: Path) -> None:
+    env = stubs(tmp_path / "bin", docker="touch ran\n")
+    script = "command() { return 1; }\n" + up_script(tmp_path.as_posix())
+    done = subprocess.run(["sh", "-c", script], env=env, capture_output=True, check=False)
+    assert (done.returncode, done.stdout) == (1, b"detached\n")
+    assert done.stderr == b"setsid is not installed, docker compose up did not run\n"
+    assert not (tmp_path / "ran").exists()
+
+
+@needs_shell
+@pytest.mark.parametrize("tool", ["setsid", "flock"])
+def test_the_swap_moves_no_file_on_a_host_that_could_not_start_the_containers(
+    tmp_path: Path, tool: str
+) -> None:
+    target = tmp_path / "box"
+    assert sh(swap_script(target.as_posix()), tarball({"a.yml": "old"})).returncode == 0
+    before = {path.name for path in target.iterdir()}
+    script = f'command() {{ [ "$2" != {tool} ]; }}\n{swap_script(target.as_posix())}'
+    done = sh(script, tarball({"a.yml": "new", "b.yml": "b"}))
+    assert (done.returncode, done.stdout) == (1, b"")
+    refused = f"refused: {tool} is not installed, the containers could not be started\n"
+    assert done.stderr.decode() == refused
+    assert (target / "a.yml").read_text("utf-8") == "old"
+    assert {path.name for path in target.iterdir()} == before
+
+
+@needs_shell
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX file modes")
+def test_the_deploy_lock_is_a_file_only_the_deploying_user_can_open(tmp_path: Path) -> None:
+    target = tmp_path / "box"
+    script = f"umask 022\n{swap_script(target.as_posix())}"
+    assert sh(script, tarball({"a.yml": "a"})).returncode == 0
+    lock = target / LOCK
+    assert stat.S_IMODE(lock.stat().st_mode) == 0o600
+    first = lock.stat().st_ino
+    assert sh(script, tarball({"a.yml": "b"})).returncode == 0
+    assert lock.stat().st_ino == first
+    lock.unlink()
+    elsewhere = tmp_path / "elsewhere"
+    lock.symlink_to(elsewhere)
+    done = sh(script, tarball({"a.yml": "c"}))
+    assert (done.returncode, done.stdout) == (1, b"")
+    assert done.stderr.decode() == f"refused: {lock.as_posix()} is a symbolic link\n"
+    assert not elsewhere.exists()
+    assert (target / "a.yml").read_text("utf-8") == "b"
+
+
+@needs_shell
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.access("/etc/shadow", os.R_OK), reason="needs a plain POSIX user"
+)
+def test_the_swap_replaces_a_lock_that_another_account_left(tmp_path: Path) -> None:
+    target = swapped(tmp_path / "box")
+    (target / LOCK).chmod(0)
+    done = sh(swap_script(target.as_posix()), tarball({"a.yml": "a"}))
+    assert done.returncode == 0, done.stderr
+    assert stat.S_IMODE((target / LOCK).stat().st_mode) == 0o600
+
+
+@needs_shell
+@pytest.mark.skipif(shutil.which("flock") is None, reason="needs flock")
+def test_a_lock_on_the_deploy_directory_itself_blocks_no_deploy(tmp_path: Path) -> None:
+    target = swapped(tmp_path / "box")
+    env = stubs(tmp_path / "bin", docker="exit 0\n", **host_tools())
+    holder = subprocess.Popen(
+        ["flock", str(target), "sh", "-c", "echo held; read -r _"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    assert holder.stdin is not None and holder.stdout is not None
+    try:
+        assert holder.stdout.readline() == b"held\n"
+        moved = sh(swap_script(target.as_posix()), tarball({"a.yml": "a"}))
+        assert (moved.returncode, moved.stdout) == (0, b"changed a.yml\n")
+        up = sh_env(up_script(target.as_posix()), b"", env)
+        assert (up.returncode, up.stdout) == (0, b"detached\n")
+    finally:
+        holder.communicate(b"\n", timeout=WAIT)
+
+
+BUSY_FLOCK = """[ "$*" = "-n 9" ] || exit 3
+echo x >> "$TRIES"
+[ "$(grep -c x "$TRIES")" -gt "$BUSY" ]
+"""
+
+
+@needs_shell
+@pytest.mark.parametrize(("busy", "waited", "code"), [(0, 0, 0), (2, 2, 0), (3, 3, 0), (4, 3, 1)])
+def test_the_swap_waits_for_a_running_compose_up_and_gives_up_in_the_end(
+    tmp_path: Path, busy: int, waited: int, code: int
+) -> None:
+    target = tmp_path / "box"
+    env = stubs(tmp_path / "bin", **{**host_tools(), "flock": BUSY_FLOCK, "sleep": "exit 0\n"})
+    env |= {"TRIES": (tmp_path / "tries").as_posix(), "BUSY": str(busy)}
+    script = swap_script(target.as_posix())
+    assert "-ge 600 ]" in script
+    script = script.replace("-ge 600 ]", "-ge 3 ]")
+    blob = tarball({"a.yml": "a"})
+    done = subprocess.run(
+        ["sh", "-c", script], env=env, input=blob, capture_output=True, check=False
+    )
+    assert done.returncode == code, done.stderr
+    assert done.stdout.count(b"waiting\n") == waited
+    assert (target / "a.yml").exists() is (code == 0)
+    refused = f"refused: an earlier deploy still starts containers in {target.as_posix()}\n"
+    assert done.stderr.decode() == ("" if code == 0 else refused)
+
+
+@needs_shell
+@pytest.mark.parametrize(("busy", "waited", "code"), [(0, 0, 0), (3, 3, 0), (4, 3, 1)])
+def test_up_waits_for_an_earlier_compose_up_and_starts_nothing_when_it_gives_up(
+    tmp_path: Path, busy: int, waited: int, code: int
+) -> None:
+    target = swapped(tmp_path / "box")
+    fakes = {"docker": "touch ran\n", "flock": BUSY_FLOCK, "sleep": "exit 0\n"}
+    env = stubs(tmp_path / "bin", **{**host_tools(), **fakes})
+    env |= {"TRIES": (tmp_path / "tries").as_posix(), "BUSY": str(busy)}
+    script = up_script(target.as_posix())
+    assert "-ge 600 ]" in script
+    done = sh_env(script.replace("-ge 600 ]", "-ge 3 ]"), b"", env)
+    assert done.returncode == code, done.stderr
+    assert done.stdout == b"detached\n" + b"waiting\n" * waited
+    assert (target / "ran").exists() is (code == 0)
+    refused = (
+        f"refused: an earlier deploy still starts containers in {target.as_posix()},"
+        " docker compose up did not run\n"
+    )
+    assert done.stderr.decode() == ("" if code == 0 else refused)
+
+
+NFS_FLOCK = """[ "$*" = "-n 9" ] || exit 3
+echo locked >&9
+"""
+
+
+@needs_shell
+def test_the_lock_is_open_for_writing_as_an_exclusive_lock_on_nfs_asks(tmp_path: Path) -> None:
+    target = tmp_path / "box"
+    env = stubs(tmp_path / "bin", **{**host_tools(), "docker": "touch ran\n", "flock": NFS_FLOCK})
+    swap = swap_script(target.as_posix()).replace("-ge 600 ]", "-ge 0 ]")
+    blob = tarball({"a.yml": "a"})
+    done = subprocess.run(["sh", "-c", swap], env=env, input=blob, capture_output=True, check=False)
+    assert (done.returncode, done.stderr) == (0, b"")
+    up = up_script(target.as_posix()).replace("-ge 600 ]", "-ge 0 ]")
+    done = subprocess.run(["sh", "-c", up], env=env, capture_output=True, check=False)
+    assert (done.returncode, done.stderr) == (0, b"")
+    assert (target / "ran").exists()
+    assert (target / LOCK).read_text("utf-8") == "locked\nlocked\n"
+
+
+@needs_shell
+@pytest.mark.skipif(shutil.which("flock") is None, reason="needs flock")
+def test_a_swap_moves_no_file_while_an_earlier_compose_up_still_runs(tmp_path: Path) -> None:
+    target = swapped(tmp_path / "box")
+    env = stubs(tmp_path / "bin", docker=SLOW_DOCKER, **host_tools())
+    up = subprocess.Popen(
+        ["sh", "-c", up_script(target.as_posix())],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        assert eventually(target / "started")
+        swap = subprocess.Popen(
+            ["sh", "-c", swap_script(target.as_posix())],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert swap.stdin is not None and swap.stdout is not None
+        swap.stdin.write(tarball({"a.yml": "a"}))
+        swap.stdin.close()
+        swap.stdin = None
+        assert swap.stdout.readline() == b"waiting\n"
+        assert not (target / "a.yml").exists()
+    finally:
+        (target / "release").touch()
+    assert up.wait(WAIT) == 0
+    swap.communicate(timeout=WAIT)
+    assert swap.returncode == 0
+    assert (target / "a.yml").exists()

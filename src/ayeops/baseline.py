@@ -19,6 +19,11 @@ EMPTY = "ok_empty"
 WEEK_LABEL = "aye_week"
 HOST_LABELS = ("project", "group")
 PANEL_SLOTS = 100000
+DAY_SECONDS = 86400
+WINDOW_SECONDS = {"m": 60, "h": 3600}
+RETENTION_RULE = "baseline-retention"
+
+Problem = tuple[str, str, str]
 
 
 def is_baseline(alert: dict[str, Any]) -> bool:
@@ -402,3 +407,40 @@ def spec_problems(path: str, spec: dict[str, Any]) -> list[tuple[str, str, str]]
             )
         )
     return problems
+
+
+def history_seconds(spec: dict[str, Any], weeks: int) -> int:
+    window = str(settings(spec)["window"])
+    return weeks * 7 * DAY_SECONDS + int(window[:-1]) * WINDOW_SECONDS[window[-1]]
+
+
+def history_days(spec: dict[str, Any], weeks: int) -> int:
+    return -(-history_seconds(spec, weeks) // DAY_SECONDS)
+
+
+def retention_problems(path: str, spec: dict[str, Any], store: str, seconds: int) -> list[Problem]:
+    if seconds >= history_seconds(spec, LEARN_WEEKS):
+        return []
+    return [
+        (
+            path,
+            RETENTION_RULE,
+            f"the baseline needs {LEARN_WEEKS} earlier weeks and {store} keeps fewer, so it stays"
+            f" learning and never fires: set it to {history_days(spec, WEEKS)}d"
+            f" (at least {history_days(spec, LEARN_WEEKS)}d)",
+        )
+    ]
+
+
+def retention_warnings(path: str, spec: dict[str, Any], store: str, seconds: int) -> list[Problem]:
+    learns = seconds >= history_seconds(spec, LEARN_WEEKS)
+    if not learns or seconds >= history_seconds(spec, WEEKS):
+        return []
+    return [
+        (
+            path,
+            RETENTION_RULE,
+            f"the baseline compares {WEEKS} earlier weeks and {store} keeps fewer, so one odd week"
+            f" moves the usual level: set it to {history_days(spec, WEEKS)}d",
+        )
+    ]

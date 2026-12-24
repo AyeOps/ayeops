@@ -53,8 +53,10 @@
         "properties": {
           "env": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/env"}},
           "when": {"type": "string", "minLength": 1},
+          "each": {"type": "string", "minLength": 1},
           "format": {"enum": ["hex", "base64", "base64url", "garage-key-id", "copy"]},
           "bytes": {"type": "integer", "minimum": 8, "maximum": 64},
+          "local": {"type": "boolean"},
           "from": {"type": "string", "minLength": 1}
         },
         "allOf": [
@@ -68,7 +70,10 @@
           },
           {
             "if": {"properties": {"format": {"const": "copy"}}},
-            "then": {"required": ["from"], "not": {"required": ["bytes"]}}
+            "then": {
+              "required": ["from"],
+              "not": {"anyOf": [{"required": ["bytes"]}, {"required": ["local"]}]}
+            }
           }
         ]
       }

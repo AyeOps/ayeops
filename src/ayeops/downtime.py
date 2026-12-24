@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ayeops import links
 from ayeops.baseline import DAYS, minutes
 from ayeops.manifest import Manifest
+from ayeops.metricstore import reports_to
+from ayeops.promql import labelled
 
 Problem = tuple[str, str, str]
 Guard = tuple[str, str]
@@ -21,6 +23,7 @@ DURATION = re.compile(r"([0-9]+)([mhd])")
 FRESH = 180
 NODE_JOB = 'job="node"'
 NODE_WINDOW = "1d"
+NODE_SERVICES = {"node-exporter", "vmagent"}
 EPOCH_WEEKDAY = DAYS.index("thu")
 GONE_AFTER = DAY
 GONE_MIN = HOUR
@@ -39,7 +42,11 @@ def node_up(selector: str, window: str) -> str:
 
 
 def hosts_down(selector: str, window: str) -> str:
-    return f"max by (host) ({node_up(selector, window)}) == 0"
+    return f"{host_up(selector, window)} == 0"
+
+
+def host_up(selector: str, window: str) -> str:
+    return f"max by (host) ({node_up(selector, window)})"
 
 
 NODE_UP = node_up(NODE_JOB, NODE_WINDOW)
@@ -104,16 +111,66 @@ def maintenance_hosts(manifest: Manifest) -> dict[str, str]:
     }
 
 
-def host_vector(host: str, expr: str) -> str:
-    return f'label_replace({expr}, "host", "{host}", "", "")'
-
-
 def host_set(hosts: list[str]) -> str:
-    return " or ".join(host_vector(host, "vector(1)") for host in hosts)
+    return labelled("host", dict.fromkeys(hosts, "1"))
 
 
 def in_maintenance(windows: dict[str, str]) -> str:
-    return " or ".join(host_vector(host, expr) for host, expr in windows.items())
+    return labelled("host", windows)
+
+
+def grafana_store(manifest: Manifest) -> str | None:
+    hosts = sorted(manifest.hosts)
+    return next((host for host in hosts if "grafana" in manifest.host_modules(host)), None)
+
+
+def reports_node(manifest: Manifest, host: str, store: str) -> bool:
+    if "node" not in manifest.host_modules(host) or NODE_SERVICES & manifest.reserved_on(host):
+        return False
+    return reports_to(manifest, host, store)
+
+
+def declared_hosts(manifest: Manifest) -> dict[str, str]:
+    store = grafana_store(manifest)
+    if store is None:
+        return {}
+    return {
+        host: host_series(manifest.project, manifest.host_group(host))
+        for host in sorted(manifest.hosts)
+        if reports_node(manifest, host, store)
+    }
+
+
+def host_series(project: str, group: str | None) -> str:
+    grouped = f', "group", "{group}"' if group else ""
+    return f'label_set(1, "project", "{project}"{grouped})'
+
+
+def declared_down(declared: dict[str, str], up: str) -> str:
+    return (
+        f"WITH (declared = {labelled('host', declared)})"
+        f" declared - on (host) group_left () ({up}) or declared"
+    )
+
+
+REST_OPEN = " or declared or ("
+REST_CLOSE = ") unless on (host) (declared)"
+
+
+def host_down_expr(plain: str, declared: dict[str, str]) -> str:
+    if not declared:
+        return plain
+    down = declared_down(declared, host_up(NODE_JOB, NODE_WINDOW))
+    return f"{down} or ({plain.strip()}{REST_CLOSE}"
+
+
+def rest_of(expr: str) -> str:
+    _, opened, rest = expr.partition(REST_OPEN)
+    return rest.removesuffix(REST_CLOSE) if opened else expr
+
+
+def gone_up(hosts: list[str], after: int) -> str:
+    return f'max_over_time(up{{{NODE_JOB}, host=~"{"|".join(hosts)}"}}[{span(after)}])'
 
 
 def gone_term(hosts: list[str], after: int) -> str:
@@ -125,12 +182,30 @@ def gone_term(hosts: list[str], after: int) -> str:
     )
 
 
-def gone_expr(volatile: dict[str, int]) -> str:
+def by_duration(volatile: dict[str, int]) -> list[tuple[int, list[str]]]:
     groups: dict[int, list[str]] = {}
     for host, after in volatile.items():
         groups.setdefault(after, []).append(host)
-    terms = " or ".join(f"({gone_term(hosts, after)})" for after, hosts in sorted(groups.items()))
+    return sorted(groups.items())
+
+
+def gone_expr(volatile: dict[str, int]) -> str:
+    terms = " or ".join(f"({gone_term(hosts, after)})" for after, hosts in by_duration(volatile))
     return f"1 - ({terms})"
+
+
+def declared_gone_expr(volatile: dict[str, int], declared: dict[str, str]) -> str:
+    seen = " or ".join(gone_up(hosts, after) for after, hosts in by_duration(volatile))
+    return declared_down(declared, f"max by (host) ({seen})")
+
+
+def host_gone_expr(volatile: dict[str, int], declared: dict[str, str]) -> str:
+    known = {host: after for host, after in volatile.items() if host in declared}
+    rest = {host: after for host, after in volatile.items() if host not in declared}
+    terms = [declared_gone_expr(known, {host: declared[host] for host in known})] if known else []
+    if rest:
+        terms.append(gone_expr(rest))
+    return " or ".join(terms)
 
 
 def volatile_down(host: str, after: int) -> str:
@@ -141,11 +216,21 @@ def volatile_down(host: str, after: int) -> str:
 class Downtime:
     volatile: dict[str, int]
     windows: dict[str, str]
-    linked: bool = False
+    probers: tuple[str, ...] = ()
+    declared: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def steady(self) -> dict[str, str]:
+        return {host: series for host, series in self.declared.items() if host not in self.volatile}
 
 
 def downtime_of(manifest: Manifest) -> Downtime:
-    return Downtime(volatile_hosts(manifest), maintenance_hosts(manifest), links.linked(manifest))
+    return Downtime(
+        volatile_hosts(manifest),
+        maintenance_hosts(manifest),
+        links.link_probers(manifest),
+        declared_hosts(manifest),
+    )
 
 
 def guarded(alert: dict[str, Any], guards: list[Guard]) -> dict[str, Any]:
@@ -167,8 +252,8 @@ def window_guards(down: Downtime) -> list[Guard]:
 def alert_guards(name: str, hold: bool, down: Downtime) -> list[Guard]:
     if name == HOST_DOWN:
         first = [("host", host_set(list(down.volatile)))] if down.volatile else []
-        if down.linked:
-            first.append(("host", links.UNREACHABLE))
+        if down.probers:
+            first.append(("host", links.unreachable(down.probers)))
     elif name == HOST_GONE:
         first = []
     else:
@@ -178,8 +263,10 @@ def alert_guards(name: str, hold: bool, down: Downtime) -> list[Guard]:
 
 def module_alert(alert: dict[str, Any], hold: bool, down: Downtime) -> dict[str, Any]:
     name = str(alert["name"])
+    if name == HOST_DOWN:
+        alert = {**alert, "expr": host_down_expr(str(alert["expr"]), down.steady)}
     if name == HOST_GONE:
-        alert = {**alert, "expr": gone_expr(down.volatile)}
+        alert = {**alert, "expr": host_gone_expr(down.volatile, down.declared)}
     if name == links.LINK_DOWN and down.windows:
         alert = {**alert, "expr": links.link_down_expr(down.windows)}
     return guarded(alert, alert_guards(name, hold, down))

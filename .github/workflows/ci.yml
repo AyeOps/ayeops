@@ -22,6 +22,8 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: "0.13.9"
+          require-checksums: true
           enable-cache: true
       - run: uv sync --locked
       - name: lint
@@ -100,6 +102,9 @@ jobs:
             docker compose --env-file .env.example -f "${host}compose.yaml" config -q
           done
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.9"
+          require-checksums: true
       - name: quickstart composes with the documented .env
         run: |
           uv run --locked aye render examples/quickstart.yaml -o rendered
@@ -129,6 +134,8 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: "0.13.9"
+          require-checksums: true
           enable-cache: false
       - name: GitHub Actions static analysis
         env:

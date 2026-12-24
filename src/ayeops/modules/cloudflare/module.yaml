@@ -78,6 +78,7 @@ services:
       - ayeops_cloudflare_origin_errors
       - ayeops_cloudflare_usage
       - ayeops_cloudflare_query_success
+      - ayeops_cloudflare_poll_timestamp_seconds
     alerts:
       - target-down
       - cloudflare-edge-5xx
@@ -85,6 +86,7 @@ services:
       - cloudflare-cache-ratio-drop
       - cloudflare-free-limit
       - cloudflare-query-failing
+      - cloudflare-exporter-stale
     logs: docker
     status:
       internal: analytics of the edge, the proxied sites carry the public marks
@@ -133,6 +135,14 @@ alerts:
     severity: warning
     summary: "The {{ .Labels.dataset }} query for {{ .Labels.target }} has failed for 30 minutes"
     runbook: cloudflare-query-failing
+  - name: cloudflare-exporter-stale
+    title: Cloudflare exporter stopped polling
+    expr: time() - max by (host, project, group) (ayeops_cloudflare_poll_timestamp_seconds) > bool max by (host, project, group) (ayeops_cloudflare_poll_max_age_seconds)
+    for: 10m
+    severity: warning
+    summary: "The Cloudflare exporter on {{ .Labels.host }} has not finished a poll for more than three intervals, its numbers are frozen"
+    runbook: cloudflare-exporter-stale
+    dashboard: {uid: ayeops-cloudflare, panel: 17}
 dashboards: [cloudflare.json]
 files:
   - src: files/cloudflare_exporter.py

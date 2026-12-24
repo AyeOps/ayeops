@@ -5,6 +5,7 @@ import re
 from collections.abc import Iterator
 from typing import Any
 
+from ayeops.downtime import rest_of
 from ayeops.logs import loki_url
 from ayeops.manifest import Manifest
 from ayeops.registry import Module, load_modules
@@ -127,17 +128,17 @@ HELD_MARKER = ") unless on (host) ("
 
 
 def unheld(expr: str) -> str:
-    if not expr.startswith("(") or HELD_MARKER not in expr:
+    if not expr.startswith("("):
         return expr
-    inner = expr[1 : expr.index(HELD_MARKER)]
-    return inner if expr.endswith(f" or 0 * ({inner})") else expr
+    inners = (expr[1 : found.start()] for found in re.finditer(re.escape(HELD_MARKER), expr))
+    return next((inner for inner in inners if expr.endswith(f" or 0 * ({inner})")), expr)
 
 
 def rule_expr(rule: dict[str, Any]) -> str:
     for query in rule.get("data") or []:
         expr = (query.get("model") or {}).get("expr")
         if expr:
-            return unheld(str(expr))
+            return rest_of(unheld(str(expr)))
     return ""
 
 
@@ -202,6 +203,8 @@ def env_settings(value: Any, key: str = "") -> Iterator[str]:
 
 
 def secret_names(manifest: Manifest, modules: dict[str, Module]) -> list[str]:
+    from ayeops.permissions import host_generated
+
     names: set[str] = set()
     used = {name for host in manifest.hosts for name in manifest.host_modules(host)}
     for name in sorted(used & set(modules)):
@@ -212,6 +215,7 @@ def secret_names(manifest: Manifest, modules: dict[str, Module]) -> list[str]:
             names.update(env for env in entry.get("env") or [] if ENV_NAME.match(str(env)))
     for host in manifest.hosts:
         names.update(env_settings(manifest.host_modules(host)))
+        names.update(item.env for item in host_generated(manifest, modules, host))
     return sorted(names)
 
 

@@ -120,6 +120,8 @@ def generated_spec() -> dict[str, Any]:
         {"env": ["AYE_X"], "format": "garage-key-id", "from": "AYE_Y on central"},
         {"env": ["AYE_X"], "format": "copy"},
         {"env": ["AYE_X"], "format": "copy", "from": "AYE_Y on central", "bytes": 16},
+        {"env": ["AYE_X"], "format": "copy", "from": "AYE_Y on central", "local": True},
+        {"env": ["AYE_X"], "format": "hex", "bytes": 16, "local": "yes"},
     ],
 )
 def test_the_module_schema_refuses_a_generated_entry_without_a_clear_shape(
@@ -138,6 +140,7 @@ def test_the_module_schema_refuses_a_generated_entry_without_a_clear_shape(
     [
         {"env": ["AYE_X"], "format": "base64url", "bytes": 32},
         {"env": ["AYE_X"], "format": "garage-key-id"},
+        {"env": ["AYE_X"], "format": "hex", "bytes": 16, "local": True},
         {"env": ["AYE_X"], "format": "copy", "from": "AYE_Y on central"},
     ],
 )
@@ -153,6 +156,18 @@ def test_the_catalog_knows_every_built_in_name_and_its_module() -> None:
     assert (rpc.module, rpc.format, rpc.size) == ("objectstore", "hex", 32)
     assert catalog["AYE_OFFSITE_ACCESS_KEY_ID"].copied
     assert not rpc.copied
+
+
+def test_the_catalog_leaves_out_the_names_a_manifest_makes() -> None:
+    assert not [name for name in catalog_generated(load_modules()) if "{" in name or not name]
+
+
+def test_a_generated_entry_repeats_for_each_item() -> None:
+    spec = generated_spec()
+    spec["generated"] = [
+        {"env": ["{{ item.env }}"], "each": "metrics_ingest", "format": "hex", "bytes": 16}
+    ]
+    assert spec_problems("modules.status", spec) == []
 
 
 def test_a_host_lists_each_name_once_sorted_with_its_rendered_source() -> None:
@@ -174,7 +189,7 @@ def test_a_host_lists_each_name_once_sorted_with_its_rendered_source() -> None:
     ("key", "pattern", "length"),
     [
         ("AYE_OBJECTSTORE_RPC_SECRET", "hex", 64),
-        ("AYE_SECRETS_ENCRYPTION_KEY", "hex", 32),
+        ("AYE_ERRORS_DB_PASSWORD", "hex", 48),
         ("AYE_OBJECTSTORE_ADMIN_TOKEN", "base64", 44),
         ("AYE_AUTH_COOKIE_SECRET", "base64url", 43),
         ("AYE_OBJECTSTORE_ACCESS_KEY_ID", "garage-key-id", 26),
@@ -326,12 +341,15 @@ def test_gen_for_a_host_names_the_copies_it_leaves_to_the_owner(
         f"secrets: AYE_OFFSITE_RESTIC_PASSWORD in prod:/web: created, 44 characters,"
         f" sha256 {fingerprint(restic)}",
         "secrets: prod:/web: generated 1, kept 1 existing value(s)",
+        "secrets: AYE_LOGS_WRITE_TOKEN in prod:/web: missing, copy"
+        " AYE_LOGS_INGEST_TOKEN on central",
         "secrets: AYE_METRICS_WRITE_TOKEN in prod:/web: missing, copy"
-        " AYE_METRICS_INGEST_TOKEN on central",
+        " AYE_METRICS_INGEST_TOKEN_EDGE on central",
         "secrets: AYE_OFFSITE_REST_PASSWORD in prod:/web: missing, copy"
         " AYE_RESTSTORE_EDGE_PASSWORD on central, when it runs rest-server",
         "secrets: AYE_OFFSITE_SECRET_ACCESS_KEY in prod:/web: missing, copy"
-        " AYE_OBJECTSTORE_SECRET_ACCESS_KEY on central, when it runs Garage",
+        " AYE_OBJECTSTORE_SECRET_ACCESS_KEY on central, when it runs Garage"
+        " (one key for every client, it can delete the copies of all)",
     ]
 
 

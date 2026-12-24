@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AccessKeys } from "../src/access";
 import { ACCESS_HEADER } from "../src/admin";
 import { handle } from "../src/app";
 import { runMinute } from "../src/cron";
+import type { Database } from "../src/db";
 import {
   ACCESS,
   FakeCerts,
@@ -22,7 +23,7 @@ const KEY = await rsaKey("acme-2026-10");
 const KEYS = new AccessKeys(new FakeCerts([KEY]).fetcher);
 const TOKEN = await signJwt(KEY, accessClaims(NOW));
 
-function admin(db: Db, path: string, method: string, body?: unknown, host?: string) {
+function admin(db: Database, path: string, method: string, body?: unknown, host?: string) {
   return handle(
     request(
       path,
@@ -91,6 +92,30 @@ describe("incidents", () => {
     expect(
       db.rows("SELECT state FROM minutes WHERE component_id = 'payments-checkout'"),
     ).toEqual([{ state: "operational" }]);
+  });
+
+  it("are accepted once when the snapshot cannot be rebuilt, and shown after the next minute", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const db = acmeDatabase();
+    expect(await (await handle(request("/?lang=en"), db, NOW)).text()).not.toContain("Checkout fails");
+    const overloaded = new Error("D1_ERROR: overloaded");
+    const failing: Database = {
+      prepare(query) {
+        if (query.startsWith("INSERT INTO snapshots")) {
+          throw overloaded;
+        }
+        return db.prepare(query);
+      },
+      batch: (statements) => db.batch(statements),
+    };
+    const created = await admin(failing, "/api/admin/incidents", "POST", INCIDENT);
+    expect(created.status).toBe(201);
+    expect(await created.json()).toEqual({ id: 1 });
+    expect(logged).toHaveBeenCalledWith("snapshot of acme not rebuilt after an admin change", overloaded);
+    logged.mockRestore();
+    const net = new FakeNet();
+    await runMinute(db, NOW + 60, net.fetcher, net.clock);
+    expect(await (await handle(request("/?lang=en"), db, NOW + 60)).text()).toContain("Checkout fails");
   });
 
   it("refuse components the tenant does not have", async () => {

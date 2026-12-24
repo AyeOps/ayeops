@@ -195,6 +195,13 @@ Find out why the tag moved, then repin with `ci/image_digest.py --write`. A pull
 never blocked by a pin it does not touch, because official images move their tags on every
 base-image rebuild.
 
+Every workflow that installs uv names the same version and sets `require-checksums`, so
+`setup-uv` refuses a binary whose SHA-256 it does not carry; `constraints` in `renovate.json`
+holds the version Renovate's own commands use, the uv image of the
+[end-to-end box](docs/e2e.md#the-box) has it too, and a test keeps them equal. The build backend and
+its dependencies are pinned in `build-system.requires` and, with hashes in `uv.lock`, in the
+dependency group `build`; a test keeps the two lists equal, and Renovate moves both.
+
 Every job of a pull request runs on `ubuntu-latest`, whatever the repository variables say.
 Only a push to `main`, a schedule or a manual run of `ci`, `mutants`, `image-tags`, `vulns` and
 `codeql` follows the runner labels of the repository variable `AYE_RUNS_ON` (`ubuntu-latest`
@@ -275,7 +282,20 @@ an image fails as well and says which, after three tries.
 Renovate opens a fix for a vulnerability it learns of from a GitHub alert or from
 [OSV](https://osv.dev/) (`vulnerabilityAlerts` and `osvVulnerabilityAlerts` in
 `renovate.json`) at once, outside the Monday schedule and without the two-week wait, in its own
-pull request labelled `security`; a person still merges it.
+pull request labelled `security`; a person still merges it. Neither source knows container
+images, so an image has no such fast lane. Its update comes in the weekly pull request: at once
+for an official image and for a registry that gives no push date (GHCR, Quay), after two weeks
+for the rest. Renovate never changes the suffix of a tag, and a publisher may put a patch release
+on the next Alpine only (`9.2.1-alpine3.24`, then `9.2.2-alpine3.25`), so that move is made by hand.
+The `patches` job of `image-tags` checks every Monday that updates arrive: it fails when a pin of a
+module template has had a later patch release, of the same variant or on one of the next two
+Alpine minors, for more than four weeks. The same version on a newer Alpine is no failure. A
+release is as old as the build date of its image. An official image is built again under its tag,
+so there it is the date of the oldest commit since which its Dockerfile has named that version.
+Where the image does not say which directory its Dockerfile is in (busybox), or the Dockerfile
+does not name the version, it is the date of the commit the image was built from, which a later
+change makes younger. Move the pin by hand then and look for the reason in Renovate's log. An advisory of an upstream project that cannot wait for Monday is a pull request
+by hand as well: Trivy knows the packages in an image, not always the product itself.
 
 ## Rules of this repository
 
@@ -335,7 +355,7 @@ Get the pin with the read-only script, which asks the registry for the index dig
 HEAD against its pull limit) and refuses a single-platform manifest:
 
 ```sh
-uv run python -I ci/image_digest.py grafana/grafana:13.2.7
+uv run python -I ci/image_digest.py grafana/grafana:13.2.9
 uv run python -I ci/image_digest.py --write --file src/ayeops/modules/grafana/compose.yaml.j2
 uv run python -I ci/image_digest.py --check --file examples/rendered/central/compose.yaml
 ```
@@ -346,7 +366,7 @@ Renovate's image manager reads the tag and the digest together, so a version bum
 and a new digest under an unchanged tag comes in the weekly container images pull request.
 An image branch also renders `examples/rendered` again (`postUpgradeTasks` in `renovate.json`),
 because the render lists every image in more places than the `image:` lines; the host that
-runs Renovate must allow that command ([updates](docs/modules.md#post-upgrade-commands)), or the
+runs Renovate must allow its two commands ([updates](docs/modules.md#post-upgrade-commands)), or the
 render is left to whoever takes the pull request. Tests compare rendered images with the pin of
 the template (`pinned` in `tests/conftest.py`) rather than naming a tag, so a bump needs no test
 change. The versions named in the docs, `docs/modules.md` first, are still updated by hand; a

@@ -186,6 +186,10 @@ permissions:
     grants:
       - "read only: connect to {{ item.database or 'the database' }} and SELECT on the tables the dashboards query, nothing else"
 generated:
+  - env: [AYE_LOGS_READ_TOKEN]
+    when: "logs_token_server"
+    format: copy
+    from: "AYE_LOGS_QUERY_TOKEN on {{ logs_token_server }}"
   - env: [AYE_GRAFANA_ADMIN_USER]
     format: hex
     bytes: 8

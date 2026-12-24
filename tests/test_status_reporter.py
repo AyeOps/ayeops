@@ -576,6 +576,58 @@ def test_metrics_show_the_last_successful_push_and_the_failures() -> None:
     assert 'ayeops_status_push_failures_total{reason="transient"} 0' in text
 
 
+def notices_answer(state: str, error: str = "") -> tuple[int, bytes]:
+    answer = {"accepted": 2, "notices": {"state": state, "error": error}}
+    return 202, json.dumps(answer).encode()
+
+
+@pytest.mark.parametrize(("state", "value"), [("ok", 1), ("refused", 0), ("unchecked", 0)])
+def test_the_push_answer_says_whether_the_telegram_notices_get_through(
+    state: str, value: int
+) -> None:
+    harness = Harness()
+    harness.http.answer(PUSH, notices_answer(state))
+    harness.reporter.tick()
+    text = harness.reporter.metrics()
+    assert f"\nayeops_status_notices_ok {value}\n" in text
+    assert "# TYPE ayeops_status_notices_ok gauge" in text
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [b'{"accepted": 2}', b'{"accepted": 2, "notices": null}', b'{"notices": {}}', b"[]", b"ok"],
+)
+def test_without_notices_in_the_answer_there_is_no_notices_metric(answer: bytes) -> None:
+    harness = Harness()
+    harness.http.answer(PUSH, notices_answer("refused"), (202, answer))
+    harness.reporter.tick()
+    assert "ayeops_status_notices_ok" in harness.reporter.metrics()
+    assert harness.reporter.tick().ok
+    assert "ayeops_status_notices_ok" not in harness.reporter.metrics()
+
+
+def test_a_failed_push_keeps_the_last_known_notices() -> None:
+    harness = Harness()
+    harness.http.answer(PUSH, notices_answer("refused"), (401, b"{}"))
+    harness.reporter.tick()
+    harness.reporter.tick()
+    assert "ayeops_status_notices_ok 0" in harness.reporter.metrics()
+
+
+def test_a_change_of_the_notices_is_logged_once_with_the_reason(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    harness = Harness()
+    refused = notices_answer("refused", "400 Bad Request: chat not found")
+    harness.http.answer(PUSH, refused, refused, notices_answer("ok"))
+    for _ in range(4):
+        harness.reporter.tick()
+    assert [line for line in log_lines(capsys) if line["event"] == "notices"] == [
+        {"event": "notices", "state": "refused", "error": "400 Bad Request: chat not found"},
+        {"event": "notices", "state": "ok", "error": ""},
+    ]
+
+
 def test_failures_are_logged_every_round_and_recoveries_once(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

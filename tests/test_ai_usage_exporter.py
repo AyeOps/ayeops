@@ -4,7 +4,10 @@ import importlib.util
 import json
 import re
 import sys
+import threading
+import urllib.error
 import urllib.parse
+import urllib.request
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta, timezone
 from types import ModuleType
@@ -15,7 +18,8 @@ import yaml
 
 from ayeops.registry import Module
 from ayeops.render import _jinja
-from tests.conftest import ROOT, rules_hit
+from tests.broken_http import BROKEN, answering, refused
+from tests.conftest import ROOT, WAIT, rules_hit
 
 MODULES = ROOT / "src" / "ayeops" / "modules"
 FIXTURES = ROOT / "tests" / "fixtures" / "ai-usage"
@@ -624,10 +628,21 @@ def test_alert_and_dashboard_expressions_name_only_exported_metrics(
     assert set(re.findall(r'"(ayeops_ai_[a-z0-9_]+)"', source)) <= set(ai.HELP)
 
 
+def test_the_spike_alert_joins_on_the_comparison_because_a_number_has_no_provider_to_match(
+    modules: dict[str, Module],
+) -> None:
+    alerts = {alert["name"]: alert for alert in modules["ai-usage"].alerts}
+    assert alerts["ai-spend-spike"]["expr"] == (
+        "sum by (provider) (ayeops_ai_cost_day_usd) "
+        "> bool on (provider) (3 * ayeops_ai_cost_daily_median_7d_usd) "
+        "and sum by (provider) (ayeops_ai_cost_day_usd) > on (provider) ayeops_ai_spike_floor_usd"
+    )
+
+
 def test_the_spike_alert_needs_both_the_ratio_and_the_floor(modules: dict[str, Module]) -> None:
     alerts = {alert["name"]: alert for alert in modules["ai-usage"].alerts}
     spike = alerts["ai-spend-spike"]["expr"]
-    assert "> bool 3 * on (provider) ayeops_ai_cost_daily_median_7d_usd" in spike
+    assert "> bool on (provider) (3 * ayeops_ai_cost_daily_median_7d_usd)" in spike
     assert (
         "and sum by (provider) (ayeops_ai_cost_day_usd) > on (provider) ayeops_ai_spike_floor_usd"
         in spike
@@ -694,3 +709,120 @@ def test_the_module_passes_the_check_with_providers(data: dict[str, Any]) -> Non
 )
 def test_the_schema_refuses_bad_settings(data: dict[str, Any], settings: dict[str, Any]) -> None:
     assert "module-settings" in rules_hit(with_module(data, settings))
+
+
+@pytest.mark.parametrize("raw", BROKEN.values(), ids=BROKEN)
+def test_a_broken_response_fails_its_report_and_the_poll_goes_on(raw: bytes) -> None:
+    get = FakeGet()
+    ex, logs = exporter(get)
+    ex.refresh(NOW)
+    with answering(raw) as url:
+        for client in ex.clients.values():
+            client._get = lambda _, headers: ai.http_get(url, headers)
+        ex.refresh(NOW + timedelta(minutes=15))
+    metrics = series(ex.metrics())
+    success = {k: v for k, v in metrics.items() if k.startswith("ayeops_ai_query_success{")}
+    assert len(success) == 6
+    assert set(success.values()) == {0}
+    assert not any(name.startswith("ayeops_ai_cost_month_usd") for name in metrics)
+    assert metrics["ayeops_ai_poll_timestamp_seconds"] == NOW.timestamp() + 900
+    assert all(record["error"] for record in logs if record["event"] == "query_failed")
+
+
+def test_an_unreachable_api_is_a_provider_error_with_a_reason() -> None:
+    with pytest.raises(ai.ProviderError, match="urlopen error"):
+        ai.http_get(refused(), {})
+    assert ai.reason(TimeoutError()) == "TimeoutError"
+    assert ai.reason(OSError("e" * 400)) == "e" * 300
+
+
+def test_the_refresh_interval_comes_from_the_environment() -> None:
+    assert ai.config_from({"AYE_AI_REFRESH_SECONDS": "300"}).max_age == 1500
+    assert ai.config_from({}).refresh_seconds == ai.Config([]).refresh_seconds == 900
+
+
+class Stop(Exception):
+    pass
+
+
+def test_a_poll_that_raises_is_logged_and_the_next_one_still_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ex, logs = exporter(FakeGet())
+    polls: list[int] = []
+    naps: list[float] = []
+
+    def refresh() -> None:
+        polls.append(1)
+        raise RuntimeError("boom")
+
+    def sleep(seconds: float) -> None:
+        naps.append(seconds)
+        if len(naps) == 2:
+            raise Stop
+
+    monkeypatch.setattr(ex, "refresh", refresh)
+    with pytest.raises(Stop):
+        ai.run_forever(ex, sleep)
+    assert len(polls) == 2
+    assert naps == [900, 900]
+    assert logs == [{"event": "poll_crashed", "error": "RuntimeError('boom')"}] * 2
+
+
+def test_health_fails_once_the_last_complete_poll_is_older_than_three_intervals() -> None:
+    now = [1000.0]
+    ex, _ = exporter(FakeGet())
+    ex.clock = lambda: now[0]
+    ex.polled = 1000.0
+    server = ai.make_server(ex, 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        now[0] = 1000.0 + 3 * 900 + 600
+        with urllib.request.urlopen(f"{base}/health", timeout=WAIT) as response:
+            assert (response.status, response.read()) == (200, b"ok\n")
+        now[0] += 1
+        with pytest.raises(urllib.error.HTTPError) as stale:
+            urllib.request.urlopen(f"{base}/health", timeout=WAIT)
+        assert (stale.value.code, stale.value.read()) == (503, b"stale\n")
+        with urllib.request.urlopen(f"{base}/metrics", timeout=WAIT) as response:
+            text = response.read().decode()
+        assert "ayeops_ai_poll_timestamp_seconds 1000\n" in text
+        assert "ayeops_ai_poll_max_age_seconds 3300\n" in text
+        with pytest.raises(urllib.error.HTTPError) as missing:
+            urllib.request.urlopen(f"{base}/other", timeout=WAIT)
+        assert missing.value.code == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_poll_that_raises_does_not_renew_the_poll_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    ex, _ = exporter(FakeGet())
+    ex.polled = 1.0
+
+    def crash(*args: Any) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ex, "collect", crash)
+    ai.poll_once(ex)
+    assert ex.polled == 1.0
+    monkeypatch.undo()
+    ai.poll_once(ex)
+    assert ex.polled > 1.0
+
+
+def test_the_stale_alert_compares_the_poll_time_with_the_exported_limit(
+    modules: dict[str, Module],
+) -> None:
+    name = "ai-usage-exporter-stale"
+    (alert,) = [a for a in modules["ai-usage"].alerts if a["name"] == name]
+    assert alert["expr"] == (
+        "time() - max by (host, project, group) (ayeops_ai_poll_timestamp_seconds)"
+        " > bool max by (host, project, group) (ayeops_ai_poll_max_age_seconds)"
+    )
+    assert (alert["for"], alert["severity"], alert["runbook"]) == (
+        "10m",
+        "warning",
+        "ai-usage-exporter-stale",
+    )

@@ -44,6 +44,15 @@ def split_or(expr: str) -> list[str]:
     return [expr[edges[i] : edges[i + 1]] for i in range(0, len(edges), 2)]
 
 
+def labelled(label: str, members: dict[str, str]) -> str:
+    names = {expr: f"v{number}" for number, expr in enumerate(dict.fromkeys(members.values()), 1)}
+    heads = ", ".join(
+        f'{name}(x) = label_set({expr}, "{label}", x)' for expr, name in names.items()
+    )
+    calls = ", ".join(f'{names[expr]}("{value}")' for value, expr in members.items())
+    return f"WITH ({heads}) union({calls})"
+
+
 def filtering_comparisons(expr: str) -> list[str]:
     outside = top_level(expr)
     return [

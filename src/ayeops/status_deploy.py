@@ -43,6 +43,7 @@ HTTP_TIMEOUT = 10.0
 DEFAULT_WAIT = 180.0
 RETRY_SECONDS = 10.0
 DRY_DATABASE_ID = "<database-id>"
+TELEGRAM_API = "https://api.telegram.org"
 DATABASE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 HOSTNAME = re.compile(r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}$")
 USAGE = 2
@@ -287,6 +288,10 @@ def secret_sql(tenant: str, secret: str) -> str:
     return f"UPDATE tenants SET secret = {sql_text(secret)} WHERE id = {sql_text(tenant)};\n"
 
 
+def notice_health_sql(tenant: str) -> str:
+    return f"DELETE FROM notice_health WHERE tenant_id = {sql_text(tenant)};\n"
+
+
 def write_private(path: Path, text: str) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
@@ -352,6 +357,27 @@ def page_checks(document: dict[str, Any], now: float) -> list[Check]:
     ]
 
 
+def notice_request(document: dict[str, Any], test: bool) -> tuple[str, bytes]:
+    payload = {"chat_id": document["notify"]["telegram_chat_id"]}
+    if test:
+        payload["text"] = f"{document['title']}: test notice, https://{document['hostname']}"
+    return ("sendMessage" if test else "getChat"), json.dumps(payload).encode()
+
+
+def refused_for_good(status: int) -> bool:
+    return 400 <= status < 500 and status != 429
+
+
+def telegram_reason(response: Response) -> str:
+    try:
+        data = json.loads(response.body)
+        moved = data.get("parameters", {}).get("migrate_to_chat_id")
+        reason = str(data["description"])
+    except (ValueError, KeyError, AttributeError):
+        return "no reason given"
+    return reason if moved is None else f"{reason}, its new id is {moved}"
+
+
 @dataclass
 class Options:
     database: str = DEFAULT_DATABASE
@@ -359,6 +385,7 @@ class Options:
     worker_dir: Path = WORKER_DIR
     wait: float = DEFAULT_WAIT
     dry_run: bool = False
+    test_notice: bool = False
 
 
 @dataclass
@@ -509,6 +536,39 @@ class Session:
                 self.say(f"    {answer.status or 'no answer'}, retrying in {RETRY_SECONDS:g}s")
                 self.sleep(RETRY_SECONDS)
 
+    def check_notices(self) -> None:
+        if self.document.get("notify") is None:
+            self.say("==> skip the Telegram chat: the manifest sets no notify")
+            return
+        test = self.options.test_notice
+        method, body = notice_request(self.document, test)
+        self.say(f"==> check the Telegram chat of the notices: {method}")
+        if self.options.dry_run:
+            return
+        token = self.environ[BOT_ENV].strip()
+        answer = self.fetch("POST", f"{TELEGRAM_API}/bot{token}/{method}", body)
+        got = answer.status or "no answer"
+        if answer.status == 200:
+            self.say("    ok: 200")
+        elif refused_for_good(answer.status):
+            raise DeployError(
+                f"Telegram refuses the chat of the notices: {got}, {telegram_reason(answer)}; the"
+                f" Worker is deployed: check {BOT_ENV}, status_page.notify.telegram_chat_id and"
+                " that the bot is a member of the chat, then run again"
+            )
+        elif test:
+            raise DeployError(f"the test notice was not sent: Telegram gave {got}")
+        else:
+            self.say(f"    not checked: Telegram gave {got}")
+
+    def forget_notice_health(self) -> None:
+        tenant = self.document["tenant"]
+        path = self.workdir / "notice-health.sql"
+        statement = notice_health_sql(tenant)
+        title = f"let the Worker check the chat of {tenant} anew"
+        write_private(path, statement)
+        self.execute_file(title, path, statement.strip())
+
     def run(self) -> None:
         self.template = load_template(self.options.worker_dir)
         hostname = self.document["hostname"]
@@ -527,6 +587,9 @@ class Session:
         self.wrangler("deploy the Worker", ["deploy", "--config", str(self.config)])
         self.bot_token()
         self.check()
+        self.check_notices()
+        if self.options.test_notice and self.document.get("notify") is not None:
+            self.forget_notice_health()
 
 
 def deploy_document(manifest: Manifest, options: Options, err: TextIO) -> dict[str, Any] | None:
@@ -621,6 +684,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--wait", type=float, default=DEFAULT_WAIT, help="seconds the checks wait for the domain"
     )
     parser.add_argument("--dry-run", action="store_true", help="print the steps, run none")
+    parser.add_argument(
+        "--test-notice", action="store_true", help="send a test notice to the Telegram chat"
+    )
     return parser
 
 
@@ -634,7 +700,9 @@ def main(argv: list[str]) -> int:
     tolerant(sys.stdout)
     tolerant(sys.stderr)
     args = build_parser().parse_args(argv)
-    options = Options(args.database, args.hostname, args.worker_dir, args.wait, args.dry_run)
+    options = Options(
+        args.database, args.hostname, args.worker_dir, args.wait, args.dry_run, args.test_notice
+    )
     manifest = load_manifest(find_manifest(args.manifest))
     return deploy_status(
         manifest, options, os.environ, wrangler_runner, http_fetch, sys.stdout, sys.stderr

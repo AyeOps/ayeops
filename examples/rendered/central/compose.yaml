@@ -81,9 +81,9 @@ services:
       - /dev/null
       - http://127.0.0.1:9147/health
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
-      io.ayeops.config-hash: 0c5c7e58e3a9b437
+      io.ayeops.config-hash: 232204cc83579beb
       io.ayeops.module: ai-usage
       io.ayeops.service: ai-usage-exporter
     logging:
@@ -118,7 +118,7 @@ services:
       timeout: 5s
     image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
     labels:
-      io.ayeops.config-hash: d041dfcfc980c77e
+      io.ayeops.config-hash: 0911592001f4dde5
       io.ayeops.module: logs
       io.ayeops.service: alloy
     logging:
@@ -181,9 +181,9 @@ services:
       - /dev/null
       - http://127.0.0.1:8080/health
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
-      io.ayeops.config-hash: cc483de915de228c
+      io.ayeops.config-hash: faebdee50df660d3
       io.ayeops.module: autopilot
       io.ayeops.service: autopilot
     logging:
@@ -221,7 +221,7 @@ services:
       timeout: 5s
     image: prom/blackbox-exporter:v0.29.1@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13
     labels:
-      io.ayeops.config-hash: 64f8b727eefa69f6
+      io.ayeops.config-hash: 95df9e4bd55fb9a0
       io.ayeops.module: probes
       io.ayeops.service: blackbox
     logging:
@@ -308,9 +308,9 @@ services:
       - /dev/null
       - http://127.0.0.1:9131/health
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
-      io.ayeops.config-hash: c1f4b1b8912f5f4c
+      io.ayeops.config-hash: 82297766c06ddc11
       io.ayeops.module: cloudflare
       io.ayeops.service: cloudflare-exporter
     logging:
@@ -400,9 +400,9 @@ services:
       - /dev/null
       - http://127.0.0.1:9132/health
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
-      io.ayeops.config-hash: fb7d234c87877a1b
+      io.ayeops.config-hash: 87ef24970ee643c9
       io.ayeops.module: objectstore
       io.ayeops.service: garage-admin
     logging:
@@ -451,9 +451,9 @@ services:
       - /dev/null
       - http://127.0.0.1:9135/health
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
-      io.ayeops.config-hash: 923482109b8bfc9e
+      io.ayeops.config-hash: 6ea318d4022e34f1
       io.ayeops.module: github
       io.ayeops.service: github-exporter
     logging:
@@ -538,7 +538,7 @@ services:
       - -d
       - goalert
       timeout: 5s
-    image: postgres:18.6-alpine3.24@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+    image: postgres:18.7-alpine3.24@sha256:35e905948140421ac0f2eb620a4c387d3d9de12d20e6654f14917dbd2851e0df
     labels:
       io.ayeops.module: oncall
       io.ayeops.service: goalert-db
@@ -595,9 +595,9 @@ services:
       - /dev/null
       - http://127.0.0.1:3000/api/health
       timeout: 5s
-    image: grafana/grafana:13.2.7@sha256:9fd7619deb8923fc422f2183c3f82fc8dc2f668fd2b54b087336f597cfd92b0d
+    image: grafana/grafana:13.2.9@sha256:94711c873c74528fde082ed745937deb3fbea9f281d4b5793368b259cd7c0e18
     labels:
-      io.ayeops.config-hash: 552c34743c44939f
+      io.ayeops.config-hash: a5ea1b444bf49fc2
       io.ayeops.module: grafana
       io.ayeops.service: grafana
     logging:
@@ -647,9 +647,9 @@ services:
       - /dev/null
       - http://127.0.0.1:9137/health
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
-      io.ayeops.config-hash: cdb709dbfd107d73
+      io.ayeops.config-hash: 9bf556dc1e35439f
       io.ayeops.module: grafana
       io.ayeops.service: grafana-reader
     logging:
@@ -715,7 +715,7 @@ services:
       - /dev/null
       - http://127.0.0.1:9136/health
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
       io.ayeops.config-hash: c05a008e62851261
       io.ayeops.module: incidents
@@ -755,7 +755,7 @@ services:
       timeout: 5s
     image: grafana/loki:3.7.10@sha256:b43c257ccfc925d4a50b8717cac61a3b51df8c48d01847936057e5c4075a24a7
     labels:
-      io.ayeops.config-hash: 99397739d9c627ce
+      io.ayeops.config-hash: 77d600900bfac43a
       io.ayeops.module: logs
       io.ayeops.service: loki
     logging:
@@ -765,12 +765,56 @@ services:
         max-size: 10m
     mem_limit: 512m
     platform: linux/arm64
-    ports:
-    - 10.8.0.1:3100:3100
     restart: unless-stopped
     volumes:
     - ./logs/loki.yaml:/etc/loki/loki.yaml:ro
     - loki-data:/loki
+  loki-auth:
+    cap_drop:
+    - ALL
+    command:
+    - -auth.config=/etc/vmauth/auth.yaml
+    - -httpListenAddr=:3100
+    - -httpInternalListenAddr=:8426
+    - -pprofAuthKey=file:///proc/sys/kernel/random/uuid
+    cpus: 0.5
+    depends_on:
+      loki:
+        condition: service_healthy
+    environment:
+      AYE_LOGS_INGEST_TOKEN: ${AYE_LOGS_INGEST_TOKEN:?set AYE_LOGS_INGEST_TOKEN}
+      AYE_LOGS_QUERY_TOKEN: ${AYE_LOGS_QUERY_TOKEN:?set AYE_LOGS_QUERY_TOKEN}
+    healthcheck:
+      interval: 30s
+      retries: 3
+      test:
+      - CMD
+      - wget
+      - -q
+      - -O
+      - /dev/null
+      - http://127.0.0.1:8426/health
+      timeout: 5s
+    image: victoriametrics/vmauth:v1.157.0@sha256:f2691155bd12c39153ec26439e5d1b145f3bedc326d6b4c72965b06220f1c092
+    labels:
+      io.ayeops.config-hash: a761af2deb0347fc
+      io.ayeops.module: logs
+      io.ayeops.service: loki-auth
+    logging:
+      driver: json-file
+      options:
+        max-file: '3'
+        max-size: 10m
+    mem_limit: 128m
+    platform: linux/arm64
+    ports:
+    - 10.8.0.1:3100:3100
+    read_only: true
+    restart: unless-stopped
+    security_opt:
+    - no-new-privileges:true
+    volumes:
+    - ./logs/loki-auth.yaml:/etc/vmauth/auth.yaml:ro
   mcp-catalog:
     cap_drop:
     - ALL
@@ -794,9 +838,9 @@ services:
       - /dev/null
       - http://127.0.0.1:8000/health
       timeout: 5s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
-      io.ayeops.config-hash: e4b65fc36cfa70f5
+      io.ayeops.config-hash: 925905d15d65d4ca
       io.ayeops.module: mcp
       io.ayeops.service: mcp-catalog
     logging:
@@ -1126,9 +1170,9 @@ services:
       - /dev/null
       - http://127.0.0.1:8080/health
       timeout: 5s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
-      io.ayeops.config-hash: 65fd421d1ee8044d
+      io.ayeops.config-hash: 93b1c79dadb409b2
       io.ayeops.module: oncall
       io.ayeops.service: oncall-bridge
     logging:
@@ -1206,9 +1250,9 @@ services:
       - /dev/null
       - http://127.0.0.1:9130/health
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
-      io.ayeops.config-hash: 1865427aa118d6a5
+      io.ayeops.config-hash: 58963d6f9da1ecd5
       io.ayeops.module: probes
       io.ayeops.service: rdap-exporter
     logging:
@@ -1238,7 +1282,7 @@ services:
       AYE_RECONCILER_DRY_RUN: 'false'
       AYE_RECONCILER_IGNORE: '[]'
       AYE_RECONCILER_INTERVAL: 30s
-      AYE_RECONCILER_PROJECTS: '{"acme-apps":["mcp","web"],"acme-central":["agentgateway","ai-usage-exporter","alloy","autopilot","blackbox","cadvisor","cloudflare-exporter","garage","garage-admin","github-exporter","goalert","goalert-db","grafana","grafana-reader","incidents-agent","loki","mcp-catalog","mcp-grafana","mcp-s3-bin","mcp-tools","mcp-victoriametrics","node-exporter","oauth2-proxy","oncall-bridge","portal","rdap-exporter","reconciler","status-reporter","traefik","victoriametrics","vmagent","vmalert","vmauth"]}'
+      AYE_RECONCILER_PROJECTS: '{"acme-apps":["mcp","web"],"acme-central":["agentgateway","ai-usage-exporter","alloy","autopilot","blackbox","cadvisor","cloudflare-exporter","garage","garage-admin","github-exporter","goalert","goalert-db","grafana","grafana-reader","incidents-agent","loki","loki-auth","mcp-catalog","mcp-grafana","mcp-s3-bin","mcp-tools","mcp-victoriametrics","node-exporter","oauth2-proxy","oncall-bridge","portal","rdap-exporter","reconciler","status-reporter","traefik","victoriametrics","vmagent","vmalert","vmauth"]}'
       AYE_RECONCILER_STATE: /data/state.json
       AYE_RECONCILER_TEXTFILE: /textfile/ayeops_reconciler.prom
       AYE_RECONCILER_TIMEOUT: 2m
@@ -1251,7 +1295,7 @@ services:
       - CMD-SHELL
       - find /tmp/reconciler.alive -mmin -5 | grep -q .
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
       io.ayeops.config-hash: 57376e1bb104a575
       io.ayeops.module: reconciler
@@ -1314,9 +1358,9 @@ services:
       - /dev/null
       - http://127.0.0.1:9136/health
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
-      io.ayeops.config-hash: d532fe4c50c6ac9a
+      io.ayeops.config-hash: fe0e4ed892ee9d09
       io.ayeops.module: status
       io.ayeops.service: status-reporter
     logging:
@@ -1382,6 +1426,8 @@ services:
     command:
     - -retentionPeriod=90d
     - -storageDataPath=/storage
+    - -pprofAuthKey=file:///proc/sys/kernel/random/uuid
+    - -search.maxQueryLen=262144
     - -httpListenAddr=:8428
     - -relabelConfig=/etc/victoriametrics/relabel.yaml
     cpus: 1.0
@@ -1418,6 +1464,7 @@ services:
     - -remoteWrite.url=http://victoriametrics:8428/api/v1/write
     - -remoteWrite.label=host=central
     - -remoteWrite.label=project=acme
+    - -pprofAuthKey=file:///proc/sys/kernel/random/uuid
     - -remoteWrite.tmpDataPath=/vmagent-data
     - -remoteWrite.maxDiskUsagePerURL=1GB
     - -remoteWrite.inmemoryQueues=1
@@ -1436,7 +1483,7 @@ services:
       timeout: 5s
     image: victoriametrics/vmagent:v1.157.0@sha256:cd0b125ac86821cbd6a020fc048908b2fc138d2ac121485c621a40ee63c93070
     labels:
-      io.ayeops.config-hash: 03e1467445960324
+      io.ayeops.config-hash: 5f4269f3d458fd9a
       io.ayeops.module: metrics
       io.ayeops.service: vmagent
     logging:
@@ -1460,6 +1507,7 @@ services:
     - -evaluationInterval=1m
     - -notifier.blackhole
     - -httpListenAddr=:8880
+    - -pprofAuthKey=file:///proc/sys/kernel/random/uuid
     cpus: 0.25
     healthcheck:
       interval: 30s
@@ -1496,12 +1544,13 @@ services:
     - -auth.config=/etc/vmauth/auth.yaml
     - -httpListenAddr=:8428
     - -httpInternalListenAddr=:8426
+    - -pprofAuthKey=file:///proc/sys/kernel/random/uuid
     cpus: 0.5
     depends_on:
       victoriametrics:
         condition: service_healthy
     environment:
-      AYE_METRICS_INGEST_TOKEN: ${AYE_METRICS_INGEST_TOKEN:?set AYE_METRICS_INGEST_TOKEN}
+      AYE_METRICS_INGEST_TOKEN_EDGE: ${AYE_METRICS_INGEST_TOKEN_EDGE:?set AYE_METRICS_INGEST_TOKEN_EDGE}
       AYE_METRICS_REPORT_TOKEN: ${AYE_METRICS_REPORT_TOKEN:?set AYE_METRICS_REPORT_TOKEN}
     healthcheck:
       interval: 30s
@@ -1516,7 +1565,7 @@ services:
       timeout: 5s
     image: victoriametrics/vmauth:v1.157.0@sha256:f2691155bd12c39153ec26439e5d1b145f3bedc326d6b4c72965b06220f1c092
     labels:
-      io.ayeops.config-hash: a9fecaa15487d528
+      io.ayeops.config-hash: e2ded3c751c038a9
       io.ayeops.module: metrics
       io.ayeops.service: vmauth
     logging:

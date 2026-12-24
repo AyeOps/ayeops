@@ -2,8 +2,6 @@ name: acme-edge
 networks:
   image-updates:
     internal: true
-  image-updates-docker:
-    internal: true
   vulns-docker:
     internal: true
 services:
@@ -15,6 +13,8 @@ services:
     - --disable-reporting
     - /etc/alloy/config.alloy
     cpus: 0.5
+    environment:
+      AYE_LOGS_WRITE_TOKEN: ${AYE_LOGS_WRITE_TOKEN:?set AYE_LOGS_WRITE_TOKEN}
     healthcheck:
       interval: 30s
       retries: 3
@@ -26,7 +26,7 @@ services:
       timeout: 5s
     image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
     labels:
-      io.ayeops.config-hash: 6ec12f604cf7ef94
+      io.ayeops.config-hash: cb29737bfdc640c2
       io.ayeops.module: logs
       io.ayeops.service: alloy
     logging:
@@ -56,7 +56,7 @@ services:
     environment:
       AYE_BACKUP_INTERVAL: '300'
       AYE_BACKUP_JOBS: acme-db=93600
-      AYE_BACKUP_RPO: acme-db=93600
+      AYE_BACKUP_RPO: acme-db=97200
       AYE_TEXTFILE_DIR: /textfile
     healthcheck:
       interval: 60s
@@ -261,7 +261,7 @@ services:
     environment:
       AYE_EOL_API: https://endoflife.date/api/v1
       AYE_EOL_CACHE: /cache
-      AYE_EOL_COMPONENTS: '[{"name":"python:3.13.18-alpine3.23","product":"python","cycle":"3.13"},{"name":"python:3.13.18-alpine3.23","product":"alpine-linux","cycle":"3.23"},{"name":"acme web app","product":"django","cycle":"5.2"}]'
+      AYE_EOL_COMPONENTS: '[{"name":"python:3.13.18-alpine3.25","product":"python","cycle":"3.13"},{"name":"python:3.13.18-alpine3.25","product":"alpine-linux","cycle":"3.25"},{"name":"acme web app","product":"django","cycle":"5.2"}]'
       AYE_EOL_OS_RELEASE: /host/os-release
       AYE_EOL_SCHEDULE: 05:30
       AYE_EOL_TEXTFILE: /textfile/ayeops_eol.prom
@@ -276,7 +276,7 @@ services:
       - CMD-SHELL
       - find /tmp/eol.alive -mmin -5 | grep -q .
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     init: true
     labels:
       io.ayeops.config-hash: 1f0776f33fa0cd7f
@@ -327,9 +327,9 @@ services:
       - CMD-SHELL
       - find /tmp/hygiene.alive -mmin -5 | grep -q .
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
-      io.ayeops.config-hash: 1204d9ed449b48c6
+      io.ayeops.config-hash: 61f6c988a13afd21
       io.ayeops.module: hygiene
       io.ayeops.service: hygiene
     logging:
@@ -366,7 +366,7 @@ services:
       image-updates-proxy:
         condition: service_healthy
     environment:
-      AYE_IMAGES_DOCKER: http://image-updates-proxy:2375
+      AYE_IMAGES_DOCKER: unix:///run/image-updates/docker.sock
       AYE_IMAGES_FILE: /data/images.json
       AYE_IMAGES_INTERVAL: '60'
       AYE_IMAGES_LISTEN: 0.0.0.0:8098
@@ -380,10 +380,10 @@ services:
       - CMD-SHELL
       - find /tmp/image-updates.alive -mmin -4 | grep -q .
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     init: true
     labels:
-      io.ayeops.config-hash: 4058fab9044948d6
+      io.ayeops.config-hash: e3757598c299740c
       io.ayeops.module: image-updates
       io.ayeops.service: image-updates-agent
     logging:
@@ -394,7 +394,6 @@ services:
     mem_limit: 48m
     networks:
     - image-updates
-    - image-updates-docker
     pids_limit: 32
     platform: linux/amd64
     read_only: true
@@ -405,33 +404,32 @@ services:
     - /tmp:size=4m
     volumes:
     - ./image-updates/image_updates_agent.py:/app/image_updates_agent.py:ro
+    - image-updates-socket:/run/image-updates:ro
     - image-updates-data:/data
     - /var/lib/ayeops/textfile:/textfile
   image-updates-proxy:
     cap_drop:
     - ALL
-    cpus: 0.1
-    environment:
-      CONTAINERS: '1'
-      DISABLE_IPV6: '1'
-      EVENTS: '0'
-      IMAGES: '1'
-      PING: '1'
-      POST: '0'
-      VERSION: '0'
+    command:
+    - python
+    - -I
+    - /app/image_updates_proxy.py
+    cpus: 0.25
     healthcheck:
       interval: 60s
       retries: 3
+      start_period: 30s
       test:
       - CMD
-      - wget
-      - -q
-      - -O
-      - /dev/null
-      - http://127.0.0.1:2375/_ping
-      timeout: 5s
-    image: tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459
+      - python
+      - -I
+      - /app/image_updates_proxy.py
+      - health
+      timeout: 10s
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    init: true
     labels:
+      io.ayeops.config-hash: f8bd0789abc9cfde
       io.ayeops.module: image-updates
       io.ayeops.service: image-updates-proxy
     logging:
@@ -439,19 +437,18 @@ services:
       options:
         max-file: '3'
         max-size: 10m
-    mem_limit: 32m
-    networks:
-    - image-updates-docker
+    mem_limit: 48m
+    network_mode: none
+    pids_limit: 32
     platform: linux/amd64
     read_only: true
     restart: unless-stopped
     security_opt:
     - no-new-privileges:true
-    tmpfs:
-    - /tmp:size=1m
-    - /run:size=1m
     volumes:
     - /var/run/docker.sock:/var/run/docker.sock:ro
+    - ./image-updates/image_updates_proxy.py:/app/image_updates_proxy.py:ro
+    - image-updates-socket:/run/image-updates
   net-exporter:
     command:
     - --web.listen-address=:9101
@@ -591,11 +588,10 @@ services:
       AYE_OFFSITE_RETRY_MINUTES: '60'
       AYE_OFFSITE_SCHEDULE: 05:30
       AYE_OFFSITE_SETTLE_MINUTES: '15'
-      AYE_OFFSITE_SOURCE: /var/backups/acme/*.dump
+      AYE_OFFSITE_SOURCES: '[{"backup":"acme-db","files":"/var/backups/acme/*.dump","lag":3600,"min_bytes":1,"verify":"pg_dump"}]'
       AYE_OFFSITE_STATE: /state/state.json
       AYE_OFFSITE_TEXTFILE: /textfile/ayeops_offsite.prom
       AYE_OFFSITE_TIMEZONE: Europe/Berlin
-      AYE_OFFSITE_VERIFY: pg_dump
       AYE_RESTIC: /opt/restic/restic
       HOME: /tmp
       RESTIC_CACHE_DIR: /cache
@@ -611,10 +607,10 @@ services:
       - CMD-SHELL
       - find /textfile/ayeops_offsite.prom -mmin -420 | grep -q .
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     init: true
     labels:
-      io.ayeops.config-hash: 2b880db73c8f5bf7
+      io.ayeops.config-hash: 185534e48be1826f
       io.ayeops.module: offsite
       io.ayeops.service: offsite
     logging:
@@ -740,7 +736,7 @@ services:
       - /dev/null
       - http://127.0.0.1:9134/health
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
       io.ayeops.config-hash: c38241c8fc947f61
       io.ayeops.module: sentinel
@@ -865,7 +861,7 @@ services:
       - CMD-SHELL
       - find /tmp/updates.alive -mmin -5 | grep -q .
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     init: true
     labels:
       io.ayeops.config-hash: ba430190e86b5ad5
@@ -894,14 +890,17 @@ services:
     command:
     - -promscrape.config=/etc/vmagent/scrape.yaml
     - -remoteWrite.url=http://10.8.0.1:8428/api/v1/write
-    - -remoteWrite.bearerToken=${AYE_METRICS_WRITE_TOKEN:?set AYE_METRICS_WRITE_TOKEN}
+    - -remoteWrite.bearerToken=%{AYE_METRICS_WRITE_TOKEN}
     - -remoteWrite.label=host=edge
     - -remoteWrite.label=project=acme
+    - -pprofAuthKey=file:///proc/sys/kernel/random/uuid
     - -remoteWrite.tmpDataPath=/vmagent-data
     - -remoteWrite.maxDiskUsagePerURL=1GB
     - -remoteWrite.inmemoryQueues=1
     - -httpListenAddr=:8429
     cpus: 0.5
+    environment:
+      AYE_METRICS_WRITE_TOKEN: ${AYE_METRICS_WRITE_TOKEN:?set AYE_METRICS_WRITE_TOKEN}
     healthcheck:
       interval: 30s
       retries: 3
@@ -1004,7 +1003,7 @@ services:
     cpus: 0.1
     environment:
       AYE_VULNS_DB: /cache/db/metadata.json
-      AYE_VULNS_IMAGES: '["aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36","busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5","crazymax/diun:4.34.0@sha256:f350e8e7cc0e3b33d500e2fc462ac9273d8954327f32e2501b34b6bef5a0de3e","ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4666b719455c9542b983489963916","ghcr.io/renovatebot/renovate:45.6.3@sha256:5fc81aa3ac018cff72be46a3f98f627bc21ab5b7c6aed7b3fe120597d3925aff","grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189","prom/blackbox-exporter:v0.29.1@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13","prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe","prometheuscommunity/smartctl-exporter:v0.15.0@sha256:a76e08dbf5db4781fefd1ed81c65ad46ae8d2849dae6b6d3acebcde2fc4e59d6","python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2","restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a","tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459","utkuozdemir/nvidia_gpu_exporter:2.0.0@sha256:bd7ca0426cbfd4a5e5b33625b873541c5da58c52569f9e141db8e76c7d3e9256","victoriametrics/vmagent:v1.157.0@sha256:cd0b125ac86821cbd6a020fc048908b2fc138d2ac121485c621a40ee63c93070"]'
+      AYE_VULNS_IMAGES: '["aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36","busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5","crazymax/diun:4.34.0@sha256:f350e8e7cc0e3b33d500e2fc462ac9273d8954327f32e2501b34b6bef5a0de3e","ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4666b719455c9542b983489963916","ghcr.io/renovatebot/renovate:45.6.3@sha256:5fc81aa3ac018cff72be46a3f98f627bc21ab5b7c6aed7b3fe120597d3925aff","grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189","prom/blackbox-exporter:v0.29.1@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13","prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe","prometheuscommunity/smartctl-exporter:v0.15.0@sha256:a76e08dbf5db4781fefd1ed81c65ad46ae8d2849dae6b6d3acebcde2fc4e59d6","python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e","restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a","tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459","utkuozdemir/nvidia_gpu_exporter:2.0.0@sha256:bd7ca0426cbfd4a5e5b33625b873541c5da58c52569f9e141db8e76c7d3e9256","victoriametrics/vmagent:v1.157.0@sha256:cd0b125ac86821cbd6a020fc048908b2fc138d2ac121485c621a40ee63c93070"]'
       AYE_VULNS_SCHEDULE: 05:00
       AYE_VULNS_STATE: /state
       AYE_VULNS_TEXTFILE: /textfile/ayeops_vulns.prom
@@ -1017,7 +1016,7 @@ services:
       - CMD-SHELL
       - find /tmp/vulns.alive -mmin -5 | grep -q .
       timeout: 10s
-    image: python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2
+    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     init: true
     labels:
       io.ayeops.config-hash: e43b4f96434ff9ed
@@ -1126,6 +1125,7 @@ volumes:
   alloy-data: {}
   eol-cache: {}
   image-updates-data: {}
+  image-updates-socket: {}
   network-textfile: {}
   offsite-cache: {}
   offsite-restic: {}

@@ -8,4 +8,5 @@ dist/
 mutants/
 /rendered/
 .env
+.env.previous
 .claude/

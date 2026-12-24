@@ -7,7 +7,7 @@ import yaml
 
 from ayeops.permissions import credentials
 from ayeops.registry import Module
-from ayeops.render import SLACK_WEBHOOK_ENV, host_compose, slack_template, telegram_template
+from ayeops.render import SLACK_WEBHOOK_ENV, host_compose, slack_template
 from tests.conftest import check_once, manifest_from, render_once, rules_hit
 
 CONTACT_POINTS = "central/grafana/provisioning/alerting/contact-points.yaml"
@@ -136,15 +136,19 @@ def test_the_slack_message_reuses_the_telegram_layout_with_slack_links() -> None
         '{{ template "aye.escape" .CommonLabels.alertname }}'
         '{{ if .GroupLabels.scope }} · {{ template "aye.escape" .GroupLabels.scope }}{{ end }}'
         '{{ template "aye.links" index .Alerts.Firing 0 }}\n'
-        "{{ if .CommonLabels.host }}{{ range .Alerts.Firing }}"
-        '{{ template "aye.escape" .Annotations.summary }}\n{{ end }}'
+        '{{ if .CommonLabels.host }}{{ template "aye.summaries" .Alerts.Firing }}'
         '{{ else }}{{ template "aye.hosts" .Alerts.Firing }}\n{{ end }}\n{{ end }}'
+    ) in template
+    assert (
+        '{{ define "aye.summaries" }}{{ range . }}{{ if .Annotations.summary }}'
+        '{{ template "aye.escape" .Annotations.summary }}{{ end }}\n{{ end }}{{ end }}'
     ) in template
     assert "{{ if .Alerts.Resolved }}✅ {{ len .Alerts.Resolved }} x " in template
     assert template.endswith(
         "{{ else }}{{ range .Alerts }}"
         '{{ template "aye.escape" .Annotations.summary }}\n'
-        '{{ .Labels.host }}{{ template "aye.links" . }}{{ end }}{{ end }}{{ end }}'
+        '{{ template "aye.escape" .Labels.host }}{{ template "aye.links" . }}'
+        "{{ end }}{{ end }}{{ end }}"
     )
     assert "<b>" not in template
     assert "<a " not in template
@@ -160,14 +164,6 @@ def test_the_slack_message_names_the_dashboard_in_the_grafana_language(
     assert "|dashboard>" in slack_template("pl")
     slack(data)["hosts"]["central"]["modules"]["grafana"]["locale"] = "uk"
     assert points_of(data, modules)["templates"][0]["template"] == slack_template("uk")
-
-
-def test_the_telegram_template_keeps_its_html() -> None:
-    template = telegram_template("en")
-    assert ' · <a href="{{ .Annotations.runbook_url }}">runbook</a>' in template
-    assert "🔴 <b>{{ len .Alerts.Firing }} x {{ .CommonLabels.alertname }}</b>" in template
-    assert "aye.escape" not in template
-    assert "{{ if .GroupLabels.scope }} · {{ .GroupLabels.scope }}{{ end }}" in template
 
 
 def test_the_permissions_name_the_slack_webhook_for_grafana_and_the_sentinel(

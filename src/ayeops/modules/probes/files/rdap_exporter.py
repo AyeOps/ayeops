@@ -7,11 +7,20 @@ import time
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 Fetch = Callable[[str], Any]
-LOOKUP_ERRORS = (OSError, ValueError, KeyError, TypeError, IndexError)
+LOOKUP_ERRORS = (
+    OSError,
+    HTTPException,
+    ValueError,
+    KeyError,
+    TypeError,
+    IndexError,
+    AttributeError,
+)
 
 
 def fetch_json(url: str) -> Any:
@@ -55,14 +64,13 @@ def lookup(domains: Sequence[str], bootstrap_url: str, fetch: Fetch) -> dict[str
         return dict.fromkeys(domains)
     results: dict[str, float | None] = {}
     for domain in domains:
-        base = rdap_base(bootstrap, domain)
-        if base is None:
-            results[domain] = None
-            continue
+        results[domain] = None
         try:
-            results[domain] = expiry_timestamp(fetch(f"{base}domain/{domain}"))
+            base = rdap_base(bootstrap, domain)
+            if base is not None:
+                results[domain] = expiry_timestamp(fetch(f"{base}domain/{domain}"))
         except LOOKUP_ERRORS:
-            results[domain] = None
+            continue
     return results
 
 
@@ -78,40 +86,76 @@ def render_metrics(results: Mapping[str, float | None], now: float) -> str:
     return "\n".join(lines) + "\n"
 
 
+def log_json(record: Mapping[str, Any]) -> None:
+    print(json.dumps(record, sort_keys=True), flush=True)
+
+
 class Exporter:
-    def __init__(self, domains: Sequence[str], bootstrap_url: str, fetch: Fetch = fetch_json):
+    def __init__(
+        self,
+        domains: Sequence[str],
+        bootstrap_url: str,
+        fetch: Fetch = fetch_json,
+        refresh_seconds: int = 21600,
+        clock: Callable[[], float] = time.time,
+        log: Callable[[Mapping[str, Any]], None] = log_json,
+    ):
         self.domains = list(domains)
         self.bootstrap_url = bootstrap_url
         self.fetch = fetch
+        self.refresh_seconds = refresh_seconds
+        self.max_age = 3 * refresh_seconds + 600
+        self.clock = clock
+        self.log = log
+        self.polled = clock()
         self.results: dict[str, float | None] = dict.fromkeys(self.domains)
         self.lock = threading.Lock()
 
     def refresh(self) -> None:
+        began = self.clock()
         results = lookup(self.domains, self.bootstrap_url, self.fetch)
         with self.lock:
             self.results = results
+            self.polled = began
+
+    def healthy(self) -> bool:
+        with self.lock:
+            return self.clock() - self.polled <= self.max_age
 
     def metrics(self, now: float) -> str:
         with self.lock:
-            return render_metrics(self.results, now)
+            return (
+                render_metrics(self.results, now)
+                + f"ayeops_rdap_poll_timestamp_seconds {self.polled:.0f}\n"
+                + f"ayeops_rdap_poll_max_age_seconds {self.max_age}\n"
+            )
 
 
-def serve(exporter: Exporter, port: int, refresh_seconds: int) -> None:
-    def refresh_forever() -> None:
-        while True:
-            exporter.refresh()
-            time.sleep(refresh_seconds)
+def poll_once(exporter: Exporter) -> None:
+    try:
+        exporter.refresh()
+    except Exception as error:
+        exporter.log({"event": "poll_crashed", "error": repr(error)})
 
+
+def run_forever(exporter: Exporter, sleep: Callable[[float], None] = time.sleep) -> None:
+    while True:
+        poll_once(exporter)
+        sleep(exporter.refresh_seconds)
+
+
+def make_server(exporter: Exporter, port: int) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            status = 200
             if self.path == "/health":
-                body = b"ok\n"
+                status, body = (200, b"ok\n") if exporter.healthy() else (503, b"stale\n")
             elif self.path == "/metrics":
                 body = exporter.metrics(time.time()).encode()
             else:
                 self.send_error(404)
                 return
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", "text/plain; version=0.0.4")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -120,14 +164,18 @@ def serve(exporter: Exporter, port: int, refresh_seconds: int) -> None:
         def log_message(self, format: str, *args: Any) -> None:
             return
 
-    threading.Thread(target=refresh_forever, daemon=True).start()
-    ThreadingHTTPServer(("", port), Handler).serve_forever()
+    return ThreadingHTTPServer(("", port), Handler)
 
 
 def main() -> None:
     domains = [d.strip() for d in os.environ.get("AYE_RDAP_DOMAINS", "").split(",") if d.strip()]
-    exporter = Exporter(domains, os.environ["AYE_RDAP_BOOTSTRAP_URL"])
-    serve(exporter, int(os.environ["AYE_RDAP_PORT"]), int(os.environ["AYE_RDAP_REFRESH_SECONDS"]))
+    exporter = Exporter(
+        domains,
+        os.environ["AYE_RDAP_BOOTSTRAP_URL"],
+        refresh_seconds=int(os.environ["AYE_RDAP_REFRESH_SECONDS"]),
+    )
+    threading.Thread(target=run_forever, args=(exporter,), daemon=True).start()
+    make_server(exporter, int(os.environ["AYE_RDAP_PORT"])).serve_forever()
 
 
 if __name__ == "__main__":

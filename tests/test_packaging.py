@@ -5,11 +5,14 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zipfile
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 import pytest
 
+import ayeops
 from tests.conftest import EXAMPLE, ROOT
 
 PAGES = ROOT / "docs" / "runbooks"
@@ -37,8 +40,16 @@ def dist(tmp_path_factory: pytest.TempPathFactory) -> Path:
     if uv is None:
         pytest.skip("uv is not on PATH")
     out = tmp_path_factory.mktemp("dist")
+    locked = tmp_path_factory.mktemp("build") / "build.txt"
+    export = ["export", "--frozen", "--only-group", "build", "--format", "requirements.txt"]
     subprocess.run(
-        [uv, "build", "--no-sources", "--quiet", "--out-dir", str(out), str(ROOT)],
+        [uv, *export, "--quiet", "--output-file", str(locked), "--project", str(ROOT)],
+        check=True,
+        timeout=300,
+    )
+    build = ["build", "--no-sources", "--build-constraints", str(locked), "--require-hashes"]
+    subprocess.run(
+        [uv, *build, "--quiet", "--out-dir", str(out), str(ROOT)],
         check=True,
         timeout=300,
     )
@@ -52,6 +63,19 @@ def built(dist: Path, pattern: str) -> Path:
 
 def pages() -> dict[str, bytes]:
     return {page.name: page.read_bytes() for page in sorted(PAGES.glob("*.md"))}
+
+
+def test_a_checkout_that_is_not_installed_reads_its_version_from_pyproject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing(name: str) -> str:
+        raise PackageNotFoundError(name)
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    monkeypatch.setattr(ayeops, "version", missing)
+    assert ayeops.running_version() == project["version"]
+    monkeypatch.setattr(ayeops, "version", lambda name: f"{name} 9.9.9")
+    assert ayeops.running_version() == "ayeops 9.9.9"
 
 
 def test_the_wheel_carries_every_runbook_page_inside_the_package(dist: Path) -> None:

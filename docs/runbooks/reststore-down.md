@@ -12,6 +12,8 @@ every client fail until it is back. Setup and commands:
 2. rest-server exits at start with an `htpasswd` error: a variable it builds a user from is
    empty or missing in `.env` (`AYE_RESTSTORE_<HOST>_PASSWORD`,
    `AYE_RESTSTORE_METRICS_PASSWORD`). `docker compose config` names the missing one.
+   `could not determine temp dir` instead means the container has no `TMPDIR` on its tmpfs:
+   render again with the current AyeOps and redeploy.
 3. rest-server runs but the admin logs nothing useful and `ayeops_reststore_server_up` is 0:
    the `metrics` password differs between the two services. Both read
    `AYE_RESTSTORE_METRICS_PASSWORD`; recreate both after changing it.

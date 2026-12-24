@@ -1,9 +1,10 @@
 import type { Database } from "./db";
 import { DEFAULT_LOCALE, LOCALES, translate, type Messages } from "./i18n";
-import { PROBE_TIMEOUT_MS, USER_AGENT, type Fetcher } from "./probe";
+import { due, healthRow, saveHealth, type HealthRow } from "./health";
+import type { Fetcher } from "./probe";
 import { SEVERITY, type State } from "./states";
+import { callTelegram } from "./telegram";
 
-export const TELEGRAM_API = "https://api.telegram.org";
 export const MIN_STATES = ["outage", "degraded", "no_data"] as const;
 export type MinState = (typeof MIN_STATES)[number];
 export const MAX_NOTICE_LINES = 30;
@@ -17,6 +18,19 @@ export interface NotifyTenant {
   notify_chat: string;
   notify_min: string;
 }
+
+export interface NotifyTarget extends NotifyTenant {
+  moved_to: string | null;
+  ok: number | null;
+  checked_at: number | null;
+  send_error: string | null;
+}
+
+export const NOTIFY_TARGETS =
+  "SELECT t.id, t.hostname, t.title, t.locale, t.notify_chat, t.notify_min, " +
+  "h.moved_to, h.ok, h.checked_at, h.send_error " +
+  "FROM tenants t LEFT JOIN notice_health h ON h.tenant_id = t.id AND h.chat = t.notify_chat " +
+  "WHERE t.notify_chat IS NOT NULL";
 
 export interface Watched {
   tenantId: string;
@@ -156,31 +170,11 @@ export function noticeText(
   );
 }
 
-export async function sendTelegram(
-  fetcher: Fetcher,
-  token: string,
-  chatId: string,
-  text: string,
-): Promise<number | null> {
-  try {
-    const response = await fetcher(`${TELEGRAM_API}/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "user-agent": USER_AGENT },
-      body: JSON.stringify({ chat_id: chatId, text, link_preview_options: { is_disabled: true } }),
-      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-    });
-    await response.body?.cancel();
-    return response.status;
-  } catch {
-    return null;
-  }
-}
-
 export async function notify(
   db: Database,
   fetcher: Fetcher,
   token: string,
-  tenants: readonly NotifyTenant[],
+  tenants: readonly NotifyTarget[],
   watched: readonly Watched[],
   minute: number,
 ): Promise<NoticeRun> {
@@ -195,25 +189,32 @@ export async function notify(
     return { tenant, changes };
   });
   const all = pending.flatMap((item) => item.changes.map((entry) => entry.change));
-  if (all.length === 0) {
-    return { sent: 0, failed: 0 };
-  }
-  const starts = await streakStarts(db, all, minute);
+  const starts = all.length > 0 ? await streakStarts(db, all, minute) : new Map<string, number>();
+  const health: HealthRow[] = [];
   const outcomes = await Promise.all(
     pending.map(async ({ tenant, changes: found }) => {
+      const chat = tenant.moved_to ?? tenant.notify_chat;
       if (found.length === 0) {
+        if (due(tenant, minute)) {
+          const answer = await callTelegram(fetcher, token, "getChat", { chat_id: chat });
+          health.push(...healthRow(tenant, "getChat", answer, minute));
+        }
         return null;
       }
       const changes = found.map(({ change, started }) => ({
         change: placed(change, starts.get(key(change.tenantId, change.componentId)) ?? change.at, started),
         started,
       }));
-      const status = await sendTelegram(fetcher, token, tenant.notify_chat, noticeText(tenant, changes));
-      const ok = status !== null && status >= 200 && status < 300;
-      if (!ok) {
-        console.warn(`status notice for ${tenant.id} not sent: ${status ?? "network error"}`);
+      const answer = await callTelegram(fetcher, token, "sendMessage", {
+        chat_id: chat,
+        text: noticeText(tenant, changes),
+        link_preview_options: { is_disabled: true },
+      });
+      health.push(...healthRow(tenant, "sendMessage", answer, minute));
+      if (!answer.ok) {
+        console.warn(`status notice for ${tenant.id} not sent: ${answer.error}`);
       }
-      return { ok, changes: changes.map((item) => item.change) };
+      return { ok: answer.ok, changes: changes.map((item) => item.change) };
     }),
   );
   const done = outcomes.flatMap((outcome) => (outcome?.ok ? outcome.changes : []));
@@ -222,6 +223,9 @@ export async function notify(
       .prepare(UPSERT)
       .bind(JSON.stringify(done.map((change) => [change.tenantId, change.componentId, change.to, change.started])))
       .run();
+  }
+  if (health.length > 0) {
+    await saveHealth(db, health);
   }
   return {
     sent: outcomes.filter((outcome) => outcome?.ok === true).length,

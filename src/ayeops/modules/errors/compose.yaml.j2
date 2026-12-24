@@ -59,7 +59,7 @@ services:
       retries: 5
       start_period: 300s
   glitchtip-db:
-    image: postgres:18.6-alpine3.24@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+    image: postgres:18.7-alpine3.24@sha256:35e905948140421ac0f2eb620a4c387d3d9de12d20e6654f14917dbd2851e0df
     command: ["postgres", "-c", "shared_buffers=96MB", "-c", "max_connections=60", "-c", "max_locks_per_transaction=512"]
     environment:
       POSTGRES_USER: glitchtip
@@ -74,7 +74,7 @@ services:
       retries: 6
       start_period: 30s
   glitchtip-cache:
-    image: valkey/valkey:9.2.0-alpine3.24@sha256:c8e2d17498838af5d91e12eb7c11220b3434a7b7131a333e3af52ad5e0b80882
+    image: valkey/valkey:9.2.2-alpine3.25@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
     command: ["sh", "-c", "exec valkey-server --requirepass \"$$VALKEYCLI_AUTH\" --maxmemory 48mb --maxmemory-policy noeviction --save '' --appendonly no"]
     environment:
       VALKEYCLI_AUTH: "${AYE_ERRORS_CACHE_PASSWORD:?set AYE_ERRORS_CACHE_PASSWORD}"
@@ -84,7 +84,7 @@ services:
       timeout: 5s
       retries: 6
   glitchtip-backup:
-    image: postgres:18.6-alpine3.24@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+    image: postgres:18.7-alpine3.24@sha256:35e905948140421ac0f2eb620a4c387d3d9de12d20e6654f14917dbd2851e0df
     command: ["sh", "/backup.sh"]
     read_only: true
     tmpfs: ["/tmp:size=16m"]
