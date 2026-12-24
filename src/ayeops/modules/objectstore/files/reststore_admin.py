@@ -169,7 +169,7 @@ def parse_forget(text: str) -> tuple[int, tuple[Snapshot, ...]]:
 
 
 def utc_date(snapshot: Snapshot) -> dt.date:
-    return dt.datetime.fromtimestamp(snapshot.time, dt.UTC).date()
+    return dt.date(*time.gmtime(snapshot.time)[:3])
 
 
 def utc_week(snapshot: Snapshot) -> tuple[int, int]:

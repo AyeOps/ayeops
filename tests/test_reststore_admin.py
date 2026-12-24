@@ -206,6 +206,24 @@ def test_the_policy_keeps_the_newest_snapshot_of_each_utc_day_week_and_month() -
     assert planned(admin.Repo("edge", 0, 2, 0, "X"), **years) == ("ab", "c")
 
 
+@pytest.mark.parametrize(
+    ("moment", "date"),
+    [
+        ("1970-01-01T00:00:00Z", (1970, 1, 1)),
+        ("1969-12-31T23:59:59.999999Z", (1969, 12, 31)),
+        ("2026-10-24T23:59:59.999999Z", (2026, 10, 24)),
+        ("2026-10-25T00:00:00Z", (2026, 10, 25)),
+        ("2027-01-01T00:30:00+01:00", (2026, 12, 31)),
+        ("2028-02-28T23:30:00-01:00", (2028, 2, 29)),
+    ],
+)
+def test_the_date_of_a_snapshot_is_its_utc_calendar_day(
+    moment: str, date: tuple[int, int, int]
+) -> None:
+    (snapshot,) = admin.parse_snapshots([{"id": "a", "time": moment}])
+    assert admin.utc_date(snapshot) == dt.date(*date)
+
+
 def test_the_oldest_snapshot_stays_while_the_policy_has_a_count_left() -> None:
     days = {"a": day_of(10, 24), "b": day_of(9, 9, 20), "c": day_of(9, 9, 10), "d": day_of(9, 9)}
     assert planned(admin.Repo("edge", 2, 0, 0, "X"), **days) == ("ab", "cd")
@@ -557,6 +575,36 @@ def test_tick_turns_a_crash_into_a_failed_outcome(tmp_path: Path) -> None:
     run.tick()
     assert run.outcomes["edge"].ok is False
     assert run.outcomes["edge"].error
+
+
+def test_a_snapshot_before_the_first_year_of_utc_fails_only_its_own_repository(
+    tmp_path: Path,
+) -> None:
+    for name in ("edge", "db"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "config").write_text("c")
+    odd = {"id": "a", "time": "0001-01-01T00:00:00+14:00"}
+
+    class FirstIsOdd(FakeRestic):
+        def run(self, repo: str, password: str, args: Sequence[str]) -> Any:
+            done = super().run(repo, password, args)
+            if args[0] == "forget" and Path(repo).name == "edge":
+                return admin.Done(0, json.dumps([{"keep": [odd], "remove": None}]), "")
+            return done
+
+    passwords = {
+        "AYE_RESTSTORE_EDGE_RESTIC_PASSWORD": "e",
+        "AYE_RESTSTORE_DB_RESTIC_PASSWORD": "d",
+    }
+    run = store(tmp_path, FirstIsOdd(), passwords)
+    run.baselines = {}
+    run.tick()
+    assert {name: outcome.ok for name, outcome in run.outcomes.items()} == {
+        "edge": False,
+        "db": True,
+    }
+    assert run.outcomes["edge"].error
+    assert set(run.baselines) == {"db"}
 
 
 def test_sizes_are_measured_at_most_every_five_minutes(tmp_path: Path) -> None:
