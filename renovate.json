@@ -61,7 +61,7 @@
       "groupName": "container images"
     },
     {
-      "description": "GHCR, Quay and a long tag list on Docker Hub give no push date, and an update without one would wait for ever and without a word; it is offered at once and the digest pin and the review stay",
+      "description": "GHCR and Quay give no push date, nor does Docker Hub past the newest 1000 tags of an image, and an update without one would wait for ever and without a word; it is offered at once and the digest pin and the review stay",
       "matchDatasources": ["docker"],
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },

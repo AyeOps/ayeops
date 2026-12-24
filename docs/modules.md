@@ -1425,7 +1425,8 @@ rather than a prefix like `^uv run`. A `$` in a pattern is escaped for compose b
 An allowed command runs the repository's own code inside the `updates` container, as the
 Renovate user, with the network, the clones of every repository in `repositories` and
 `AYE_UPDATES_TOKEN` within reach (the environment Renovate hands the command is trimmed, but
-the process runs as the same user as Renovate and can read its environment through `/proc`).
+the process runs as the same user as the loop that starts Renovate and can read the token in
+the loop's environment through `/proc`).
 Renovate's branches start from the default branch and it stops touching a branch someone else
 pushed to, so whoever can merge into the default branch can make the next run do anything the
 token allows, in every repository the token covers. So can the author of any package the command

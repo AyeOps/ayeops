@@ -34,6 +34,16 @@ tagged.
   `codeql` workflow passes none of the tokens that advisory is about. The status Worker's
   `@cloudflare/workers-types` 5.20261202.1 -> 5.20261208.1.
 
+### Security
+
+- `updates`: Renovate 45.48.5 (from 45.6.3) closes 29 critical findings in the kernel headers of
+  its image, `linux-libc-dev` 6.8.0-151.151 -> 6.8.0-163.163, and CVE-2026-137199 in cross-spawn,
+  whose waiver is gone. It came out on 2026-12-22 and skips the two-week wait: Ubuntu published
+  the fixed headers that same day, and no older release has them. The settings of the module stay
+  the same. For a Docker Hub image with more than 1000 tags Renovate now knows the push date of
+  the newest ones, so `minimumReleaseAge` holds their updates back where they came at once before
+  with `timestamp-optional`, and lets them through later where they waited for ever without it.
+
 ## [0.6.0] - 2026-12-24
 
 ### Upgrading from 0.5

@@ -265,7 +265,7 @@ services:
       AYE_EOL_OS_RELEASE: /host/os-release
       AYE_EOL_SCHEDULE: 05:30
       AYE_EOL_TEXTFILE: /textfile/ayeops_eol.prom
-      AYE_EOL_UNMAPPED: '["aquasec/trivy:0.77.0","busybox:1.38.0","crazymax/diun:4.34.0","ghcr.io/google/cadvisor:v0.61.1","ghcr.io/renovatebot/renovate:45.6.3","grafana/alloy:v1.22.1","prom/blackbox-exporter:v0.30.0","prom/node-exporter:v1.13.1","prometheuscommunity/smartctl-exporter:v0.15.0","restic/restic:0.20.0","tecnativa/docker-socket-proxy:v0.5.0","utkuozdemir/nvidia_gpu_exporter:2.2.0","victoriametrics/vmagent:v1.157.0"]'
+      AYE_EOL_UNMAPPED: '["aquasec/trivy:0.77.0","busybox:1.38.0","crazymax/diun:4.34.0","ghcr.io/google/cadvisor:v0.61.1","ghcr.io/renovatebot/renovate:45.48.5","grafana/alloy:v1.22.1","prom/blackbox-exporter:v0.30.0","prom/node-exporter:v1.13.1","prometheuscommunity/smartctl-exporter:v0.15.0","restic/restic:0.20.0","tecnativa/docker-socket-proxy:v0.5.0","utkuozdemir/nvidia_gpu_exporter:2.2.0","victoriametrics/vmagent:v1.157.0"]'
       AYE_EOL_VULNS: /textfile/ayeops_vulns.prom
       TZ: Europe/Berlin
     healthcheck:
@@ -819,7 +819,7 @@ services:
       - -c
       - find /state/loop.alive -mmin -150 | grep -q .
       timeout: 10s
-    image: ghcr.io/renovatebot/renovate:45.6.3@sha256:5fc81aa3ac018cff72be46a3f98f627bc21ab5b7c6aed7b3fe120597d3925aff
+    image: ghcr.io/renovatebot/renovate:45.48.5@sha256:ed463f22cf68ade806c64baa034e9a219ae7358ffd92a4ba27884eaa8ac15e1d
     init: true
     labels:
       io.ayeops.config-hash: 6e3645e1c4306336
@@ -1003,7 +1003,7 @@ services:
     cpus: 0.1
     environment:
       AYE_VULNS_DB: /cache/db/metadata.json
-      AYE_VULNS_IMAGES: '["aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36","busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5","crazymax/diun:4.34.0@sha256:f350e8e7cc0e3b33d500e2fc462ac9273d8954327f32e2501b34b6bef5a0de3e","ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4666b719455c9542b983489963916","ghcr.io/renovatebot/renovate:45.6.3@sha256:5fc81aa3ac018cff72be46a3f98f627bc21ab5b7c6aed7b3fe120597d3925aff","grafana/alloy:v1.22.1@sha256:74a1164f67d9ca7aa08e2d83cbe757bfcc1347376f89b90ac41ab1b668881ee9","prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e","prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe","prometheuscommunity/smartctl-exporter:v0.15.0@sha256:a76e08dbf5db4781fefd1ed81c65ad46ae8d2849dae6b6d3acebcde2fc4e59d6","python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e","restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a","tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459","utkuozdemir/nvidia_gpu_exporter:2.2.0@sha256:f15ad30a2f0176bfe4a16f1218c9a4a1e42fbf962ed701b0ad7b1250148ef5f9","victoriametrics/vmagent:v1.157.0@sha256:cd0b125ac86821cbd6a020fc048908b2fc138d2ac121485c621a40ee63c93070"]'
+      AYE_VULNS_IMAGES: '["aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36","busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5","crazymax/diun:4.34.0@sha256:f350e8e7cc0e3b33d500e2fc462ac9273d8954327f32e2501b34b6bef5a0de3e","ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4666b719455c9542b983489963916","ghcr.io/renovatebot/renovate:45.48.5@sha256:ed463f22cf68ade806c64baa034e9a219ae7358ffd92a4ba27884eaa8ac15e1d","grafana/alloy:v1.22.1@sha256:74a1164f67d9ca7aa08e2d83cbe757bfcc1347376f89b90ac41ab1b668881ee9","prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e","prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe","prometheuscommunity/smartctl-exporter:v0.15.0@sha256:a76e08dbf5db4781fefd1ed81c65ad46ae8d2849dae6b6d3acebcde2fc4e59d6","python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e","restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a","tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459","utkuozdemir/nvidia_gpu_exporter:2.2.0@sha256:f15ad30a2f0176bfe4a16f1218c9a4a1e42fbf962ed701b0ad7b1250148ef5f9","victoriametrics/vmagent:v1.157.0@sha256:cd0b125ac86821cbd6a020fc048908b2fc138d2ac121485c621a40ee63c93070"]'
       AYE_VULNS_SCHEDULE: 05:00
       AYE_VULNS_STATE: /state
       AYE_VULNS_TEXTFILE: /textfile/ayeops_vulns.prom
