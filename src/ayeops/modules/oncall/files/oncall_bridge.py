@@ -23,7 +23,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
-ROW = re.compile(r"^\|\s*([A-Za-z0-9_.-]+)\s*\|\s*(.*?)\s*\|\s*$")
+ROW = re.compile(r"^\|\s*([A-Za-z0-9_.-]+)\s*\|(.*)\|\s*$")
 HEADERS = frozenset({"Label", "Annotation"})
 LABEL_HEADER = re.compile(r"^\|\s*Label\s*\|")
 ANNOTATION_HEADER = re.compile(r"^\|\s*Annotation\s*\|")
@@ -128,7 +128,7 @@ def details_fields(details: str) -> dict[str, str]:
         match = ROW.match(line)
         if match is None:
             continue
-        key, value = match.group(1), match.group(2)
+        key, value = match.group(1), match.group(2).strip()
         if key in HEADERS or set(key) <= {"-"}:
             continue
         fields.setdefault(key, value.replace("\\|", "|").replace("<br />", "\n"))
@@ -137,18 +137,18 @@ def details_fields(details: str) -> dict[str, str]:
 
 def label_rows(details: str) -> dict[str, str]:
     labels: dict[str, str] = {}
-    inside = False
+    table: dict[str, str] = {}
     for line in details.splitlines():
         if LABEL_HEADER.match(line):
-            inside = True
+            table = labels
             continue
         if ANNOTATION_HEADER.match(line) or not line.startswith("|"):
-            inside = False
+            table = {}
             continue
-        match = ROW.match(line) if inside else None
+        match = ROW.match(line)
         if match is None or set(match.group(1)) <= {"-"}:
             continue
-        labels.setdefault(match.group(1), match.group(2).replace("\\|", "|"))
+        table.setdefault(match.group(1), match.group(2).strip().replace("\\|", "|"))
     return labels
 
 

@@ -1172,7 +1172,7 @@ services:
       timeout: 5s
     image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     labels:
-      io.ayeops.config-hash: 93b1c79dadb409b2
+      io.ayeops.config-hash: 7031c2e575065a93
       io.ayeops.module: oncall
       io.ayeops.service: oncall-bridge
     logging:

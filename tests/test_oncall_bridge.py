@@ -6,6 +6,7 @@ import io
 import json
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -359,6 +360,28 @@ def test_details_rows_unescape_pipes_and_breaks_and_skip_headers() -> None:
         ]
     )
     assert bridge.details_fields(text) == {"a": "x | y", "b": "one\ntwo"}
+
+
+def test_table_rows_drop_the_spaces_around_a_value_and_keep_those_inside() -> None:
+    rows = [
+        "| Label | Value |",
+        "|a|x  y|",
+        "|  b\t|\t x | y  |  ",
+        "| c |   |",
+        "| d ||",
+        "| e | open",
+    ]
+    expected = {"a": "x  y", "b": "x | y", "c": "", "d": ""}
+    assert bridge.details_fields("\n".join(rows)) == expected
+    assert bridge.label_rows("\n".join(rows)) == expected
+
+
+def test_a_row_of_thousands_of_spaces_is_read_in_no_time() -> None:
+    text = "| Label | Value |\n|a|" + " " * 2500 + "\n| b | x |"
+    start = time.perf_counter()
+    assert bridge.details_fields(text) == {"b": "x"}
+    assert bridge.label_rows(text) == {"b": "x"}
+    assert time.perf_counter() - start < 5
 
 
 def test_a_second_notification_of_an_open_alert_adds_the_diagnosis_without_a_message() -> None:
@@ -1011,6 +1034,7 @@ def test_without_an_acks_secret_there_is_no_acks_endpoint(tmp_path: Path) -> Non
 def test_labels_come_from_the_label_table_only_even_without_a_blank_line() -> None:
     details = "\n".join(
         [
+            "| before | any-table |",
             "| Label | Value |",
             "| ----- | ----- |",
             "| alertname | Disk full |",
