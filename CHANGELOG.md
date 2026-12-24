@@ -13,6 +13,42 @@ tagged.
 
 ## [Unreleased]
 
+### Changed
+
+- `errors`: GlitchTip 7.0.1 (from 7.0.0), without a database migration. An alert on one event
+  within a minute, the default, no longer misses events, ignored issues send no alerts, traces of
+  sentry-javascript 11 and sentry-python 3 are stored, and the sign-in library, aiohttp and
+  oauthlib carry their security fixes. The user IP of an event comes from the `X-Forwarded-For` of
+  a trusted proxy, no longer from `X-Real-IP` or the headers of a CDN
+  ([runbook](docs/runbooks/glitchtip.md#from-700-to-701)). Django stays at 6.1.1, so the waiver of
+  CVE-2026-132092 remains.
+- Images: Alloy v1.22.0 -> v1.22.1, blackbox-exporter v0.29.1 -> v0.30.0, mcp-grafana 2.5.0 ->
+  2.7.0 and nvidia_gpu_exporter 2.0.0 -> 2.2.0, each pinned by the digest of its multi-arch index.
+  A URL of `probes.http` or of an `http` check with escapes such as `%2F`, `%26`, `%25` or `+` is
+  now requested as written; before, blackbox-exporter decoded it a second time, so undo any double
+  encoding added to work around that. The read-only tools of the MCP hub stay the same, but
+  `query_datasource` in `allow_write` of a `grafana` source, without effect before, now lets
+  assistants send unfiltered queries to any data source through `render_grafana_app`.
+- CI: actions/setup-node v7.1.0 -> v7.2.0, astral-sh/setup-uv v10.4.0 -> v10.4.2 and
+  github/codeql-action v4.39.5 -> v4.39.7, which is out of the range of GHSA-r4rr-x8p7-qv2x; the
+  `codeql` workflow passes none of the tokens that advisory is about. The status Worker's
+  `@cloudflare/workers-types` 5.20261202.1 -> 5.20261208.1.
+
+### Security
+
+- `updates`: Renovate 45.48.5 (from 45.6.3) closes 29 critical findings in the kernel headers of
+  its image, `linux-libc-dev` 6.8.0-151.151 -> 6.8.0-163.163, and CVE-2026-137199 in cross-spawn,
+  whose waiver is gone. It came out on 2026-12-22 and skips the two-week wait: Ubuntu published
+  the fixed headers that same day, and no older release has them. The settings of the module stay
+  the same. For a Docker Hub image with more than 1000 tags Renovate now knows the push date of
+  the newest ones, so `minimumReleaseAge` holds their updates back where they came at once before
+  with `timestamp-optional`, and lets them through later where they waited for ever without it.
+  Renovate now runs `./mvnw` of a repository only when its global `allowedUnsafeExecutions` names
+  `mavenWrapper`, which the module does not set: an update of the Maven Wrapper itself still raises
+  the version, but no longer regenerates `mvnw`, `mvnw.cmd`, the wrapper JAR and the checksums, so
+  do that by hand on its branch ([docs](docs/modules.md#post-upgrade-commands)). An update of Maven
+  alone works as before.
+
 ## [0.6.0] - 2026-12-24
 
 ### Upgrading from 0.5

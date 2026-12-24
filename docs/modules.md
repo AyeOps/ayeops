@@ -520,7 +520,7 @@ healthcheck watches. Its variables: `AYE_BACKUP_DIR`, `AYE_STORAGE_DIR`, `AYE_TE
 
 ## logs
 
-Loki `3.7.10` single binary on local disk, Alloy `v1.22.0` and, with `ingest_auth`, vmauth
+Loki `3.7.10` single binary on local disk, Alloy `v1.22.1` and, with `ingest_auth`, vmauth
 `v1.157.0`. Needs `metrics` on the same host,
 which scrapes both.
 
@@ -736,7 +736,7 @@ fails only on the NVMe temperature bit, «Temperature warning» in orange.
 
 ## gpu
 
-[nvidia_gpu_exporter](https://github.com/utkuozdemir/nvidia_gpu_exporter) `2.0.0` from
+[nvidia_gpu_exporter](https://github.com/utkuozdemir/nvidia_gpu_exporter) `2.2.0` from
 `utkuozdemir/nvidia_gpu_exporter`, started with `--collect.backend=exec`. It runs `nvidia-smi`,
 which the NVIDIA Container Toolkit injects into the container through a device reservation with
 the `utility` capability; the host needs the NVIDIA driver and the toolkit
@@ -816,7 +816,7 @@ below 0, for 1h). The half-full condition keeps young, empty volumes with a burs
 
 ## probes
 
-blackbox-exporter `v0.29.1` with an `http_2xx` module (IPv4, follows redirects), an `http_route`
+blackbox-exporter `v0.30.0` with an `http_2xx` module (IPv4, follows redirects), an `http_route`
 module for the names of an [ingress](#ingress), which does not, and an RDAP exporter: a stdlib Python script on `python:3.13.18-alpine3.25` that picks the registry of each
 domain from the IANA bootstrap file and reads the `expiration` event.
 
@@ -1349,9 +1349,10 @@ volume:
 What a run does is up to each repository's own `renovate.json`: managers, grouping,
 `minimumReleaseAge`, schedule, automerge. A `minimumReleaseAge` over container images needs two
 exceptions, or updates stay out without a pull request or an alert: GHCR and Quay give no push
-date, and an update without one waits for ever unless `minimumReleaseAgeBehaviour` is
-`timestamp-optional`; Docker Hub dates a tag by its last push, so the wait of an official image
-(`postgres`, `python`) starts again with every rebuild. AyeOps' own `renovate.json` has both. A repository without one gets Renovate's onboarding
+date, nor does Docker Hub past the newest 1000 tags of an image, and an update without one waits
+for ever unless `minimumReleaseAgeBehaviour` is `timestamp-optional`; Docker Hub dates a tag by
+its last push, so the wait of an official image (`postgres`, `python`) starts again with every
+rebuild. AyeOps' own `renovate.json` has both. A repository without one gets Renovate's onboarding
 pull request first, which since Renovate 45 proposes a config that extends `config:recommended`.
 The schedule in a repository's config is read in its `timezone`; set the
 module's `schedule` inside that window, or the daily run only refreshes the metrics and the
@@ -1422,10 +1423,17 @@ Each entry is a regular expression that must match the whole command, so the mod
 without `^` at the start and `$` at the end; write out the exact command with its dots escaped
 rather than a prefix like `^uv run`. A `$` in a pattern is escaped for compose by the render.
 
+Nor does Renovate run `./gradlew` or `./mvnw` of a repository on its own: it would only when the
+admin config named them in `allowedUnsafeExecutions`, which the module does not set. An update of
+the Gradle or Maven Wrapper therefore raises the version and leaves the scripts, the JAR and the
+checksums of the wrapper as they are, and an update of a Gradle dependency leaves the lock files
+and the verification metadata; regenerate them by hand on the branch.
+
 An allowed command runs the repository's own code inside the `updates` container, as the
 Renovate user, with the network, the clones of every repository in `repositories` and
 `AYE_UPDATES_TOKEN` within reach (the environment Renovate hands the command is trimmed, but
-the process runs as the same user as Renovate and can read its environment through `/proc`).
+the process runs as the same user as the loop that starts Renovate and can read the token in
+the loop's environment through `/proc`).
 Renovate's branches start from the default branch and it stops touching a branch someone else
 pushed to, so whoever can merge into the default branch can make the next run do anything the
 token allows, in every repository the token covers. So can the author of any package the command
@@ -3979,7 +3987,7 @@ docker compose up -d
 
 Self-hosted error tracking that the Sentry SDKs report to: each exception arrives with its stack
 trace, the request and the release, grouped into issues. The default provider is
-[GlitchTip](https://glitchtip.com) `7.0.0` (`glitchtip/glitchtip`, MIT, amd64 and arm64), with
+[GlitchTip](https://glitchtip.com) `7.0.1` (`glitchtip/glitchtip`, MIT, amd64 and arm64), with
 its own PostgreSQL `18.7-alpine3.24` and Valkey `9.2.2-alpine3.25`. Requires `metrics`, `node`
 and [`backups`](#backups) on the same host.
 
@@ -4034,13 +4042,15 @@ Two ways in, on purpose:
   `SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")`, so Django reads the header
   itself as well. `TRUSTED_PROXIES` stays at GlitchTip 7's default `private` (6.x trusted
   every peer): Traefik reaches GlitchTip over the host's Docker network, a private address, so
-  the `X-Forwarded-For` it sends still gives the client address that login throttling counts.
+  the `X-Forwarded-For` it sends still gives the client address that login throttling counts
+  and, since 7.0.1, the user IP stored on an event; `X-Real-IP` and the headers of a CDN are no
+  longer read.
 - **Google sign-in.** When [auth](#auth) uses `provider: google`, the `glitchtip` container
   creates or updates the allauth social app `google` from `AYE_AUTH_CLIENT_ID` and
   `AYE_AUTH_CLIENT_SECRET` after the migrations
   (`manage.py shell --no-imports < /code/google_app.py`), so a fresh install or a restore onto
   an empty database gets the provider back. `--no-imports` keeps the step silent: the shell of
-  Django 6.1, which GlitchTip 7.0.0 runs, otherwise imports every model and logs how many on
+  Django 6.1, which GlitchTip 7 runs, otherwise imports every model and logs how many on
   each start. The app is linked to no site (GlitchTip installs no
   `django.contrib.sites`) and to no organization, since GlitchTip treats an app of an
   organization as an invitation that opens sign-ups through it; with
@@ -4115,7 +4125,7 @@ the sources are not passed on.
 | Service | Limit | Role |
 |---|---|---|
 | `agentgateway` | 256 MiB, 0.5 CPU | agentgateway `v1.7.0` (`ghcr.io/agentgateway/agentgateway`, Apache-2.0): the hub on `3000` (host port `3010` on `127.0.0.1`), `/mcp` for streamable HTTP and `/sse`; metrics on `15020`, readiness on `15021`, the admin UI off; runs the S3 sources as stdio servers |
-| `mcp-grafana` | 128 MiB | Grafana's MCP server (`grafana/mcp-grafana` `2.5.0`), streamable HTTP on `8000` for the hub only (`--allowed-hosts`, a bearer token), metrics and `/healthz` on `9090`; reads `http://grafana:3000` with the Viewer token of `grafana-reader` (`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, read again on every request, so a rotation needs no restart) |
+| `mcp-grafana` | 128 MiB | Grafana's MCP server (`grafana/mcp-grafana` `2.7.0`), streamable HTTP on `8000` for the hub only (`--allowed-hosts`, a bearer token), metrics and `/healthz` on `9090`; reads `http://grafana:3000` with the Viewer token of `grafana-reader` (`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, read again on every request, so a rotation needs no restart) |
 | `mcp-victoriametrics` | 128 MiB | VictoriaMetrics' MCP server `v1.22.0` on `8080`, which has no tools that write |
 | `mcp-tools` | 16 MiB | copies the static busybox `1.38.0-musl` into a volume: the wget of the healthchecks, since the hub and mcp-grafana images have no wget (the hub's has no shell either) |
 | `mcp-s3-bin` | 16 MiB | with an `s3` source: copies the static `mcp-s3` `v1.5.1` binary and a CA bundle from `ghcr.io/txn2/mcp-s3` into a volume the hub mounts read-only |
