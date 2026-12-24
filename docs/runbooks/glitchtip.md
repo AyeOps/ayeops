@@ -103,8 +103,9 @@ No migration, so the pin can go back to 7.0.0 without a restore. What to expect:
 2. An organization invite link stops working once it is accepted.
 3. Source maps of a build with files of the same name in different directories stay paired wrongly
    until that build is uploaded again.
-4. A service or proxy that passes the client address to GlitchTip has to send `X-Forwarded-For`;
-   `X-Real-IP` is no longer read.
+4. A service or proxy that passes the client address to GlitchTip has to send `X-Forwarded-For`
+   from a private address; `X-Real-IP` and the headers of a CDN are no longer read. Behind a
+   proxy with public addresses, such as Cloudflare, events show the address of that proxy.
 5. Mail gives up on an SMTP server after 10 seconds.
    `docker compose exec glitchtip python manage.py send_test_email you@example.com` checks the
    mail settings.
