@@ -42,6 +42,10 @@ tagged.
 
 ### Security
 
+- `oncall`: the bridge reads a table row of the alert details in linear time. Before, the time grew
+  with the cube of the spaces in a row that does not end with `|`: 2000 spaces in a label or an
+  annotation held it for 7 seconds and 4000 for almost a minute, during the incident the alert is
+  about (CodeQL `py/polynomial-redos`). The fields it reads stay the same.
 - `updates`: Renovate 45.48.5 (from 45.6.3) closes 29 critical findings in the kernel headers of
   its image, `linux-libc-dev` 6.8.0-151.151 -> 6.8.0-163.163, and CVE-2026-137199 in cross-spawn,
   whose waiver is gone. It came out on 2026-12-22 and skips the two-week wait: Ubuntu published
