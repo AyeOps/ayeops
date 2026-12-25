@@ -816,7 +816,7 @@ below 0, for 1h). The half-full condition keeps young, empty volumes with a burs
 
 ## probes
 
-blackbox-exporter `v0.30.0` with an `http_2xx` module (IPv4, follows redirects), an `http_route`
+blackbox-exporter `v0.29.1` with an `http_2xx` module (IPv4, follows redirects), an `http_route`
 module for the names of an [ingress](#ingress), which does not, and an RDAP exporter: a stdlib Python script on `python:3.13.18-alpine3.25` that picks the registry of each
 domain from the IANA bootstrap file and reads the `expiration` event.
 
@@ -4134,7 +4134,7 @@ the sources are not passed on.
 | Service | Limit | Role |
 |---|---|---|
 | `agentgateway` | 256 MiB, 0.5 CPU | agentgateway `v1.7.0` (`ghcr.io/agentgateway/agentgateway`, Apache-2.0): the hub on `3000` (host port `3010` on `127.0.0.1`), `/mcp` for streamable HTTP and `/sse`; metrics on `15020`, readiness on `15021`, the admin UI off; runs the S3 sources as stdio servers |
-| `mcp-grafana` | 128 MiB | Grafana's MCP server (`grafana/mcp-grafana` `2.7.0`), streamable HTTP on `8000` for the hub only (`--allowed-hosts`, a bearer token), metrics and `/healthz` on `9090`; reads `http://grafana:3000` with the Viewer token of `grafana-reader` (`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, read again on every request, so a rotation needs no restart) |
+| `mcp-grafana` | 128 MiB | Grafana's MCP server (`grafana/mcp-grafana` `2.5.0`), streamable HTTP on `8000` for the hub only (`--allowed-hosts`, a bearer token), metrics and `/healthz` on `9090`; reads `http://grafana:3000` with the Viewer token of `grafana-reader` (`GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE`, read again on every request, so a rotation needs no restart) |
 | `mcp-victoriametrics` | 128 MiB | VictoriaMetrics' MCP server `v1.22.0` on `8080`, which has no tools that write |
 | `mcp-tools` | 16 MiB | copies the static busybox `1.38.0-musl` into a volume: the wget of the healthchecks, since the hub and mcp-grafana images have no wget (the hub's has no shell either) |
 | `mcp-s3-bin` | 16 MiB | with an `s3` source: copies the static `mcp-s3` `v1.5.1` binary and a CA bundle from `ghcr.io/txn2/mcp-s3` into a volume the hub mounts read-only |

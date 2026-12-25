@@ -219,7 +219,7 @@ services:
       - /dev/null
       - http://127.0.0.1:9115/-/healthy
       timeout: 5s
-    image: prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e
+    image: prom/blackbox-exporter:v0.29.1@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13
     labels:
       io.ayeops.config-hash: 95df9e4bd55fb9a0
       io.ayeops.module: probes
@@ -904,7 +904,7 @@ services:
       - /dev/null
       - http://127.0.0.1:9090/healthz
       timeout: 5s
-    image: grafana/mcp-grafana:2.7.0@sha256:e01df3c489fd9efcc93c768b0bcc6db7d4884e2b814bd64a7c61f97f8249d67b
+    image: grafana/mcp-grafana:2.5.0@sha256:fcdba8b0cbab05b26699f4d22747d44616da3e5258fb4d8a47342d73fdd95ebd
     labels:
       io.ayeops.module: mcp
       io.ayeops.service: mcp-grafana
