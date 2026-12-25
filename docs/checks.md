@@ -235,7 +235,7 @@ directory like the script runners, so SQL checks need the `node` module on their
 | `dns_server` | `1.1.1.1` | resolver of `dns` checks without `server` |
 | `expose` | `[]` | `9116` publishes the check blackbox on `public_bind` |
 
-It renders only what the checks of its host need: `check-blackbox` (blackbox-exporter `v0.30.0`
+It renders only what the checks of its host need: `check-blackbox` (blackbox-exporter `v0.29.1`
 on port `9116`, one module and one scrape job per check, so each check keeps its own interval),
 the two script runners and the SQL runner. Alerts: `target-down` for the blackbox,
 [`check-tls-expiring`](runbooks/check-tls-expiring.md) when the certificate seen by an `https`
