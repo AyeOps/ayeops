@@ -1,7 +1,7 @@
 services:
 {% if checks.probes %}
   check-blackbox:
-    image: prom/blackbox-exporter:v0.29.1@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13
+    image: prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e
     command:
       - "--config.file=/etc/blackbox/blackbox.yml"
       - "--web.listen-address=:9116"
@@ -17,7 +17,7 @@ services:
 {% for runner, group, config, network in [("check-scripts", checks.scripts, "scripts.json", false), ("check-scripts-net", checks.scripts_net, "scripts-net.json", true)] %}
 {% if group.checks %}
   {{ runner }}:
-    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    image: python:3.15.3-alpine3.25@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
     command: ["python", "-I", "/app/check_runner.py"]
 {% if not network %}
     network_mode: none

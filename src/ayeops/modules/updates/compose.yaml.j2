@@ -1,6 +1,6 @@
 services:
   updates:
-    image: ghcr.io/renovatebot/renovate:45.48.5@sha256:ed463f22cf68ade806c64baa034e9a219ae7358ffd92a4ba27884eaa8ac15e1d
+    image: ghcr.io/renovatebot/renovate:45.56.4@sha256:0e9dfdb02801fad78ece5428d79473af4e816fa5c5c3efff22edd5a0a2d45564
     command: ["sh", "/app/updates_loop.sh"]
     init: true
     cap_drop: [ALL]
@@ -46,7 +46,7 @@ services:
       retries: 3
       start_period: 1m
   updates-agent:
-    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    image: python:3.15.3-alpine3.25@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
     command: ["python", "-I", "/app/updates_agent.py"]
     init: true
     network_mode: none

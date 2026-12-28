@@ -37,7 +37,7 @@ services:
       start_period: 30s
 {% endif %}
   agentgateway:
-    image: ghcr.io/agentgateway/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+    image: ghcr.io/agentgateway/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
     command: ["-f", "/config/agentgateway.yaml"]
     read_only: true
     tmpfs: ["/tmp:size=16m"]
@@ -70,7 +70,7 @@ services:
       start_period: 30s
 {% if mcp.grafana %}
   mcp-grafana:
-    image: grafana/mcp-grafana:2.5.0@sha256:fcdba8b0cbab05b26699f4d22747d44616da3e5258fb4d8a47342d73fdd95ebd
+    image: grafana/mcp-grafana:2.8.0@sha256:5af02929876fa1d448de12fe222c43205acb5e3bb026fc08942a6225214a283a
     entrypoint: ["/app/mcp-grafana"]
     command:
       - "--transport"
@@ -118,7 +118,7 @@ services:
 {% endif %}
 {% if mcp.victoriametrics %}
   mcp-victoriametrics:
-    image: ghcr.io/victoriametrics/mcp-victoriametrics:v1.22.0@sha256:d304060eaf2e104e6c90e6b68c71a0cac668b7c6aa9fedaa5b35023eaabbaa99
+    image: ghcr.io/victoriametrics/mcp-victoriametrics:v1.23.0@sha256:b3a829204e7e3e900b8c10adff8d956598ecced54d13ceb5a109638c046348cc
     read_only: true
     tmpfs: ["/tmp:size=16m"]
     cap_drop: [ALL]
@@ -138,7 +138,7 @@ services:
 {% endif %}
 {% if mcp.catalog %}
   mcp-catalog:
-    image: python:3.13.18-alpine3.25@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    image: python:3.15.3-alpine3.25@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
     command: ["python", "-I", "/app/catalog_server.py"]
     user: "65534:65534"
     read_only: true

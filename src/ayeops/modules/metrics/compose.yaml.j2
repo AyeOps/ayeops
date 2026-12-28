@@ -1,7 +1,7 @@
 services:
 {% if settings.role == "server" %}
   victoriametrics:
-    image: victoriametrics/victoria-metrics:v1.157.0@sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20
+    image: victoriametrics/victoria-metrics:v1.159.0@sha256:96d3d5b7f49e031b9fab57f4972ac792486fa0efa562bcc3b3113dffb6e1ea14
     command:
       - {{ ("-retentionPeriod=" ~ settings.retention) | tojson }}
       - "-storageDataPath=/storage"
@@ -26,7 +26,7 @@ services:
       retries: 3
 {% if settings.ingest_auth %}
   vmauth:
-    image: victoriametrics/vmauth:v1.157.0@sha256:f2691155bd12c39153ec26439e5d1b145f3bedc326d6b4c72965b06220f1c092
+    image: victoriametrics/vmauth:v1.159.0@sha256:67f64c6321c1703cb9c0f80e65c5ba337ff620c2b995c9feb3ccf75281ae3666
     command:
       - "-auth.config=/etc/vmauth/auth.yaml"
       - "-httpListenAddr=:8428"
@@ -54,7 +54,7 @@ services:
 {% endif %}
 {% if settings.backup %}
   victoriametrics-backup:
-    image: victoriametrics/victoria-metrics:v1.157.0@sha256:322a7a92fdcc269280e9c38af94c83bc76827a31b792acbc60e44394e7f29c20
+    image: victoriametrics/victoria-metrics:v1.159.0@sha256:96d3d5b7f49e031b9fab57f4972ac792486fa0efa562bcc3b3113dffb6e1ea14
     entrypoint: ["sh", "/backup.sh"]
     init: true
     read_only: true
@@ -87,7 +87,7 @@ services:
 {% endif %}
 {% endif %}
   vmagent:
-    image: victoriametrics/vmagent:v1.157.0@sha256:cd0b125ac86821cbd6a020fc048908b2fc138d2ac121485c621a40ee63c93070
+    image: victoriametrics/vmagent:v1.159.0@sha256:0ee1ecd8af77abec18f81a3905ea92f8dca3480bdbc4d85f178bab3ad4ac621e
     command:
       - "-promscrape.config=/etc/vmagent/scrape.yaml"
 {% for flag in metrics_ship %}
