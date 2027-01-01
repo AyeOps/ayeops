@@ -45,7 +45,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.9"
+          version: "0.13.12"
           require-checksums: true
           enable-cache: false
       - name: pip-audit over every package of uv.lock
@@ -82,7 +82,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.9"
+          version: "0.13.12"
           require-checksums: true
           enable-cache: false
       - name: Trivy over the images the built-in modules pin

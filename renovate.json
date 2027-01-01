@@ -5,7 +5,7 @@
   "ignorePaths": ["**/node_modules/**", "tests/fixtures/**", "cloud/status/contract/fixtures/**"],
   "schedule": ["* * * * 1"],
   "minimumReleaseAge": "14 days",
-  "constraints": { "uv": "0.13.9" },
+  "constraints": { "uv": "0.13.12" },
   "internalChecksFilter": "strict",
   "automerge": false,
   "prHourlyLimit": 0,
